@@ -111,11 +111,15 @@ async function fixture(t, role, deferredRun = false, options = {}) {
         body: `export async function runBrowserTests() { return new Promise(resolve => { window.finishPeerRun = () => resolve({passed:1,total:1,cases:[{label:"obsolete result",pass:true}]}); }); }`,
       }),
     );
-  if (options.audio)
+  if (options.audio) {
+    await page.route("**/api/peer/sessions/s/token", (r) =>
+      r.fulfill({ json: { url: "wss://example", token: "token" } }),
+    );
     await serveLiveKit(
       page,
       `window.connectionAttempts=0;window.roomHandlers={};window.LivekitClient={RoomEvent:{DataReceived:"data",Disconnected:"disconnected"},Room:class{localParticipant={trackPublications:new Map(),setMicrophoneEnabled:async()=>{}};on(event,handler){window.roomHandlers[event]=handler}async connect(){window.connectionAttempts++}async disconnect(){}}};`,
     );
+  }
   if (options.snapshotTimeout)
     await page.addInitScript((ms) => {
       const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -678,9 +682,6 @@ async function preview(page, revision, seq, code) {
 async function watching(t) {
   const f = await fixture(t, "interviewer", false, { audio: true });
   f.state.members[1].identity = "candidate";
-  await f.page.route("**/api/peer/sessions/s/token", (r) =>
-    r.fulfill({ json: { url: "wss://example", token: "token" } }),
-  );
   await f.page.evaluate(() => document.querySelector("#peer-connect").click());
   await f.page.waitForFunction(() => window.roomHandlers.data);
   return f;
@@ -822,9 +823,6 @@ it("a swap that would drop unsaved code asks first", async (t) => {
 
 it("an audio drop holds the candidate's editor until audio connects again", async (t) => {
   const f = await fixture(t, "candidate", false, { audio: true });
-  await f.page.route("**/api/peer/sessions/s/token", (r) =>
-    r.fulfill({ json: { url: "wss://example", token: "token" } }),
-  );
   const readOnly = () =>
     f.page.evaluate(() => document.getElementById("editor").readOnly);
   await f.page.locator("#peer-connect").click();
@@ -840,6 +838,153 @@ it("an audio drop holds the candidate's editor until audio connects again", asyn
     {},
     { timeout: 3000 },
   );
+});
+
+it("a restored page holds the candidate's editor until audio connects again", async (t) => {
+  const f = await fixture(t, "candidate", false, { audio: true });
+  await f.page.locator("#peer-connect").click();
+  await waitForWords(f.page, "#peer-error", "Audio connected");
+  await suspendPage(f.page);
+  await restorePage(f.page);
+  await waitForWords(f.page, "#peer-error", "Connect audio to rejoin");
+  await pollThrough(f.page);
+  await editorReadOnly(f.page);
+  await f.page.locator("#peer-connect").click();
+  await f.page.waitForFunction(
+    () => !document.getElementById("editor").readOnly,
+    {},
+    { timeout: 3000 },
+  );
+});
+
+it("the microphone picker shows the one in use, a refused choice and a rejoin included", async (t) => {
+  const f = await fixture(t, "candidate", false, { audio: true });
+  await f.page.evaluate(() => {
+    navigator.mediaDevices.enumerateDevices = async () =>
+      ["built-in", "headset", "unplugged"].map((deviceId) => ({
+        kind: "audioinput",
+        deviceId,
+        label: deviceId,
+      }));
+    window.LivekitClient.Room.prototype.switchActiveDevice = async (_, id) => {
+      if (id === "unplugged") throw new Error("no such device");
+      return true;
+    };
+  });
+  const picker = f.page.locator("#peer-device");
+  const connect = async () => {
+    await f.page.locator("#peer-connect").click();
+    await waitForWords(f.page, "#peer-error", "Audio connected");
+  };
+  await connect();
+  await picker.selectOption("headset");
+  await picker.selectOption("unplugged");
+  await waitForWords(f.page, "#peer-error", "no such device");
+  const inUse = () =>
+    f.page.waitForFunction(
+      () => document.getElementById("peer-device").value === "headset",
+      null,
+      { timeout: 3000 },
+    );
+  await inUse();
+  await connect();
+  await inUse();
+});
+
+it("a slower, older microphone list does not replace a newer one", async (t) => {
+  const f = await fixture(t, "candidate", false, { audio: true });
+  await f.page.evaluate(() => {
+    window.lists = [];
+    navigator.mediaDevices.enumerateDevices = () =>
+      new Promise((resolve) =>
+        window.lists.push((ids) =>
+          resolve(
+            ids.map((deviceId) => ({
+              kind: "audioinput",
+              deviceId,
+              label: deviceId,
+            })),
+          ),
+        ),
+      );
+  });
+  const asked = (count) =>
+    f.page.waitForFunction((count) => window.lists.length === count, count);
+  await f.page.locator("#peer-connect").click();
+  await asked(1);
+  await f.page.evaluate(() => window.lists[0](["built-in"]));
+  await waitForWords(f.page, "#peer-error", "Audio connected");
+  const mute = f.page.locator("#peer-mute");
+  await mute.click();
+  await asked(2);
+  await mute.click();
+  await asked(3);
+  assert.deepEqual(
+    await f.page.evaluate(async () => {
+      window.lists[2](["built-in", "headset"]);
+      await new Promise((resolve) => setTimeout(resolve));
+      window.lists[1](["built-in"]);
+      await new Promise((resolve) => setTimeout(resolve));
+      return [...document.getElementById("peer-device").options].map(
+        (option) => option.value,
+      );
+    }),
+    ["built-in", "headset"],
+  );
+});
+
+it("an unmute that fails shows the microphone the page went back to", async (t) => {
+  const f = await fixture(t, "candidate", false, { audio: true });
+  await f.page.evaluate(() => {
+    navigator.mediaDevices.enumerateDevices = async () =>
+      ["built-in", "busy"].map((deviceId) => ({
+        kind: "audioinput",
+        deviceId,
+        label: deviceId,
+      }));
+    // A muted switch only stores the choice, as the SDK's does.
+    let active = "built-in";
+    const track = {
+      isMuted: false,
+      mediaStreamTrack: {
+        readyState: "live",
+        getSettings: () => ({ deviceId: "built-in" }),
+      },
+      stop() {},
+    };
+    const { Room } = window.LivekitClient;
+    window.LivekitClient.Room = class extends Room {
+      constructor() {
+        super();
+        this.localParticipant.getTrackPublication = () => ({ track });
+        this.localParticipant.setMicrophoneEnabled = async (enabled) => {
+          if (enabled && active === "busy") throw new Error("device in use");
+          track.isMuted = !enabled;
+        };
+      }
+      getActiveDevice() {
+        return active;
+      }
+      async switchActiveDevice(_kind, id) {
+        active = id;
+        return true;
+      }
+    };
+  });
+  await f.page.locator("#peer-connect").click();
+  await waitForWords(f.page, "#peer-error", "Audio connected");
+  const mute = f.page.locator("#peer-mute");
+  await mute.click();
+  await f.page.locator('#peer-mute[aria-pressed="true"]').waitFor();
+  await f.page.locator("#peer-device").selectOption("busy");
+  await mute.click();
+  await waitForWords(f.page, "#peer-error", "device in use");
+  await f.page.waitForFunction(
+    () => document.getElementById("peer-device").value === "built-in",
+    null,
+    { timeout: 3000 },
+  );
+  assert.equal(await mute.getAttribute("aria-pressed"), "true");
 });
 
 // Holds snapshot writes until released, on top of the fixture's own answers.

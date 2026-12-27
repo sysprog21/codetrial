@@ -3,12 +3,20 @@ import {
   INVITE_STORAGE_KEY,
   peerApi,
   normalizePeerNickname,
+  sessionAddress,
 } from "./peer-lib.js";
 import { readStored, storageArea, writeStored } from "./audio-output.js";
 const byId = (id) => document.getElementById(id);
 const status = byId("peer-status");
 let state = null;
 let polling = false;
+// Whether the status line holds a poll's failure, which the next poll that
+// works clears. Any other words are not the poll's to clear.
+let pollFailed = false;
+function say(text, fromPoll = false) {
+  status.textContent = text;
+  pollFailed = fromPoll;
+}
 let busy = false;
 let timer;
 let presence;
@@ -67,7 +75,7 @@ function render(next) {
     next.members
       .map(
         (member) =>
-          `${member.nickname ? `${member.nickname} (@${member.login})` : member.login}${member.entered ? " · entered" : ""}${member.ready ? " · ready" : ""}`,
+          `${memberLabel(member)}${member.entered ? " · entered" : ""}${member.ready ? " · ready" : ""}`,
       )
       .join(" and ") || "Waiting for your partner";
   byId("peer-session-status").textContent =
@@ -101,6 +109,11 @@ function showInvite(token) {
   byId("peer-invite-link").value =
     `${location.origin}/peer-lobby#invite=${encodeURIComponent(token)}`;
 }
+const memberLabel = ({ nickname, login }) =>
+  nickname ? `${nickname} (@${login})` : login;
+const showSessionAddress = (id) =>
+  history.replaceState(null, "", sessionAddress(id));
+const signedInAs = () => `${nickname} · GitHub @${signedInAccount.user.login}`;
 async function refresh() {
   if (!state || polling || busy) return;
   polling = true;
@@ -110,8 +123,9 @@ async function refresh() {
     // A match or an action that finished meanwhile already drew a newer
     // answer, perhaps of another session; this one would undo it.
     if (state === asked) render(next);
+    if (pollFailed) say(signedInAs());
   } catch (error) {
-    status.textContent = error.message;
+    if (state === asked) say(error.message, true);
   } finally {
     polling = false;
   }
@@ -121,9 +135,9 @@ async function act(action) {
   busy = true;
   try {
     await action();
-    status.textContent = "Session updated.";
+    say("Session updated.");
   } catch (error) {
-    status.textContent = error.message;
+    say(error.message);
   } finally {
     busy = false;
   }
@@ -153,11 +167,7 @@ byId("peer-create").addEventListener("submit", (event) => {
       return;
     }
     render(await peerApi("/api/peer/sessions", data));
-    history.replaceState(
-      null,
-      "",
-      `/peer-lobby?session=${encodeURIComponent(state.sessionId)}`,
-    );
+    showSessionAddress(state.sessionId);
     await listSessions();
   });
 });
@@ -189,11 +199,11 @@ async function listSessions() {
   const answer = await peerApi("/api/peer/sessions");
   const list = byId("peer-session-list");
   list.replaceChildren();
-  for (const session of answer.sessions ?? answer) {
+  for (const session of answer.sessions) {
     const item = document.createElement("li");
     const link = document.createElement("a");
-    link.href = `/peer-lobby?session=${encodeURIComponent(session.sessionId)}`;
-    link.textContent = `${session.status} · ${session.members?.map((member) => (member.nickname ? `${member.nickname} (@${member.login})` : member.login)).join(" and ") ?? session.sessionId}`;
+    link.href = sessionAddress(session.sessionId);
+    link.textContent = `${session.status} · ${session.members?.map(memberLabel).join(" and ") ?? session.sessionId}`;
     item.append(link);
     list.append(item);
   }
@@ -206,17 +216,16 @@ async function init() {
     byId("peer-signin").hidden = false;
     if (readStored(INVITE_STORAGE_KEY, tabStorage))
       location.assign("/api/login?next=peer-join");
-    status.textContent = "Sign in with GitHub to practice with a partner.";
+    say("Sign in with GitHub to practice with a partner.");
     return;
   }
   if (!account.peerEnabled) {
-    status.textContent = "Peer practice is not enabled on this server.";
+    say("Peer practice is not enabled on this server.");
     return;
   }
-  if (!(account.identityVerified ?? account.user?.identityVerified)) {
+  if (!account.identityVerified) {
     byId("peer-signin").hidden = false;
-    status.textContent =
-      "Verify your identity by signing in with GitHub OAuth.";
+    say("Verify your identity by signing in with GitHub OAuth.");
     return;
   }
   signedInAccount = account;
@@ -227,7 +236,7 @@ async function init() {
   if (!normalizePeerNickname(profile.nickname)) {
     byId("peer-profile").hidden = false;
     byId("peer-nickname").focus();
-    status.textContent = `Signed in as ${account.user.login}`;
+    say(`Signed in as ${account.user.login}`);
     return;
   }
   nickname = profile.nickname;
@@ -255,16 +264,12 @@ async function enterReciprocalMode(account) {
       render(
         await peerApi(`/api/peer/sessions/${encodeURIComponent(sessionId)}`),
       );
-      history.replaceState(
-        null,
-        "",
-        `/peer-lobby?session=${encodeURIComponent(sessionId)}`,
-      );
+      showSessionAddress(sessionId);
       await listSessions();
     },
   });
   presence.start();
-  status.textContent = `${nickname} · GitHub @${account.user.login}`;
+  say(signedInAs());
   // Polling starts first, so one stale link or failed list read does not leave
   // the page without updates.
   clearInterval(timer);
@@ -281,20 +286,16 @@ async function enterReciprocalMode(account) {
         throw error;
       }
       writeStored(INVITE_STORAGE_KEY, "", tabStorage);
-      history.replaceState(
-        null,
-        "",
-        `/peer-lobby?session=${encodeURIComponent(state.sessionId)}`,
-      );
+      showSessionAddress(state.sessionId);
     } else if (requested)
       render(
         await peerApi(`/api/peer/sessions/${encodeURIComponent(requested)}`),
       );
   } catch (error) {
-    status.textContent = error.message;
+    say(error.message);
   }
   await listSessions().catch((error) => {
-    status.textContent = error.message;
+    say(error.message);
   });
 }
 byId("peer-profile-form").addEventListener("submit", (event) => {
@@ -318,7 +319,7 @@ byId("peer-profile-form").addEventListener("submit", (event) => {
   })()
     .catch((error) => {
       byId("peer-nickname-error").textContent = error.message;
-      status.textContent = error.message;
+      say(error.message);
     })
     .finally(() => {
       byId("peer-profile-save").disabled = false;
@@ -333,17 +334,15 @@ window.addEventListener("pageshow", (event) => {
   presence.start();
   void refresh();
   void listSessions().catch((error) => {
-    status.textContent = error.message;
+    say(error.message);
   });
   clearInterval(timer);
   timer = setInterval(() => void refresh(), 5000);
 });
 if (tabStorageBlocked || inviteUnstored) {
-  status.textContent = inviteUnstored
-    ? SITE_DATA_NEEDED_INVITE
-    : SITE_DATA_NEEDED;
+  say(inviteUnstored ? SITE_DATA_NEEDED_INVITE : SITE_DATA_NEEDED);
 } else {
   void init().catch((error) => {
-    status.textContent = error.message;
+    say(error.message);
   });
 }

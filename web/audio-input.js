@@ -1,6 +1,9 @@
 // The preflight's microphone picker, which works on the pool before its stream
 // is published. Moving the published input once the interview is under way is
 // web/mic-switch.js.
+
+import { inputOptions } from "./mic-switch.js";
+
 export function createAudioInput({
   mediaDevices,
   pool,
@@ -28,21 +31,12 @@ export function createAudioInput({
       const devices = await mediaDevices.enumerateDevices();
       if (isFinished() || request !== listing) return;
       const selected = select.value;
-      const options = [new Option("System default", "")];
-      for (const device of devices) {
-        if (
-          device.kind !== "audioinput" ||
-          !device.deviceId ||
-          device.deviceId === "default"
-        )
-          continue;
-        options.push(
-          new Option(
-            device.label || `Microphone ${options.length}`,
-            device.deviceId,
-          ),
-        );
-      }
+      const options = [
+        new Option("System default", ""),
+        ...inputOptions(devices).map(
+          ({ label, deviceId }) => new Option(label, deviceId),
+        ),
+      ];
       select.replaceChildren(...options);
       select.value = options.some((option) => option.value === selected)
         ? selected

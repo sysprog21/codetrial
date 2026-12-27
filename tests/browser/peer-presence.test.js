@@ -4,20 +4,12 @@ import {
   browserSuite,
   it,
   openPage,
+  pollOnDemand,
   waitForWords,
   serveLiveKit,
 } from "./suite.js";
 import { until } from "./wait.js";
 browserSuite();
-// Lets a test ask for the lobby poll with `window.poll()`, not wait for it.
-const pollOnDemand = (page) =>
-  page.addInitScript(() => {
-    const original = window.setInterval;
-    const polls = [];
-    window.poll = () => polls.forEach((fn) => fn());
-    window.setInterval = (fn, ms, ...args) =>
-      ms === 5000 ? (polls.push(fn), 9998) : original(fn, ms, ...args);
-  });
 async function fixture(t) {
   const page = await openPage(t);
   await page.route("**/api/peer/profile", (route) =>
@@ -166,14 +158,7 @@ it("opting out while a dropped waiting room is listed again withdraws the new li
 });
 it("a lobby poll during availability creation does not undo the opt-out", async (t) => {
   const page = await fixture(t);
-  await page.addInitScript(() => {
-    window.peerTicks = [];
-    const original = window.setInterval;
-    window.setInterval = (fn, ms, ...args) =>
-      ms === 5000
-        ? (window.peerTicks.push(fn), 9999)
-        : original(fn, ms, ...args);
-  });
+  await pollOnDemand(page);
   let provisioning = false;
   let removed = 0;
   let release;
@@ -206,7 +191,7 @@ it("a lobby poll during availability creation does not undo the opt-out", async 
   await page.locator("#peer-available").click();
   await page.locator("#peer-opt-in").uncheck();
   const before = polls;
-  await page.evaluate(() => window.peerTicks.forEach((tick) => tick()));
+  await page.evaluate(() => window.poll());
   for (let wait = 0; polls === before && wait < 250; wait++)
     await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(polls > before, "the poll never fired");
@@ -799,6 +784,23 @@ it("opting out and in again while relisting joins the new waiting room", async (
   await page.locator("#peer-opt-in").check();
   release();
   await page.waitForFunction(() => window.connects === 2);
+  assert.equal(server.listed, "made-2");
+});
+it("a dropped waiting room does not relist over the listing made since", async (t) => {
+  const { page, server, becomeAvailable, listAndConnect } = await lobbyPage(t);
+  await listAndConnect();
+  const release = server.hold("poll");
+  const before = server.polls;
+  await page.evaluate(() => window.dropWaitingRoom());
+  await until(() => server.polls > before, "the dropped room's read");
+  await page.locator("#peer-opt-in").uncheck();
+  await until(() => server.withdrawn.length === 1, "the withdrawal");
+  await waitForWords(page, "#peer-presence-status", "You are visible");
+  await becomeAvailable();
+  await page.waitForFunction(() => window.connects === 2);
+  release();
+  await settled();
+  assert.equal(server.made, 2);
   assert.equal(server.listed, "made-2");
 });
 it("a withdrawal answered late keeps the waiting room made since", async (t) => {

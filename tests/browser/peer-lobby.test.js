@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { base, browserSuite, it, openPage, waitForWords } from "./suite.js";
+import {
+  base,
+  browserSuite,
+  it,
+  openPage,
+  pollOnDemand,
+  waitForWords,
+} from "./suite.js";
 import { INVITE_STORAGE_KEY } from "../../web/peer-lib.js";
 import { until } from "./wait.js";
 browserSuite();
@@ -49,6 +56,55 @@ async function setup(
   );
   return page;
 }
+it("a poll that works again clears the failure it reported", async (t) => {
+  const page = await setup(t);
+  await pollOnDemand(page);
+  let down = false;
+  await page.route("**/api/peer/sessions/session-a", (route) =>
+    down
+      ? route.fulfill({ status: 503, json: { code: "database_unavailable" } })
+      : route.fulfill({ json: initial }),
+  );
+  await page.goto(`${base}/peer-lobby.html?session=session-a`);
+  await page.locator("#peer-session").waitFor({ state: "visible" });
+  await waitForWords(page, "#peer-status", "GitHub @bob");
+  const poll = () => page.evaluate(() => window.poll());
+  down = true;
+  await poll();
+  await waitForWords(page, "#peer-status", "The service is busy");
+  down = false;
+  await poll();
+  await waitForWords(page, "#peer-status", "GitHub @bob");
+
+  // A failure an action reported since is not the poll's to clear, though the
+  // words are the same.
+  down = true;
+  await poll();
+  await waitForWords(page, "#peer-status", "The service is busy");
+  const held = Promise.withResolvers();
+  await page.route("**/api/peer/sessions/session-a", async (route) => {
+    await held.promise;
+    await route.fulfill({ json: initial });
+  });
+  await page.route("**/session-a/enter", (route) =>
+    route.fulfill({ status: 503, json: { code: "database_unavailable" } }),
+  );
+  const asked = page.waitForRequest("**/api/peer/sessions/session-a");
+  await poll();
+  await asked;
+  const refused = page.waitForResponse("**/session-a/enter");
+  await page.locator("#peer-enter").click();
+  await (await refused).finished();
+  const answered = page.waitForResponse("**/api/peer/sessions/session-a");
+  held.resolve();
+  await (await answered).finished();
+  // Outwaits the page reading the answer, which should leave no trace.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
+  assert.match(
+    await page.locator("#peer-status").textContent(),
+    /The service is busy/,
+  );
+});
 it("peer lobby keeps its hero stacked outside the home setup layout", async (t) => {
   const page = await setup(t);
   await page.goto(`${base}/peer-lobby.html`);
@@ -242,63 +298,71 @@ it("the round length field stops at the longest round the server accepts", async
   );
 });
 
-it("a poll of the session left behind does not undo a new one", async (t) => {
-  const page = await setup(t);
-  await page.addInitScript(() => {
-    window.peerTicks = [];
-    const original = window.setInterval;
-    window.setInterval = (fn, ms, ...args) =>
-      ms === 5000
-        ? (window.peerTicks.push(fn), 9999)
-        : original(fn, ms, ...args);
+for (const fails of [false, true])
+  it(`a poll of the session left behind that ${fails ? "fails" : "answers"} does not undo a new one`, async (t) => {
+    const page = await setup(t);
+    await pollOnDemand(page);
+    await page.goto(`${base}/peer-lobby.html?session=session-a`);
+    await page.locator("#peer-session").waitFor({ state: "visible" });
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    let answered;
+    const done = new Promise((resolve) => (answered = resolve));
+    await page.route("**/api/peer/sessions/session-a", async (route) => {
+      await held;
+      await route.fulfill(
+        fails
+          ? { status: 503, json: { code: "database_unavailable" } }
+          : { json: initial },
+      );
+      answered();
+    });
+    await page.route("**/api/peer/sessions", (route) =>
+      route.fulfill({
+        json:
+          route.request().method() === "POST"
+            ? {
+                ...initial,
+                sessionId: "session-b",
+                you: { slot: 0 },
+                members: initial.members.slice(0, 1),
+                inviteToken: "fresh",
+              }
+            : { sessions: [initial] },
+      }),
+    );
+    await page.route("**/api/peer/sessions/session-b", (route) =>
+      route.fulfill({ json: { ...initial, sessionId: "session-b" } }),
+    );
+    const polled = page.waitForRequest("**/api/peer/sessions/session-a");
+    await page.evaluate(() => window.poll());
+    await polled;
+    await page.evaluate(() =>
+      document.querySelector("#peer-create").requestSubmit(),
+    );
+    const link = () =>
+      page.locator("#peer-open-interview").getAttribute("href");
+    await page.waitForFunction(() =>
+      document.querySelector("#peer-open-interview").href.includes("session-b"),
+    );
+    // The action writes this last, and would hide what the poll wrote before.
+    await waitForWords(page, "#peer-status", "Session updated.");
+    release();
+    await done;
+    // The fulfilled poll still has its body read in the page. A tick sends the
+    // next poll only once that one has let go, after it chose not to render.
+    let followed = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/api/peer/sessions/session-b")) followed++;
+    });
+    await until(async () => {
+      if (followed > 0) return true;
+      await page.evaluate(() => window.poll());
+      return false;
+    }, "a poll after the held one let go");
+    assert.match(await link(), /session-b/);
+    assert.equal(
+      await page.locator("#peer-status").textContent(),
+      "Session updated.",
+    );
   });
-  await page.goto(`${base}/peer-lobby.html?session=session-a`);
-  await page.locator("#peer-session").waitFor({ state: "visible" });
-  let release;
-  const held = new Promise((resolve) => (release = resolve));
-  let answered;
-  const done = new Promise((resolve) => (answered = resolve));
-  await page.route("**/api/peer/sessions/session-a", async (route) => {
-    await held;
-    await route.fulfill({ json: initial });
-    answered();
-  });
-  await page.route("**/api/peer/sessions", (route) =>
-    route.fulfill({
-      json:
-        route.request().method() === "POST"
-          ? {
-              ...initial,
-              sessionId: "session-b",
-              you: { slot: 0 },
-              members: initial.members.slice(0, 1),
-              inviteToken: "fresh",
-            }
-          : { sessions: [initial] },
-    }),
-  );
-  const polled = page.waitForRequest("**/api/peer/sessions/session-a");
-  await page.evaluate(() => window.peerTicks.forEach((tick) => tick()));
-  await polled;
-  await page.evaluate(() =>
-    document.querySelector("#peer-create").requestSubmit(),
-  );
-  const link = () => page.locator("#peer-open-interview").getAttribute("href");
-  await page.waitForFunction(() =>
-    document.querySelector("#peer-open-interview").href.includes("session-b"),
-  );
-  release();
-  await done;
-  // The fulfilled poll still has its body read in the page. A tick sends the
-  // next poll only once that one has let go, after it chose not to render.
-  let followed = 0;
-  page.on("request", (request) => {
-    if (request.url().endsWith("/api/peer/sessions/session-b")) followed++;
-  });
-  await until(async () => {
-    if (followed > 0) return true;
-    await page.evaluate(() => window.peerTicks.forEach((tick) => tick()));
-    return false;
-  }, "a poll after the held one let go");
-  assert.match(await link(), /session-b/);
-});

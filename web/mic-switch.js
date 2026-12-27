@@ -30,8 +30,7 @@ export function inputOptions(devices, current) {
   // Chrome lists a `default` input beside the physical one, and Windows a
   // `communications` one too, all sharing its `groupId`; offered as rows of
   // their own, picking the alias of the input in use reopened it and recorded
-  // a switch that changed nothing. The preflight picker in #411 skips the same
-  // two ids. Rows are not merged by `groupId` itself, since an audio interface
+  // a switch that changed nothing. Rows are not merged by `groupId` itself, since an audio interface
   // or a webcam can put several real inputs in one group.
   const inputs = devices.filter(
     (device) =>

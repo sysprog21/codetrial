@@ -29,6 +29,11 @@ async function preflight(t, { enumeration = true, deviceIds = true } = {}) {
           deviceId: "default",
           label: "Default microphone",
         },
+        {
+          kind: "audioinput",
+          deviceId: "communications",
+          label: "Communications microphone",
+        },
         { kind: "audioinput", deviceId: "usb", label: "USB microphone" },
         { kind: "audioinput", deviceId: "headset", label: "Headset" },
         { kind: "audiooutput", deviceId: "speaker", label: "Speaker" },

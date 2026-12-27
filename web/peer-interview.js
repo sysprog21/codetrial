@@ -4,6 +4,7 @@ import {
   peerApi,
   peerRole,
   previewPayload,
+  sessionAddress,
   PEER_PREVIEW_TOPIC,
 } from "./peer-lib.js";
 import { createMuteToggle, createPeerAudio } from "./peer-audio.js";
@@ -170,9 +171,12 @@ const audio = createPeerAudio({
       }).catch(error);
     audioDropped = true;
     updateEditing();
-    notice("Audio disconnected. Connect audio to rejoin.", 30000, "error");
+    noticeAudioDropped();
   },
 });
+function noticeAudioDropped() {
+  notice("Audio disconnected. Connect audio to rejoin.", 30000, "error");
+}
 function publishPreview() {
   if (!room || peerRole(state) !== "candidate" || !lease) return;
   previewSeq = Math.max(previewSeq + 1, Date.now());
@@ -626,10 +630,7 @@ async function connect() {
     const connection = await peerApi(`${base}/token`, {});
     await refresh(true);
     if (!current()) return;
-    const connected = await audio.connect(
-      connection.url ?? connection.livekitUrl,
-      connection.token,
-    );
+    const connected = await audio.connect(connection.url, connection.token);
     if (!connected) return;
     if (!current()) {
       await connected.disconnect();
@@ -677,17 +678,22 @@ async function connect() {
     if (!terminal) updatePrestart();
   }
 }
+let deviceListing = 0;
 async function listDevices() {
+  const listing = ++deviceListing;
   const devices = await navigator.mediaDevices.enumerateDevices();
-  byId("peer-device").replaceChildren();
+  if (listing !== deviceListing) return;
+  const picker = byId("peer-device");
+  picker.replaceChildren();
   for (const device of devices.filter(
     (device) => device.kind === "audioinput",
   )) {
     const option = document.createElement("option");
     option.value = device.deviceId;
     option.textContent = device.label || "Microphone";
-    byId("peer-device").append(option);
+    picker.append(option);
   }
+  picker.value = audio.deviceId ?? "";
 }
 const dimensions = {
   candidate: [
@@ -893,13 +899,24 @@ const toggleMute = createMuteToggle({
   mute: (value) => audio.mute(value),
   onChange(value) {
     byId("peer-mute").setAttribute("aria-pressed", String(value));
+    void listDevices().catch(error);
   },
-  onError: error,
+  onError(failure) {
+    error(failure);
+    // The input chosen while muted may have given way to the last one.
+    void listDevices().catch(error);
+  },
 });
 byId("peer-mute").addEventListener("click", toggleMute);
 byId("peer-device").addEventListener(
   "change",
-  () => void audio.device(byId("peer-device").value).catch(error),
+  () =>
+    void audio
+      .device(byId("peer-device").value)
+      .catch(error)
+      // Read the capture again after either a switch or its recovery.
+      .then(listDevices)
+      .catch(error),
 );
 byId("peer-finish").addEventListener("click", () => {
   if (finishedRound === round) return;
@@ -1000,7 +1017,7 @@ byId("peer-exit").addEventListener("click", () => {
     await peerApi(`${base}/leave`, {});
     dirty = false;
     await stop();
-    location.assign(`/peer-lobby?session=${encodeURIComponent(id)}`);
+    location.assign(sessionAddress(id));
   })().catch((failure) => {
     leaving = false;
     if (!stopped) updateEditing();
@@ -1018,6 +1035,8 @@ window.addEventListener("pagehide", (event) => {
   stopFeedbackWatch();
   clearTimeout(previewTimer);
   previewTimer = null;
+  // The disconnect below is this page's own, so onDisconnect never hears it.
+  audioDropped ||= audioConnected;
   audioConnected = false;
   room = null;
   updateEditing();
@@ -1026,6 +1045,7 @@ window.addEventListener("pagehide", (event) => {
 window.addEventListener("pageshow", (event) => {
   if (!event.persisted || stopped) return;
   paused = false;
+  if (audioDropped && !terminal) noticeAudioDropped();
   void refresh(true).catch(error).finally(startTimers);
 });
 window.addEventListener("beforeunload", (event) => {
