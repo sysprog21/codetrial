@@ -6,7 +6,8 @@ name: structure
 # failure here means a structure finding that tools/check-structure/debt.allow
 # does not list, or a listed one that has been fixed and must leave the list.
 # A red run opens or updates the issue "Structure check fails on main", and the
-# next green run closes it.
+# next green run closes it. A run whose checkout fails files nothing, since
+# scripts/track-issue.sh is then missing.
 on:
   schedule:
     - cron: '31 3 * * *'
@@ -89,9 +90,6 @@ jobs:
       # comments so subscribers hear of it, and a green run closes it.
       - name: Track the failure in an issue
         if: ${{ !cancelled() }}
-        # pipefail: a failed `gh api` must stop the step, not reach jq as an
-        # empty list that reads as "no tracking issue yet".
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -99,9 +97,7 @@ jobs:
           STATUS: ${{ steps.lints.outputs.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title='Structure check fails on main'
           body="$RUNNER_TEMP/issue.md"
-          fingerprint() { sed -n '/^Findings fingerprint:/p'; }
           # The finding and stale-entry headlines, without the colors the job
           # turns on for its log; none when the lints did not run.
           # The stale-entry note leads, so the cap below never cuts it.
@@ -121,7 +117,9 @@ jobs:
             failure/*) reason="the tool's own tests failed" ;;
             *) reason='a step before the lints failed' ;;
           esac
+          clean=false
           if [ -z "$reason" ]; then
+            clean=true
             printf 'The daily structure check passes on main again.\n\nRun: %s\n' "$RUN_URL" > "$body"
           else
             {
@@ -140,42 +138,7 @@ jobs:
               echo "Findings fingerprint: $({ echo "$reason"; cat "$headlines"; } | sha256sum | cut -c1-16)"
             } > "$body"
           fi
-          # gh refuses --slurp with --jq, so filter the slurped pages with jq.
-          # Closed issues count too: reopening keeps existing subscribers.
-          found=$(gh api --paginate --slurp --method GET "repos/$GH_REPO/issues" \
-            -f state=all -f 'creator=github-actions[bot]' -f per_page=100 \
-            | jq -r --arg title "$title" '[.[][] | select(.pull_request == null and .user.login == "github-actions[bot]" and .title == $title)][0] // empty | "\(.number) \(.state) \(.closed_at // "")"')
-          read -r issue state closed <<< "$found"
-          if [ -z "$reason" ]; then
-            # The clean body drops the fingerprint, so a failure that returns
-            # later counts as a change and notifies again.
-            if [ "$state" = open ]; then
-              gh issue edit "$issue" --body-file "$body"
-              gh issue close "$issue" --reason completed
-            fi
-            exit 0
-          fi
-          if [ -z "$issue" ]; then
-            gh issue create --title "$title" --body-file "$body"
-            exit 0
-          fi
-          current=$(fingerprint < "$body")
-          previous=$(gh issue view "$issue" --json body --jq .body | fingerprint)
-          # Keep the old fingerprint until notification succeeds so a failure
-          # retries, but skip the comment if a failed edit left it posted. Only
-          # comments since a close count, so a recurring failure notifies again.
-          if [ "$previous" != "$current" ]; then
-            notified=$(gh api --paginate --slurp "repos/$GH_REPO/issues/$issue/comments" \
-              | jq -r --arg since "$closed" '[.[][] | select(.user.login == "github-actions[bot]" and .created_at > $since)] | last | .body // ""' \
-              | fingerprint)
-            if [ "$notified" != "$current" ]; then
-              gh issue comment "$issue" --body-file "$body"
-            fi
-          fi
-          gh issue edit "$issue" --body-file "$body"
-          if [ "$state" = closed ]; then
-            gh issue reopen "$issue"
-          fi
+          scripts/track-issue.sh 'Structure check fails on main' "$body" "$clean"
       - name: Save build cache
         if: ${{ !cancelled() && steps.build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6

@@ -496,10 +496,11 @@ or lane that slow gets bypassed. `.github/workflows/structure.yml` runs it once
 a day on main, with the tool's own tests, and a red run means a finding the
 debt list does not name or a listed one that is now fixed. A red run opens or
 updates the issue "Structure check fails on main" with the findings, and the
-next green run closes it. Only `structure-fmt` and `structure-unit-tests`, the
-tool's formatting and unit tests, are gates in `scripts/test.sh`. Run it
-yourself before a refactor that moves code between modules, with the command in
-the tool's README.
+next green run closes it. The exception is a run whose checkout fails: it is red
+but files no issue, because `scripts/track-issue.sh`, which files it, is then
+missing. Only `structure-fmt` and `structure-unit-tests`, the tool's formatting
+and unit tests, are gates in `scripts/test.sh`. Run it yourself before a refactor
+that moves code between modules, with the command in the tool's README.
 
 The findings that existed when the gate arrived are listed in
 `tools/check-structure/debt.allow`. A finding not listed fails. `--ratchet`

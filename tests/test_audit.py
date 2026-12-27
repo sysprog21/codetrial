@@ -17,10 +17,16 @@ CARGO = support.stub("audit/cargo-audit.py")
 
 GH = support.stub("audit/gh.py")
 
-# On PATH beside the gh stub, so the structure step hashes its findings on a
-# host without sha256sum, such as macOS, and every host hashes them alike.
+# On PATH for the structure step, so it hashes its findings on a host without
+# sha256sum, such as macOS, and every host hashes them alike.
 SHA256SUM = support.stub("audit/sha256sum.py")
 
+# Stands in for scripts/track-issue.sh when a test runs a step that calls it.
+TRACK = support.stub("audit/track-issue.py")
+
+TRACKER = support.ROOT / "scripts/track-issue.sh"
+AUDIT_TITLES = ("Dependency security audit", "Avatar asset availability audit")
+STRUCTURE_TITLE = "Structure check fails on main"
 
 A = ["RUSTSEC-2026-0385", "ctutils", "0.4.3"]
 B = ["RUSTSEC-2026-9999", "other", "1.0.0"]
@@ -47,46 +53,30 @@ class AuditTests(unittest.TestCase):
         self,
         pages,
         *,
-        findings="true",
+        clean=False,
         old="",
-        current="",
+        body="",
         fail="",
         comments=(),
-        title="Dependency security audit",
-        tracking=None,
-        env=(),
+        title=AUDIT_TITLES[0],
     ):
-        """Run a tracking step against the `gh` stub.
-
-        The audit's step by default; `tracking` names another step that makes
-        the same `gh` calls, with `env` for the inputs it reads. Every body the
-        step sends must be `current`, unless it is None; the bodies are
-        returned so a caller can learn what a step writes.
-        """
-        if tracking is None:
-            workflow = (support.ROOT / ".github/workflows/audit.yml").read_text()
-            tracking = support.step(support.job("audit", workflow), "Track remediation")
+        """Run scripts/track-issue.sh against the `gh` stub, as a step does."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            if current is not None:
-                (root / "audit.md").write_text(current)
+            report = root / "report.md"
+            report.write_text(body)
             support.write_executable(root / "gh", GH)
-            support.write_executable(root / "sha256sum", SHA256SUM)
             result = subprocess.run(
-                [*support.actions_shell(tracking), "-c", support.run_block(tracking)],
+                [str(TRACKER), title, str(report), "true" if clean else "false"],
                 env={
                     **os.environ,
                     "PATH": str(root) + os.pathsep + os.environ["PATH"],
                     "GH_CALLS": str(root / "calls"),
-                    "RUNNER_TEMP": str(root),
                     "ISSUE_PAGES": json.dumps(pages),
                     "COMMENT_PAGES": json.dumps([list(comments)]),
                     "OLD_BODY": old,
                     "FAIL_ACTION": fail,
-                    "FINDINGS": findings,
                     "GH_REPO": "sysprog21/codetrial",
-                    "AUDIT_TITLE": title,
-                    **dict(env),
                 },
                 capture_output=True,
                 text=True,
@@ -96,10 +86,13 @@ class AuditTests(unittest.TestCase):
                 json.loads(line) for line in (root / "calls").read_text().splitlines()
             ]
             self.assertIn("creator=github-actions[bot]", calls[0])
-            self.assertIn("--paginate", calls[0])
-            self.assertIn("--slurp", calls[0])
             self.assertIn("state=all", calls[0])
-            bodies = []
+            # With -f, gh sends a POST unless told to GET.
+            self.assertIn("GET", calls[0])
+            for call in calls:
+                if call[0] == "api":
+                    self.assertIn("--paginate", call)
+                    self.assertIn("--slurp", call)
             for call in calls[1:]:
                 # Every write and lookup acts on the tracking issue, 42; a new
                 # issue has no number yet, and the next run finds it by title.
@@ -111,28 +104,77 @@ class AuditTests(unittest.TestCase):
                     self.assertEqual(call[call.index("--title") + 1], title)
                 else:
                     self.assertEqual(call[2], "42")
-                if "--body-file" in call:
-                    bodies.append(Path(call[call.index("--body-file") + 1]).read_text())
-                    if current is not None:
-                        self.assertEqual(bodies[-1], current)
-            return result, calls, bodies
+                if call[1] == "view":
+                    self.assertEqual(call[3:], ["--json", "body", "--jq", ".body"])
+                if call[1] in ("create", "edit", "comment"):
+                    self.assertEqual(call[call.index("--body-file") + 1], str(report))
+            return result, calls
 
-    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
-    def test_clean_avatar_scan_cannot_close_a_dependency_issue(self):
-        result, calls, _ = self.run_tracking(
-            [[ISSUE]], findings="false", title="Avatar asset availability audit"
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(calls), 1)
+    def run_caller(self, workflow, job, name, inputs, status=0):
+        """Run a workflow step that calls scripts/track-issue.sh.
 
-    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
-    def test_avatar_failure_creates_its_own_tracking_issue(self):
-        result, calls, _ = self.run_tracking(
-            [[ISSUE]], title="Avatar asset availability audit"
+        `inputs` maps each variable the step reads to the expression the
+        workflow must set it from and the value it has in this run. The script
+        is a stub that exits `status`. Returns the step's result,
+        the arguments of each call, with the runner's temporary directory cut
+        from the body file's path, and the text of each body file.
+        """
+        text = (support.ROOT / ".github/workflows" / workflow).read_text()
+        step = support.step(support.job(job, text), name)
+        # What scripts/track-issue.sh needs from the step besides its arguments.
+        self.assertIn("GH_TOKEN: ${{ github.token }}", step)
+        self.assertIn("GH_REPO: ${{ github.repository }}", step)
+        # And what the step reads itself. A lost FINDINGS reads as clean and
+        # would close a live issue.
+        for variable, (expression, _) in inputs.items():
+            self.assertIn(f"          {variable}: {expression}\n", step)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            temp = root / "temp"
+            for path in ("scripts", "bin", "temp"):
+                (root / path).mkdir()
+            support.write_executable(root / "scripts/track-issue.sh", TRACK)
+            support.write_executable(root / "bin/sha256sum", SHA256SUM)
+            (temp / "audit.md").write_text("Report\n")
+            result = subprocess.run(
+                [*support.actions_shell(step), "-c", support.run_block(step)],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"],
+                    "RUNNER_TEMP": str(temp),
+                    "TRACK_CALLS": str(root / "calls"),
+                    "TRACK_STATUS": str(status),
+                    **{name: value for name, (_, value) in inputs.items()},
+                },
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            calls = [
+                json.loads(line) for line in (root / "calls").read_text().splitlines()
+            ]
+        args = [
+            [arg.removeprefix(f"{temp}/") for arg in call["args"]] for call in calls
+        ]
+        return result, args, [call["body"] for call in calls]
+
+    def run_structure_caller(self, lint_status, status=0):
+        return self.run_caller(
+            "structure.yml",
+            "structure",
+            "Track the failure in an issue",
+            {
+                "TESTS": ("${{ steps.tests.outcome }}", "success"),
+                "STATUS": ("${{ steps.lints.outputs.status }}", lint_status),
+                "RUN_URL": (
+                    "${{ github.server_url }}/${{ github.repository }}"
+                    "/actions/runs/${{ github.run_id }}",
+                    "https://example.org/run",
+                ),
+            },
+            status,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls[1][:2], ["issue", "create"])
-        self.assertIn("Avatar asset availability audit", calls[1])
 
     def test_daily_audits_dispatch_independently(self):
         workflow = (support.ROOT / ".github/workflows/audit.yml").read_text()
@@ -144,8 +186,6 @@ class AuditTests(unittest.TestCase):
         self.assertRegex(
             job, "- kind: avatar\n +title: Avatar asset availability audit\n"
         )
-        tracking = support.step(job, "Track remediation")
-        self.assertIn("AUDIT_TITLE: ${{ matrix.title }}", tracking)
         installation = support.step(job, "Install cargo-audit")
         self.assertIn("if: matrix.kind == 'dependency'", installation)
         audit = support.step(job, "Audit main")
@@ -211,7 +251,7 @@ class AuditTests(unittest.TestCase):
             ([decoys, [{**bot, "number": 42}, {**bot, "number": 43}]], "42"),
         ):
             with self.subTest(pages=pages):
-                result, calls, _ = self.run_tracking(pages, findings="false")
+                result, calls = self.run_tracking(pages, clean=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
                     [call[:3] for call in calls[1:]],
@@ -221,16 +261,20 @@ class AuditTests(unittest.TestCase):
                 )
 
     def tracking_cases(self, title, now):
-        """The situations both tracking steps handle, with the calls expected.
+        """The situations the script handles, with the calls expected.
 
         Each case is (pages, failing, old body, failed call, comments, calls).
-        `now` is the fingerprint line of the body the step writes on a failing
-        run; the old body and comments carry it or another one.
+        `now` is the fingerprint line of the body a failing run passes; the old
+        body and comments carry it or another one.
         """
         issue = {**ISSUE, "title": title}
         closed = {**issue, "state": "closed", "closed_at": "2026-01-03T00:00:00Z"}
-        # Another workflow's issue, which no step may touch.
-        foreign = {**ISSUE, "number": 7, "title": "Someone else's issue"}
+        # Another caller's issue, which the script may not touch.
+        foreign = {
+            **ISSUE,
+            "number": 7,
+            "title": next(t for t in (*AUDIT_TITLES, STRUCTURE_TITLE) if t != title),
+        }
         other = "Findings fingerprint: `other`\n"
         bot = {"login": "github-actions[bot]"}
         before = "2026-01-02T00:00:00Z"
@@ -272,7 +316,7 @@ class AuditTests(unittest.TestCase):
             ([[closed]], False, other, "", (), []),
             ([[]], False, "", "", (), []),
             ([[foreign]], False, "", "", (), []),
-            # A failed query stops the step before it acts: it neither creates
+            # A failed query stops the script before it acts: it neither creates
             # a duplicate nor leaves an open issue it could not find, and a
             # failed fingerprint or comment lookup does not notify again.
             ([[issue]], True, other, "api", (), []),
@@ -281,70 +325,106 @@ class AuditTests(unittest.TestCase):
             ([[issue]], True, other, "comments", (), notify[:2]),
             ([[issue]], True, other, "comment", (), notify[:3]),
             ([[issue]], True, other, "edit", (), notify),
+            ([[]], True, "", "create", (), ["create"]),
+            ([[issue]], False, other, "edit", (), ["edit"]),
+            ([[issue]], False, other, "close", (), ["edit", "close"]),
+            ([[closed]], True, now, "edit", (), ["view", "edit"]),
+            ([[closed]], True, now, "reopen", (), ["view", "edit", "reopen"]),
         )
-
-    def check_tracking(self, title, now, run):
-        for pages, failing, old, fail, comments, actions in self.tracking_cases(
-            title, now
-        ):
-            with self.subTest(pages=pages, failing=failing, old=old, fail=fail):
-                result, calls, _ = run(
-                    pages, failing, old=old, fail=fail, comments=comments
-                )
-                self.assertEqual(result.returncode, int(bool(fail)), result.stderr)
-                names = [
-                    "comments" if call[0] == "api" else call[1] for call in calls[1:]
-                ]
-                self.assertEqual(names, actions)
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_tracking_notifies_only_when_findings_change_and_preserves_retry(self):
-        now = "Findings fingerprint: `new`\n"
-
-        def run(pages, failing, **case):
-            return self.run_tracking(
-                pages,
-                findings="true" if failing else "false",
-                current="Report\n" + now if failing else "Clean report\n",
-                **case,
-            )
-
-        self.check_tracking("Dependency security audit", now, run)
-
-    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
-    def test_structure_tracking_follows_the_audit_cases(self):
-        # The structure check's step was copied from the audit's and makes the
-        # same `gh` calls, so it must pass every case the audit's step does.
-        workflow = (support.ROOT / ".github/workflows/structure.yml").read_text()
-        tracking = support.step(
-            support.job("structure", workflow), "Track the failure in an issue"
-        )
-        title = "Structure check fails on main"
-        inputs = {
-            True: {"TESTS": "success", "STATUS": "2"},
-            False: {"TESTS": "success", "STATUS": "0"},
-        }
-
-        def run(pages, failing, current=None, **case):
-            return self.run_tracking(
-                pages,
-                current=current,
-                title=title,
-                tracking=tracking,
-                env={**inputs[failing], "RUN_URL": "https://example.org/run"},
-                **case,
-            )
-
-        # The step writes its own bodies; learn them from a run that sends each.
-        failed = run([[]], True)[2][0]
-        passed = run([[{**ISSUE, "title": title}]], False)[2][0]
+        # The bodies the structure step writes; the audit's come from its report.
+        failed = self.run_structure_caller("2")[2][0]
+        passed = self.run_structure_caller("0")[2][0]
         now = re.search(r"^Findings fingerprint: [0-9a-f]{16}\n", failed, re.M)[0]
         self.assertNotRegex(passed, "Findings fingerprint")
+        audit = "Findings fingerprint: `new`\n"
+        callers = [
+            (title, audit, "Report\n" + audit, "Clean report\n")
+            for title in AUDIT_TITLES
+        ]
+        for title, line, report, clean in [
+            *callers,
+            (STRUCTURE_TITLE, now, failed, passed),
+        ]:
+            for pages, failing, old, fail, comments, actions in self.tracking_cases(
+                title, line
+            ):
+                with self.subTest(
+                    title=title, pages=pages, failing=failing, old=old, fail=fail
+                ):
+                    result, calls = self.run_tracking(
+                        pages,
+                        clean=not failing,
+                        old=old,
+                        body=report if failing else clean,
+                        fail=fail,
+                        comments=comments,
+                        title=title,
+                    )
+                    self.assertEqual(result.returncode, int(bool(fail)), result.stderr)
+                    names = [
+                        "comments" if call[0] == "api" else call[1]
+                        for call in calls[1:]
+                    ]
+                    self.assertEqual(names, actions)
 
-        def checked(pages, failing, **case):
-            return run(pages, failing, current=failed if failing else passed, **case)
+    def test_the_audit_step_tracks_its_own_title_and_report(self):
+        for title in AUDIT_TITLES:
+            for findings, clean in (("true", "false"), ("false", "true")):
+                for status in (0, 1):
+                    with self.subTest(title=title, findings=findings, status=status):
+                        result, args, _ = self.run_caller(
+                            "audit.yml",
+                            "audit",
+                            "Track remediation",
+                            {
+                                "AUDIT_TITLE": ("${{ matrix.title }}", title),
+                                "FINDINGS": (
+                                    "${{ steps.audit.outputs.findings }}",
+                                    findings,
+                                ),
+                            },
+                            status,
+                        )
+                        self.assertEqual(args, [[title, "audit.md", clean]])
+                        self.assertEqual(result.returncode, status, result.stderr)
 
-        self.check_tracking(title, now, checked)
+    def test_the_structure_step_tracks_its_own_title_and_body(self):
+        for lint_status, clean, said in (
+            ("2", "false", "The daily structure check failed on main: "),
+            ("0", "true", "The daily structure check passes on main again."),
+        ):
+            for status in (0, 1):
+                with self.subTest(lint_status=lint_status, status=status):
+                    result, args, bodies = self.run_structure_caller(
+                        lint_status, status
+                    )
+                    self.assertEqual(args, [[STRUCTURE_TITLE, "issue.md", clean]])
+                    self.assertTrue(bodies[0].startswith(said), bodies[0])
+                    self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_track_issue_refuses_arguments_it_does_not_know(self):
+        for args in (
+            (),
+            ("Title", "body.md"),
+            ("Title", "body.md", "yes"),
+            ("Title", "body.md", ""),
+            ("Title", "body.md", "true", "extra"),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [str(TRACKER), *args],
+                    env={"PATH": os.environ["PATH"]},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(
+                    "usage: track-issue.sh TITLE BODY_FILE CLEAN", result.stderr
+                )
 
     def test_gh_stub_refuses_a_call_it_does_not_model(self):
         with tempfile.TemporaryDirectory() as directory:
