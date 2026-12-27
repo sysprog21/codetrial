@@ -1,6 +1,6 @@
 export const FACE_ANOMALY_THRESHOLD_MS = 2000;
-export const FACE_SEVERE_THRESHOLD_MS = 15000;
-export const FACE_VENDOR_BASE = "/vendor/face-detection/";
+const FACE_SEVERE_THRESHOLD_MS = 15000;
+const FACE_VENDOR_BASE = "/vendor/face-detection/";
 const FACE_WORKER_URL = "/face-worker.js";
 // A gap longer than this between two face samples means nothing was watched in
 // between: a suspended laptop, a throttled background tab, a detector that

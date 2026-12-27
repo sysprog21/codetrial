@@ -84,13 +84,13 @@ test("replay missing drive file", () => {
     "and it does not know the words for one either",
   );
 
-  const select = withoutComments(functionBody(script, "select"));
+  const load = withoutComments(functionBody(script, "loadRecording"));
   assert.ok(
-    select.includes("MEDIA_WORDS[recording.state] ||"),
+    load.includes("MEDIA_WORDS[recording.state] ||"),
     "the sentence comes from the state the server reported",
   );
   assert.ok(
-    select.includes("recording.quotaExceeded"),
+    load.includes("recording.quotaExceeded"),
     "a replay that stopped growing says so, or its tail looks like an interview that ended early",
   );
 });
@@ -106,13 +106,13 @@ test("replay expired", () => {
     "and taken away are different things",
   );
 
-  const select = withoutComments(functionBody(script, "select"));
+  const load = withoutComments(functionBody(script, "loadRecording"));
   assert.ok(
-    select.includes("response.status === 410"),
+    load.includes("response.status === 410"),
     "a recording that is gone is not an error to apologise for",
   );
   assert.ok(
-    select.includes("GONE_WORDS[body.code]"),
+    load.includes("GONE_WORDS[body.code]"),
     "and the page says which of the two it was",
   );
 
@@ -155,17 +155,17 @@ test("replay renders moments, not media", () => {
   // A click while a fetch is in flight is the normal case on a list, not an
   // edge one: without the guard the older answer paints over the newer and the
   // page shows one recording's state beside another's transcript.
-  for (const name of ["select", "loadEvents", "loadReport"]) {
+  for (const name of ["loadRecording", "loadEvents", "loadReport"]) {
     const body = withoutComments(functionBody(script, name));
     // At least twice: once for the request and once for reading its body.
     // Parsing is another await, and a click during it is another chance for
     // this answer to land on somebody else's recording.
-    const guards = (body.match(/selected !== recordingId/g) || []).length;
+    const guards = (body.match(/selected !== selection/g) || []).length;
     assert.ok(guards >= 2, `${name} guards ${guards} of its awaits`);
     // And nothing written between reading a body and checking again.
     for (const after of body.split("json()").slice(1)) {
       const wrote = after.indexOf("nodes.");
-      const guarded = after.indexOf("selected !== recordingId");
+      const guarded = after.indexOf("selected !== selection");
       assert.ok(
         guarded !== -1 && (wrote === -1 || guarded < wrote),
         `${name} writes to the page before rechecking after a parse`,
@@ -181,7 +181,7 @@ test("replay renders moments, not media", () => {
 });
 
 test("a replay with no recorded mode shows no dangling separator", () => {
-  // select() sets the status text before render() runs, so the status node is
+  // loadRecording() sets the status text before render() runs, so the status node is
   // always truthy by the time the mode is appended. Every recording made since
   // the mode was removed has an empty mode, and appending it unconditionally
   // left the status reading "Recording ready · " with nothing after the dot.

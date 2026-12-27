@@ -68,6 +68,8 @@ const MEDIA_WORDS = {
 };
 
 let cursor = null;
+/// The selection on the page, compared by identity: opening A, then B, then A
+/// again is three selections, and an answer for the first is not the third's.
 let selected = null;
 /// The last editor snapshot rendered, which is also what the report card shows
 /// as the candidate's code. Taken from the replay rather than stored a second
@@ -177,13 +179,7 @@ async function loadList() {
     button.className = "replay-item";
     button.dataset.recording = recording.recordingId;
     button.textContent = `${new Date(recording.createdAt * 1000).toLocaleString()} · ${recording.state}`;
-    button.addEventListener("click", () => {
-      select(recording.recordingId).catch(() => {
-        if (selected === recording.recordingId)
-          nodes.tests.textContent =
-            "Could not load the replay for this interview.";
-      });
-    });
+    button.addEventListener("click", () => void select(recording.recordingId));
     item.append(button);
     nodes.list.append(item);
   }
@@ -194,7 +190,8 @@ async function loadList() {
 
 /// One recording: what happened to it, and what it recorded.
 async function select(recordingId) {
-  selected = recordingId;
+  const selection = { recordingId };
+  selected = selection;
   nodes.title.textContent = "Recording";
   // The detail panels stay out of view until a recording is open, and the
   // list marks which one is, the way the timeline marks its moment.
@@ -205,20 +202,28 @@ async function select(recordingId) {
     else button.removeAttribute("aria-current");
   }
   clearDetail();
+  try {
+    await loadRecording(selection);
+  } catch {
+    if (selected === selection)
+      nodes.tests.textContent = "Could not load the replay for this interview.";
+  }
+}
 
+async function loadRecording(selection) {
   const response = await fetch(
-    `/api/recordings/${encodeURIComponent(recordingId)}`,
+    `/api/recordings/${encodeURIComponent(selection.recordingId)}`,
   );
   // A click while a fetch was in flight. Without this the older answer paints
   // over the newer one and the page shows one recording's state beside
   // another's transcript.
-  if (selected !== recordingId) return;
+  if (selected !== selection) return;
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     // Again after the parse, not only before it. Reading a body is another
     // await, and a click during it is another chance for this answer to land on
     // somebody else's recording.
-    if (selected !== recordingId) return;
+    if (selected !== selection) return;
     // A recording that is gone is not an error to apologise for. It is the
     // retention promise being kept, and the page says which of the two ways it
     // was kept.
@@ -230,7 +235,7 @@ async function select(recordingId) {
     return;
   }
   const recording = await response.json();
-  if (selected !== recordingId) return;
+  if (selected !== selection) return;
   nodes.status.textContent = recording.recovery
     ? `${recording.state} · ${recording.error} · ${recording.recovery}`
     : recording.state;
@@ -242,8 +247,9 @@ async function select(recordingId) {
   }
   // Events first, then the report, because the report card shows the code and
   // the code comes from the last editor snapshot the events carried.
-  await loadEvents(recordingId);
-  await loadReport(recording.interviewId, recordingId);
+  await loadEvents(selection);
+  if (selected === selection)
+    await loadReport(recording.interviewId, selection);
 }
 
 function clearDetail() {
@@ -291,14 +297,14 @@ function clearDetail() {
 /// so the bound is `seq > -1` and the first event of the interview is in the
 /// answer; nothing here has to argue that the first event does not matter,
 /// because it is not missing.
-async function loadEvents(recordingId) {
+async function loadEvents(selection) {
   const response = await fetch(
-    `/api/recordings/${encodeURIComponent(recordingId)}/events?avatar=history`,
+    `/api/recordings/${encodeURIComponent(selection.recordingId)}/events?avatar=history`,
   );
-  if (selected !== recordingId) return;
+  if (selected !== selection) return;
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    if (selected !== recordingId) return;
+    if (selected !== selection) return;
     if (response.status === 410) {
       nodes.media.textContent =
         GONE_WORDS[body.code] || nodes.media.textContent;
@@ -311,7 +317,7 @@ async function loadEvents(recordingId) {
     return;
   }
   const body = await response.json().catch(() => null);
-  if (selected !== recordingId) return;
+  if (selected !== selection) return;
   if (!body) {
     nodes.tests.textContent = "Could not load the replay for this interview.";
     return;
@@ -487,7 +493,7 @@ function showMoment(moments, index) {
 }
 
 /// The report, which is `/api/reports` rather than anything recording owns.
-async function loadReport(interviewId, recordingId) {
+async function loadReport(interviewId, selection) {
   // The work as the events left it, read before the fetch: the timeline is
   // live while it is in flight, and a moment picked during it redraws the
   // panel and moves `latest`, so the card would call an earlier board or an
@@ -504,16 +510,16 @@ async function loadReport(interviewId, recordingId) {
         ? nodes.board.toDataURL("image/jpeg", 0.72)
         : undefined,
   };
-  const response = await fetch("/api/reports");
-  if (selected !== recordingId) return;
-  if (!response.ok) {
+  const response = await fetch("/api/reports").catch(() => null);
+  if (selected !== selection) return;
+  if (!response?.ok) {
     // Distinct from "no report was saved", which is a fact about the interview
     // rather than about this page's luck with the network.
     nodes.report.textContent = "Could not load the report.";
     return;
   }
   const body = await response.json().catch(() => null);
-  if (selected !== recordingId) return;
+  if (selected !== selection) return;
   if (!body) {
     nodes.report.textContent = "Could not load the report.";
     return;
@@ -554,7 +560,7 @@ async function loadReport(interviewId, recordingId) {
   void loadOriginalProblem(
     nodes.report,
     problemId,
-    () => selected === recordingId,
+    () => selected === selection,
   );
 }
 
