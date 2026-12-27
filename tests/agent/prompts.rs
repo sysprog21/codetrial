@@ -1387,7 +1387,7 @@ fn interview_contract_versions_are_one_closed_bundle() {
         "the bundle table has no row for {INTERVIEW_CONTRACT_BUNDLE_VERSION}"
     );
 
-    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 52);
+    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 53);
     assert_eq!(LIVE_PROMPT_VERSION, 39);
     assert_eq!(REPORT_PROMPT_VERSION, 29);
     assert_eq!(RUBRIC_VERSION, 1);
@@ -1395,7 +1395,7 @@ fn interview_contract_versions_are_one_closed_bundle() {
     assert_eq!(
         interview_contract_json(),
         json!({
-            "bundleVersion": 52,
+            "bundleVersion": 53,
             "livePromptVersion": 39,
             "reportPromptVersion": 29,
             "rubricVersion": 1,
