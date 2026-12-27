@@ -21,12 +21,18 @@ LABEL = "ready for maintainer review"
 # times, and counting each try in $TRIES), the runs held for approval from
 # $RUNS_FILE unless $RUNS says the read fails, the head lookup from $HEAD, the
 # label lookup from $LABEL_EXISTS, and records every write in $CALLS. A write
-# to pull request $WRITE_FAIL and the head lookup of $HEAD_FAIL fail.
+# to pull request $WRITE_FAIL and the head lookup of $HEAD_FAIL fail. A read of
+# more than ten pull requests a page fails, as GitHub's does once many are open,
+# and so does one that names no size.
 STUB = """#!/bin/sh
 case "$*" in
 *graphql*number=*endCursor=c*) cat "$THREADS_FILE" ;;
 *graphql*)
   echo try >> "$TRIES"
+  size=$(printf '%s' "$*" | tr '\\n' ' ' |
+    sed -n 's/.*pullRequests([^)]*first: *\\([0-9][0-9]*\\).*/\\1/p')
+  [ -n "$size" ] || { echo "the query names no pull request page size" >&2; exit 2; }
+  [ "$size" -le 10 ] || { echo "gh: HTTP 502" >&2; exit 1; }
   [ "$PAGES" = fail ] && { echo "gh: HTTP 502" >&2; exit 1; }
   [ "$PAGES" = flaky ] && [ "$(wc -l < "$TRIES")" -le 2 ] && exit 1
   cat "$PAGES_FILE" ;;
