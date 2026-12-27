@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  FINAL_CODE_DELETED,
   FINAL_CODE_NOT_LOADED,
   FINAL_CODE_NOT_SAVED,
   reportMarkup,
@@ -45,6 +46,7 @@ test("copy controls appear only for available editor code", () => {
     " \n\t",
     undefined,
     null,
+    FINAL_CODE_DELETED,
     FINAL_CODE_NOT_SAVED,
     FINAL_CODE_NOT_LOADED,
   ]) {

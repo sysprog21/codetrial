@@ -154,6 +154,7 @@ class Element {
         fill: record("fill"),
         arc: record("arc"),
         fillRect: record("fillRect"),
+        drawImage: record("drawImage"),
       };
     }
     return this.context;

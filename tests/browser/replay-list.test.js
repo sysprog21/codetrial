@@ -65,6 +65,197 @@ it("a list or a recording the network dropped is said to be unread", async (t) =
   );
 });
 
+it("a list, a recording or a report the server never answers is given up on", async (t) => {
+  const page = await openPage(t);
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = () => timeout(300);
+  });
+  let stalled = "/api/recordings";
+  const stall = (path, json) =>
+    page.route(`**${path}`, (route) =>
+      path === stalled ? new Promise(() => {}) : route.fulfill({ json }),
+    );
+  await stall("/api/recordings", { recordings: [recording("one")] });
+  await stall("/api/recordings/one", recording("one"));
+  await stall("/api/recordings/one/events?avatar=history", { events: [] });
+  await stall("/api/reports", { reports: [] });
+  await page.goto(`${base}/replay.html`);
+  await waitForText(page, "#replay-empty", "Could not read your recordings.");
+  assert.equal(await page.locator("#replay-more").isEnabled(), true);
+  for (const [path, node, words] of [
+    [
+      "/api/recordings/one",
+      "#replay-tests",
+      "Could not load the replay for this interview.",
+    ],
+    [
+      "/api/recordings/one/events?avatar=history",
+      "#replay-tests",
+      "Could not load the replay for this interview.",
+    ],
+    ["/api/reports", "#replay-report", "Could not load the report."],
+  ]) {
+    stalled = path;
+    await page.reload();
+    await page.locator('[data-recording="one"]').click();
+    await waitForText(page, node, words);
+  }
+});
+
+it("replay events and reports slower than a small request's deadline still load", async (t) => {
+  const page = await openPage(t);
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms / 60);
+  });
+  const answer = (path, json, ms = 0) =>
+    page.route(`**${path}`, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      await route.fulfill({ json }).catch(() => {});
+    });
+  await answer("/api/recordings", { recordings: [recording("one")] });
+  await answer("/api/recordings/one", recording("one"));
+  await answer(
+    "/api/recordings/one/events?avatar=history",
+    {
+      events: [
+        {
+          seq: 0,
+          at: "2026-01-01T00:00:00Z",
+          kind: "transcript",
+          payload: { speaker: "candidate", text: "slow words" },
+        },
+      ],
+    },
+    1000,
+  );
+  await answer("/api/reports", { reports: [] }, 1000);
+  await page.goto(`${base}/replay.html`);
+  await page.locator('[data-recording="one"]').click();
+  await page
+    .locator("#replay-transcript", { hasText: "slow words" })
+    .waitFor({ timeout: 5000 });
+  await waitForText(
+    page,
+    "#replay-report",
+    "No report was saved for this interview.",
+  );
+});
+
+for (const [
+  name,
+  events,
+  words,
+  tests = "Could not load the replay for this interview.",
+] of [
+  [
+    "times out",
+    () => new Promise(() => {}),
+    "(final code could not be loaded)",
+  ],
+  [
+    "has no list of events",
+    (_id, route) => route.fulfill({ json: { events: {} } }),
+    "(final code could not be loaded)",
+  ],
+  [
+    "finds the recording deleted",
+    (_id, route) => route.fulfill({ status: 410 }),
+    "(final code was deleted with the recording)",
+    "",
+  ],
+  [
+    "carries no editor snapshot",
+    (_id, route) => route.fulfill({ json: { events: [] } }),
+    "(final code was not saved)",
+    "",
+  ],
+]) {
+  it(`a saved report loads when the events request ${name}`, async (t) => {
+    const page = await replayPage(t, ["a"], events);
+    await page.evaluate(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => timeout(ms === 120_000 ? 100 : ms);
+    });
+    await page.route("**/api/reports", (route) =>
+      route.fulfill({
+        json: {
+          reports: [
+            {
+              payload: {
+                interviewId: "a",
+                problemTitle: "Saved report's problem",
+                report: {},
+              },
+            },
+          ],
+        },
+      }),
+    );
+    await page.locator('[data-recording="a"]').click();
+    await page
+      .locator("#replay-report", { hasText: "Saved report's problem" })
+      .waitFor({ timeout: 5000 });
+    assert.equal(await page.locator("#replay-tests").textContent(), tests);
+    const code = page.locator("#replay-report .final-code");
+    assert.equal(await code.locator("pre").textContent(), words);
+    assert.equal(await code.locator("[data-copy-code]").count(), 0);
+  });
+}
+
+it("opening another recording stops the report download of the last one", async (t) => {
+  const page = await replayPage(t, ["a", "b"], (_id, route) =>
+    route.fulfill({ json: { events: [] } }),
+  );
+  let asked = 0;
+  await page.route("**/api/reports", (route) =>
+    ++asked === 1
+      ? new Promise(() => {})
+      : route.fulfill({ json: { reports: [] } }),
+  );
+  const stopped = [];
+  page.on("requestfailed", (request) => stopped.push(request.url()));
+  await page.locator('[data-recording="a"]').click();
+  await until(() => asked === 1, "the first report download");
+  await page.locator('[data-recording="b"]').click();
+  await waitForText(
+    page,
+    "#replay-report",
+    "No report was saved for this interview.",
+  );
+  await until(() => stopped.length, "the first download to stop");
+  assert.deepEqual(stopped, [`${base}/api/reports`]);
+});
+
+it("a report loads in an engine without AbortSignal.any", async (t) => {
+  const page = await replayPage(t, ["a"], (_id, route) =>
+    route.fulfill({ json: { events: [] } }),
+  );
+  await page.evaluate(() => delete AbortSignal.any);
+  await page.route("**/api/reports", (route) =>
+    route.fulfill({ json: { reports: [] } }),
+  );
+  await page.locator('[data-recording="a"]').click();
+  await waitForText(
+    page,
+    "#replay-report",
+    "No report was saved for this interview.",
+  );
+});
+
+it("an expired replay with no error body still replaces the earlier availability", async (t) => {
+  const page = await replayPage(t, ["a"], (_id, route) =>
+    route.fulfill({ status: 410 }),
+  );
+  await page.route("**/api/reports", (route) =>
+    route.fulfill({ json: { reports: [] } }),
+  );
+  await page.locator('[data-recording="a"]').click();
+  await waitForText(page, "#replay-status", "Deleted");
+  await waitForText(page, "#replay-media", "This recording has been deleted.");
+});
+
 /// A page of recordings whose events and reports the test answers.
 async function replayPage(t, ids, events) {
   const page = await openPage(t);

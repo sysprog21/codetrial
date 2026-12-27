@@ -118,7 +118,7 @@ test("replay expired", () => {
 
   const events = withoutComments(functionBody(script, "loadEvents"));
   assert.ok(
-    events.includes("if (response.status === 410)"),
+    events.includes("if (response?.status === 410)"),
     "the replay can expire between the two reads, and the page has to survive that",
   );
 });
@@ -143,8 +143,9 @@ test("replay renders moments, not media", () => {
     moment.includes("moments.slice(0, index + 1)"),
     "the state at a moment is the last of each kind up to it, not the chosen event",
   );
-  assert.ok(
-    moment.includes("nodes.code.textContent = code;"),
+  assert.match(
+    moment,
+    /nodes\.code\.textContent = code \?\? "";/,
     "the candidate's own code is written as text",
   );
   assert.ok(
@@ -469,6 +470,7 @@ test("the response window panel says what the number is worth, in words a test c
       "/lib.js",
       "/render.js",
       "/report-original-problem.js",
+      "/request.js",
       "/api/reports",
       "/problem-picker.js",
       "/audio-output.js",
