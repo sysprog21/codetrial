@@ -743,11 +743,6 @@ class WorkerGuard:
                 raise
             self.next_seq = seq + 1
 
-    def run_action(self, action_id, dispatch):
-        """The permit comes first; nothing is dispatched on a denial."""
-        self.permit(action_id)
-        return dispatch()
-
     def watch_launcher(self, on_lost, interval=0.25):
         """Call `on_lost` once if the launcher goes away; returns a stop event."""
         stop = threading.Event()
@@ -768,14 +763,6 @@ class WorkerGuard:
 
         threading.Thread(target=watch, daemon=True).start()
         return stop
-
-
-def bounded_cleanup(cleanup, bound_s):
-    """Run the worker's own cleanup for at most `bound_s`; True if it finished."""
-    thread = threading.Thread(target=cleanup, daemon=True)
-    thread.start()
-    thread.join(bound_s)
-    return not thread.is_alive()
 
 
 # --------------------------------------------------------------------------

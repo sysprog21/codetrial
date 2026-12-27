@@ -692,9 +692,7 @@ jobs:
   # one runner testing eight. `--list` parses the tree without building it, one
   # second here, so the count is cheap to ask for and the width can follow it.
   #
-  # One shard per 10 mutants, under the ceiling the step explains. The ceiling
-  # is not about arithmetic: past it the setup cost of another runner stops
-  # paying for itself against the mutants it would take.
+  # One shard per 10 mutants, under the ceiling the step explains.
   #
   # A pull request from a fork's main is refused in `gates`, and this job does
   # not wait on that one, so it repeats the condition rather than plan and fan
@@ -796,11 +794,10 @@ jobs:
   #
   # Sharded because that cost is not bounded by anything else here. A 34-file
   # refactor produced 98 mutants at roughly 35s each, an hour of one runner,
-  # which overran the ceiling and told nobody how far it had got. Four shards
-  # divide the mutants between them, so each finishes in about a quarter of the
-  # time and each reports its own count and progress. `fail-fast: false` so one
-  # shard finding a surviving mutant does not cancel the other three and hide
-  # the rest of the answer.
+  # which overran the ceiling and told nobody how far it had got. The shards
+  # plan-mutants sized divide the mutants, and each reports its own count and
+  # progress. `fail-fast: false` so one shard finding a surviving mutant does
+  # not cancel the others and hide the rest of the answer.
   #
   # Pull requests only. A push to main has already merged; the question this
   # asks is what a change failed to test, and that is worth answering while the
@@ -845,8 +842,8 @@ jobs:
       - name: Reclaim runner disk
         uses: ./.github/actions/reclaim-disk
 
-      # Restore, never save. The gates job owns this cache; four shards writing
-      # a 1 GB entry under one key would be four uploads for the copy that
+      # Restore, never save. The gates job owns this cache; every shard writing
+      # a 1 GB entry under one key would be an upload each for the copy that
       # happens to finish last. Restoring a prior lockfile's artifacts is what
       # keeps each shard's baseline build incremental rather than cold, which is
       # the whole reason `--in-place` is worth using.

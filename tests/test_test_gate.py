@@ -494,7 +494,7 @@ gate()
                 if ci:
                     self.assertIn("failed gates: skipped-gates", result.stderr)
 
-    def run_status(self, command, **env):
+    def run_check(self, command, **env):
         passing = dict.fromkeys(
             ("PREFLIGHT", "GATES", "AUDIT", "PLAN", "MUTANTS"), "success"
         )
@@ -502,8 +502,12 @@ gate()
             ["bash", "-e", "-c", command],
             env={**os.environ, **passing, "GITHUB_STEP_SUMMARY": os.devnull, **env},
             capture_output=True,
+            text=True,
             check=False,
-        ).returncode
+        )
+
+    def run_status(self, command, **env):
+        return self.run_check(command, **env).returncode
 
     def test_check_requires_the_lanes_and_explains_every_mutation_skip(self):
         check = support.job("check")
@@ -538,6 +542,10 @@ gate()
                 with self.subTest(plan=plan, mutants=mutants):
                     status = self.run_status(command, PLAN=plan, MUTANTS=mutants)
                     self.assertEqual(status == 0, (plan, mutants) in accepted)
+
+        # A failed lane is named ahead of the mutation run it also spoiled.
+        both = self.run_check(command, GATES="failure", MUTANTS="failure")
+        self.assertIn("::error::gate lanes: failure", both.stdout + both.stderr)
 
     def test_audit_dispatches_events_and_stops_on_git_or_scan_errors(self):
         audit = support.job("audit")

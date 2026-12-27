@@ -490,6 +490,14 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual(report["rejected_records"], 6)
         self.assertEqual(report["turns"], [])
 
+    def test_a_capture_that_lost_latency_lines_is_not_strictly_clean(self):
+        marker = "codetrial capture_incomplete family=latency reason=oversized-line\n"
+        report = MODULE.analyze([captured()])
+        self.assertTrue(MODULE.strict_pass(report))
+        report = MODULE.analyze([captured(), marker])
+        self.assertEqual(report["rejected_records"], 1)
+        self.assertFalse(MODULE.strict_pass(report))
+
     def test_false_capture_stages_and_deeply_nested_json_are_rejected(self):
         report = MODULE.analyze(
             [

@@ -39,7 +39,10 @@ fi
 
 archive=$(mktemp)
 staging=$(mktemp -d "$parent/.clang.XXXXXX")
-trap 'rm -rf "$archive" "$staging"' EXIT HUP INT TERM
+trap 'rm -rf "$archive" "$staging"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --retry does not bound a connection that stays open and sends nothing; the
 # speed floor turns such a stall into a retried failure.

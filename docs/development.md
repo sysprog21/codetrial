@@ -496,9 +496,10 @@ or lane that slow gets bypassed. `.github/workflows/structure.yml` runs it once
 a day on main, with the tool's own tests, and a red run means a finding the
 debt list does not name or a listed one that is now fixed. A red run opens or
 updates the issue "Structure check fails on main" with the findings, and the
-next green run closes it. Only `structure-fmt`,
-the tool's formatting, is a gate in `scripts/test.sh`. Run it yourself before a
-refactor that moves code between modules, with the command in the tool's README.
+next green run closes it. Only `structure-fmt` and `structure-unit-tests`, the
+tool's formatting and unit tests, are gates in `scripts/test.sh`. Run it
+yourself before a refactor that moves code between modules, with the command in
+the tool's README.
 
 The findings that existed when the gate arrived are listed in
 `tools/check-structure/debt.allow`. A finding not listed fails. `--ratchet`
@@ -691,7 +692,7 @@ than reporting a clean scan.
 
 The checker uses Python's standard library. It detects private-key headers,
 Google API keys and GitHub token formats, and literal credential values from
-`.env`, `.env.local` and `config/codetrial.env.local`, for variables whose
+`.env`, `.env.local` and `config/codetrial.env.*`, for variables whose
 names contain KEY, TOKEN, PASSWORD or SECRET. Those local files are
 read as data, never sourced or interpolated; symbolic-link sources are refused.
 Values shorter than eight bytes, obvious placeholders and whole-value variable
@@ -699,7 +700,9 @@ or command references are excluded; a password that merely contains `$` is
 kept. Paths under `tests/`, which carry throwaway private keys, are exempt
 from the private-key rule only.
 Changed live `.env` paths are refused; `.example`, `.sample` and `.template`
-paths are allowed but their contents are still scanned. Binary blobs are not
+paths are allowed but their contents are still scanned. Of the
+`config/codetrial.env.*` files only `.example` is allowed, since the server
+reads any other suffix as a LiveKit project. Binary blobs are not
 exempt, and submodule commits are not read as files. Findings name the path,
 rule and commit, with matching values redacted even from filenames. No snippet,
 credential value or provider request is logged or transmitted. This is a
@@ -1175,13 +1178,15 @@ the local installation or tests.
 
 Review patches and line counts use one canonical object-based diff. Textconv,
 external drivers, current checkout/index attributes and local diff configuration
-cannot change evidence for a committed base/head. Attributes come from the target
-head, or from each measured commit for parent-relative sizes. Dirty previews use
-a copied index and the existing worktree while retaining HEAD's attribute policy;
-they remain provisional. A corrected canonical format may require a fresh bundle
-for older previews; retain their author records instead of silently rebinding them.
-Certificate revocation syncs the certificate directory before changed answers are
-saved, so an acknowledged edit cannot depend on an unsynced deletion.
+cannot change evidence for a committed base/head. Attributes come from the base,
+or from each measured commit for parent-relative sizes; when `.gitattributes`
+differs, the branch is also counted under the head's and the larger count holds.
+Dirty previews use a copied index and the existing worktree while retaining
+HEAD's attribute policy; they remain provisional. A corrected canonical format
+may require a fresh bundle for older previews; retain their author records
+instead of silently rebinding them. Certificate revocation syncs the certificate
+directory before changed answers are saved, so an acknowledged edit cannot
+depend on an unsynced deletion.
 
 Hashchain and size inspection ignore Git replacement objects and refuse local
 history grafts or a shallow repository. Fetch complete history and remove

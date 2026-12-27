@@ -115,7 +115,7 @@ command -v sqlite3 > /dev/null 2>&1 || {
     exit 2
 }
 
-# The retention window, `RETENTION_SECONDS` in src/recording/queue.rs.
+# The retention window, `RETENTION_SECONDS` in src/recording/transfer.rs.
 retention=86400
 
 # How long a Drive create the row never learned the answer to is waited on,

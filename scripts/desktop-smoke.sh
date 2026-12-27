@@ -25,7 +25,10 @@ work=$(mktemp -d) || exit 2
 # Inline, for the reason scripts/fetch-vendor.sh gives: a function only the trap
 # calls reads as unreachable to shellcheck.
 pid=
-trap '[ -z "$pid" ] || kill -9 "$pid" 2> /dev/null; rm -rf "$work"' EXIT HUP INT TERM
+trap '[ -z "$pid" ] || kill -9 "$pid" 2> /dev/null; rm -rf "$work"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail()
 {

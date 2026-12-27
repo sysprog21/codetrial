@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 import support
 
@@ -86,6 +87,8 @@ esac
             )
             self.executable(bin_dir, "ffprobe", "#!/bin/sh\nexit 0\n")
             self.executable(bin_dir, "sqlite3", "#!/bin/sh\necho 1\n")
+            # Only the cleanup poll sleeps, so this stops the harness mid-poll.
+            self.executable(bin_dir, "sleep", '#!/bin/sh\nkill -TERM "$PPID"\n')
             self.executable(
                 bin_dir,
                 "curl",
@@ -330,6 +333,30 @@ fi
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"cleanup timed out: {expected}", result.stderr)
                 self.assertNotIn("cleanup_status", document)
+
+    def test_a_stopped_cleanup_does_not_report_success(self):
+        result, document = self.run_harness(
+            cleanup_timeout="60", cleanup_drive_status="200"
+        )
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertNotIn("cleanup_status", document)
+
+    def test_an_unusable_cleanup_timeout_is_refused_before_anything_runs(self):
+        # By the time the cleanup phase polled, the recording was already
+        # marked for deletion.
+        result, document = self.run_harness(cleanup_timeout="30s")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn("drive_file_id", document)
+
+    def test_seconds_with_a_leading_zero_are_read_as_decimal(self):
+        with mock.patch.dict(os.environ, CODETRIAL_RECORDING_ROOM_SECONDS="060"):
+            result, document = self.run_harness(cleanup_timeout="08")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cleanup_status", document)
+
+    def test_a_delivery_run_ignores_the_cleanup_timeout(self):
+        result, _ = self.run_harness(phase="delivery", cleanup_timeout="30s")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class CleanupScriptTests(unittest.TestCase):

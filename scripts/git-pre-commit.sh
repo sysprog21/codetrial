@@ -23,7 +23,10 @@ fi
 
 failed=0
 work=$(mktemp -d) || exit 1
-trap 'rm -rf "$work"' EXIT HUP INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # One copy of the index for everything below, scripts/indent.sh included, so a
 # file staged from an editor while this runs cannot be judged by one lane and

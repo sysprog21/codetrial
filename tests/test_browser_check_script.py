@@ -1,10 +1,13 @@
-"""The browser check's driver and clip validator, run under node."""
+"""The browser check's driver and clip validator, and the scripts around them."""
 
 import json
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+import support
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -117,6 +120,60 @@ class BrowserCheckScripts(unittest.TestCase):
         tail = "clip: the trailing quiet is not quiet"
         self.assertNotIn(tail, self.node(CLIP, 8000))
         self.assertIn(tail, self.node(CLIP, 100000))
+
+
+class StoppedScripts(unittest.TestCase):
+    """A signal ends the script rather than the one command it interrupted."""
+
+    def stop(self, script, stub, files=None, signal="TERM", end=None):
+        """Run SCRIPT with STUB, which signals it or runs END; return the status
+        and STUB's runs."""
+        end = end or f'kill -{signal} "$PPID"\nexit 1'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts" / script, root / "scripts")
+            for name, text in (files or {}).items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            support.write_executable(
+                root / "scripts" / stub,
+                f"#!/bin/sh\necho run >> runs\n{end}\n",
+            )
+            done = support.sh(f'PATH="$PWD/scripts:$PATH" sh scripts/{script}', root)
+            return done.returncode, (root / "runs").read_text().count("run")
+
+    def test_a_stopped_report_check_does_not_start_a_second_interview(self):
+        for signal, status in (("HUP", 129), ("TERM", 143)):
+            with self.subTest(signal=signal):
+                stopped = self.stop(
+                    "report-parity-check.sh", "browser-check.sh", signal=signal
+                )
+                self.assertEqual(stopped, (status, 1))
+
+    def test_a_stopped_browser_check_is_not_run_again(self):
+        # The signal reaches the child alone, which exits with its status.
+        for status in (129, 130, 137, 143):
+            with self.subTest(status=status):
+                stopped = self.stop(
+                    "report-parity-check.sh", "browser-check.sh", end=f"exit {status}"
+                )
+                self.assertEqual(stopped, (status, 1))
+        self.assertEqual(
+            self.stop("report-parity-check.sh", "browser-check.sh", end="exit 1"),
+            (1, 2),
+        )
+
+    def test_a_stopped_vendor_fetch_does_not_go_on_to_the_next_manifest(self):
+        files = {
+            f"web/vendor/{pack}/{name}": text
+            for pack in ("a", "b")
+            for name, text in (
+                ("FETCH", "https://example.test/\na.js\n"),
+                ("SHA256SUMS", f"{'0' * 64}  a.js\n"),
+            )
+        }
+        self.assertEqual(self.stop("fetch-vendor.sh", "curl", files), (143, 1))
 
 
 if __name__ == "__main__":

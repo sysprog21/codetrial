@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::{Builder, Named, lines};
 use crate::model::{ItemId, ItemKind, NodeId};
-use crate::scip::{Impl, Place};
+use crate::scip::{Impl, Path, Place};
 use crate::source::Source;
 
 impl<'a> Builder<'a> {
@@ -22,13 +22,13 @@ impl<'a> Builder<'a> {
 
     /// Each item written for another, and that other.
     fn parents(&self) -> Vec<(ItemId, ItemId)> {
-        let mut blocks: HashMap<&'a str, (&Impl<'a>, Vec<ItemId>)> = HashMap::new();
+        let mut blocks: HashMap<Path<'a>, (&Impl<'a>, Vec<ItemId>)> = HashMap::new();
         let mut parents = Vec::new();
         for (&id, place) in &self.places {
             match place {
                 Place::Module => {}
                 Place::In(container) => {
-                    if let Some(&Named::Item(container)) = self.symbols.get(container) {
+                    if let Some(&container) = self.paths.get(container) {
                         parents.push((id, container));
                     }
                 }

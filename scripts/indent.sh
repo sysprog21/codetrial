@@ -288,7 +288,10 @@ fi
 # This script's own notes go in a directory of their own rather than beside the
 # files, where a tracked file of the same name would be overwritten.
 notes=$(mktemp -d) || exit 2
-trap 'rm -rf "$notes"' EXIT HUP INT TERM
+trap 'rm -rf "$notes"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [ "$mode" = check ]; then
     work=$(mktemp -d "$notes/tree.XXXXXX") || exit 2
 

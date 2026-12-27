@@ -28,10 +28,10 @@ type-level tidy-up that adds an allocation is not a win. Leave it.
 
 ## Leave a `&Option<T>` closure parameter that only calls `as_deref`
 
-`credential` in `src/web/auth.rs` and `oauth_credential` in `src/web/mod.rs`
-take `&Option<String>` and call `.as_deref()` first. Taking `Option<&str>` moves
-that call to each of the four callers, which adds code at every site for no
-saving, and a closure is local to one function. Leave them.
+`credential` in `src/web/auth.rs` takes `&Option<String>` and calls
+`.as_deref()` first. Taking `Option<&str>` moves that call to both callers,
+which adds code at each for no saving, and a closure is local to one function.
+Leave it.
 
 ## Give a leaked field an owner method, not a getter
 

@@ -31,7 +31,7 @@ env:
 jobs:
   prepare:
     if: github.repository == 'sysprog21/codetrial' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -75,7 +75,7 @@ jobs:
   review-memory-sign-checkpoint:
     needs: prepare
     if: needs.prepare.outputs.checkpoint == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -104,7 +104,7 @@ jobs:
   publish:
     needs: [prepare, review-memory-sign-checkpoint]
     if: needs.prepare.outputs.ready == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -138,7 +138,7 @@ jobs:
   maintenance:
     needs: [prepare, review-memory-sign-checkpoint, publish]
     if: always() && needs.prepare.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write

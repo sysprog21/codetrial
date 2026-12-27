@@ -49,7 +49,6 @@ PATTERNS = (
         ),
     ),
 )
-LOCAL_ENV = (".env", ".env.local", "config/codetrial.env.local")
 # Tests feed throwaway keys to the code under test, so a private-key header
 # under here is not a finding; every other rule still applies.
 KEY_FIXTURE_DIR = b"tests/"
@@ -84,10 +83,24 @@ def literal_value(raw):
 def local_values(root):
     """Read literal assignments only, without sourcing or interpolating env files."""
     values = set()
-    for name in LOCAL_ENV:
-        path = root / name
+    # config/codetrial.env.local, and one file per extra LiveKit project. Listed
+    # by hand, since glob() reads a directory it may not list as an empty one.
+    config = root / "config"
+    try:
+        names = os.listdir(config)
+    except FileNotFoundError:
+        names = []
+    for path in (
+        root / ".env",
+        root / ".env.local",
+        *(config / name for name in names if name.startswith("codetrial.env.")),
+    ):
+        if not sensitive_path(os.fsencode(path.name)):
+            continue
         if path.is_symlink():
             raise InspectionError("local credential file is a symbolic link")
+        if path.is_dir():
+            continue
         try:
             data = path.read_bytes()
         except FileNotFoundError:
@@ -105,6 +118,9 @@ def local_values(root):
 
 def sensitive_path(path):
     name = path.rsplit(b"/", 1)[-1]
+    if name.startswith(b"codetrial.env."):
+        # The server reads every other suffix here as a LiveKit project.
+        return name != b"codetrial.env.example"
     return (
         name == b".env" or name.startswith(b".env.") or name.endswith(b".env.local")
     ) and not name.endswith((b".example", b".sample", b".template"))

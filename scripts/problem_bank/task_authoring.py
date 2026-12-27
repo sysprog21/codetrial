@@ -14,6 +14,7 @@ from .bank import (
     SOURCE,
     STARTER_LANGS,
     VARIANT_SOURCE,
+    is_imported,
     read_json,
     write_json,
 )
@@ -202,10 +203,7 @@ def new_task(bank, reference_id, task_id=None, languages=None):
                 "dropped the compiler optimization level: no C or C++ is offered"
             )
     row["problem"]["id"] = task_id
-    if (
-        task_id != reference_id
-        and row["problem"].get("origin", "leetcode") == "leetcode"
-    ):
+    if task_id != reference_id and is_imported(row["problem"]):
         notes.append(
             "the statement, constraints and starters are the catalog's; edit"
             " them and the variant to make the task your own"

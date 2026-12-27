@@ -411,8 +411,9 @@ FLOOR_SUSPECT_SOURCES = {
     "missed_barge_in": ("overlap", "continued"),
 }
 # The recorder's note, as `DiagnosticCapture` writes it: the whole message.
-FLOOR_INCOMPLETE = re.compile(
-    r"(?:^|: )codetrial capture_incomplete family=floor reason=[a-z][a-z0-9-]{0,63}\s*$"
+CAPTURE_INCOMPLETE = re.compile(
+    r"(?:^|: )codetrial capture_incomplete family=(floor|latency)"
+    r" reason=[a-z][a-z0-9-]{0,63}\s*$"
 )
 
 
@@ -1586,7 +1587,9 @@ def analyze(lines, slow_ms=1500, stall_ms=5000, tail_open=False):
         # trusted. A cut JSON record fails to parse on its own.
         open_tail = tail_open and position == len(lines) - 1
         try:
-            if FLOOR_INCOMPLETE.search(line):
+            if incomplete := CAPTURE_INCOMPLETE.search(line):
+                if incomplete[1] == "latency":
+                    raise Rejected("capture_incomplete")
                 floor_incomplete += 1
                 continue
             # Floor lines are their own family: a bad one is a floor rejection,

@@ -121,20 +121,17 @@ def collect(base, head):
     ancestor = git("merge-base", base, head).decode().strip()
     commits = []
     complete = True
-    for sha in (
-        git("rev-list", "--reverse", ancestor + ".." + head).decode().splitlines()
-    ):
-        parents = git("rev-list", "--parents", "-n", "1", sha).decode().split()
-        comparison = [parents[1], sha] if len(parents) > 1 else ["--root", sha]
+    history = git("rev-list", "--reverse", "--parents", ancestor + ".." + head)
+    for row in history.decode().splitlines():
+        sha, *parents = row.split()
+        comparison = [parents[0], sha] if parents else ["--root", sha]
         with canonical(sha) as run:
-            if len(parents) == 3:
+            if len(parents) == 2:
                 # A clean integration (a merge of upstream main, a merge queue)
                 # adds nothing of its own; size only what it changes beyond the
                 # clean merge, so incoming commits are not counted as this one's.
                 try:
-                    clean = run("merge-tree", "--write-tree", *parents[1:]).split(
-                        b"\n"
-                    )[0]
+                    clean = run("merge-tree", "--write-tree", *parents).split(b"\n")[0]
                     comparison = [clean.decode(), sha]
                 except subprocess.CalledProcessError:
                     pass
