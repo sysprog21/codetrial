@@ -23,8 +23,8 @@ async fn a_minted_room_name_routes_the_agent_to_the_provider_that_signed_it() {
     config.fixed_room_name = None;
     config.pool = codetrial::config::ProviderPool {
         providers: vec![
-            provider(codetrial::config::PRIMARY_PROVIDER_ID, "primary"),
             provider("eu", "eu"),
+            provider(codetrial::config::PRIMARY_PROVIDER_ID, "primary"),
             provider("us", "us"),
         ],
     };
@@ -52,11 +52,9 @@ async fn a_minted_room_name_routes_the_agent_to_the_provider_that_signed_it() {
         served.push(expected.id.clone());
     }
 
-    // Round robin, so six requests over three providers use all three. The old
-    // room-name hash could send every room to the same one.
-    served.sort();
-    served.dedup();
-    assert_eq!(served, vec!["eu", "primary", "us"]);
+    // Round robin in the pool's own order, wrapping. The old room-name hash
+    // could send every room to the same one.
+    assert_eq!(served, ["eu", "primary", "us", "eu", "primary", "us"]);
 
     server.shutdown().await;
     remove_database(db_path).await;

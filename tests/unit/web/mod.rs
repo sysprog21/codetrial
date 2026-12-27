@@ -194,4 +194,32 @@ fn a_percent_escape_takes_two_hex_digits_and_nothing_else() {
     assert_eq!(query_unescape("%+f"), None);
     assert_eq!(query_unescape("%-1"), None);
     assert_eq!(query_unescape("%4"), Some("%4".to_owned()));
+    assert_eq!(query_unescape("%FF"), None);
+}
+
+#[test]
+fn only_recording_without_an_oauth_app_is_warned_about() {
+    let recording = || crate::config::RecordingConfig {
+        livekit: None,
+        gcs_bucket: String::new(),
+        gcs_prefix: String::new(),
+        drive_id: String::new(),
+        service_account_json: String::new(),
+        max_minutes: 1,
+        bitrate: 1,
+        kill_switch: false,
+        template_base_url: String::new(),
+    };
+    for (records, oauth, warned) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+        (false, true, false),
+    ] {
+        let mut config = web_config();
+        config.recording = records.then(recording);
+        config.github_client_id = oauth.then(|| "client".into());
+        config.github_client_secret = oauth.then(|| "secret".into());
+        assert_eq!(records_without_oauth(&config), warned, "{records} {oauth}");
+    }
 }

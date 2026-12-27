@@ -196,12 +196,10 @@ fn claim_rooms(accounts: &Accounts, now: i64) -> rusqlite::Result<Vec<CleanupRoo
     rooms.extend(
         peer::discovery::cleanup_candidates(accounts, now)?
             .into_iter()
-            .map(|availability| CleanupRoom {
-                target: CleanupTarget::Waiting {
-                    id: availability.id,
-                },
-                room: availability.room,
-                provider: availability.provider_id,
+            .map(|(id, room, provider)| CleanupRoom {
+                target: CleanupTarget::Waiting { id },
+                room,
+                provider,
             }),
     );
     Ok(rooms)

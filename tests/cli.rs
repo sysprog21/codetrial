@@ -2075,7 +2075,7 @@ fn binary_web_reads_deployment_keys_from_the_config_file() {
     // its deployment from the operator's config file, never the environment.
     assert!(body("web_server_config").contains("trusted_proxy_hops(values)"));
     let phases = "run_web prepare finish local_agent_config web_server_config \
-                  serve serve_with run";
+                  serve run";
     for name in phases.split(' ') {
         assert!(!body(name).contains("std::env::var"), "{name}");
     }

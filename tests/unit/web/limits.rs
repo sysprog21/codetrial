@@ -7,17 +7,6 @@ fn ip(last: u8) -> IpAddr {
     IpAddr::from([127, 0, 0, last])
 }
 
-#[tokio::test]
-async fn token_body_read_has_a_deadline() {
-    let stalled = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
-    let body = Body::from_stream(stalled);
-
-    assert_eq!(
-        read_token_body(body, Duration::from_millis(10), MAX_BODY_BYTES).await,
-        Err(TokenBodyReadError::TimedOut),
-    );
-}
-
 /// The routes reachable without a credential read their body through the same
 /// deadline, and answer a stalled client with a status instead of holding the
 /// connection.

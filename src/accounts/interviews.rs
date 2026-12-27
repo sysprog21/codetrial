@@ -104,19 +104,16 @@ pub fn claim_interview_room(
     account_id: i64,
     room_name: &str,
 ) -> rusqlite::Result<bool> {
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            "
+    accounts.wrote(
+        "
         UPDATE interviews SET room_name = ?3
         WHERE id = ?1
           AND account_id = ?2
           AND room_name IS NULL
           AND consent_withdrawn_at IS NULL
         ",
-            (id, account_id, room_name),
-        )?;
-        Ok(changed > 0)
-    })
+        (id, account_id, room_name),
+    )
 }
 
 /// The interview, only if this account owns it.
@@ -178,9 +175,8 @@ pub fn release_interview_room(
     account_id: i64,
     room_name: &str,
 ) -> rusqlite::Result<bool> {
-    accounts.with(|connection| {
-        let changed = connection.execute(
-            "
+    accounts.wrote(
+        "
         UPDATE interviews SET room_name = NULL
         WHERE id = ?1
           AND account_id = ?2
@@ -197,10 +193,8 @@ pub fn release_interview_room(
                 AND pending.consent_withdrawn_at IS NULL
           )
         ",
-            (id, account_id, room_name),
-        )?;
-        Ok(changed > 0)
-    })
+        (id, account_id, room_name),
+    )
 }
 
 /// Marks consent withdrawn, once.

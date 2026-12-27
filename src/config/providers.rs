@@ -59,8 +59,8 @@ impl fmt::Debug for Provider {
 /// on, and the record of which one each room went to.
 ///
 /// The feature is the pooling. Round robin is only the policy that picks, and
-/// [`ProviderPool::select`] is the one place it lives, so swapping it for
-/// least-loaded or weighted touches nothing else.
+/// `rotate_to_available` in `src/web/pool.rs` is the one place it lives, so
+/// swapping it for least-loaded or weighted touches nothing else.
 ///
 /// The unit is the room, not the connection. Every participant in one interview
 /// has to hold credentials for the same project or the candidate and the agent
@@ -98,17 +98,6 @@ impl ProviderPool {
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
         self.providers.iter().find(|provider| provider.id == id)
-    }
-
-    /// Round robin for real, not a hash pretending to be one. The room name
-    /// records which provider won, so the choice does not have to be
-    /// reproducible from the room name by a second process.
-    pub fn select(&self, counter: usize) -> Option<&Provider> {
-        if self.providers.is_empty() {
-            None
-        } else {
-            Some(&self.providers[counter % self.providers.len()])
-        }
     }
 
     /// The provider a room belongs to. This is the whole feature: the web

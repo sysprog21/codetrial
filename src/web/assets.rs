@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use axum::body::Body;
-use axum::extract::{OriginalUri, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::extract::State;
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 
 use super::AppState;
@@ -169,7 +169,7 @@ fn static_candidates(path: &str) -> Option<Vec<String>> {
 pub(crate) async fn web_static_handler(
     State(state): State<AppState>,
     method: Method,
-    OriginalUri(uri): OriginalUri,
+    uri: Uri,
     headers: header::HeaderMap,
 ) -> Response {
     let head_only = method == Method::HEAD;
@@ -387,30 +387,27 @@ async fn disk_candidate(
     request_headers: &header::HeaderMap,
     head_only: bool,
 ) -> Option<Response> {
-    // One handle for the validator and the bytes, so a file replaced between
-    // them cannot send the new body under the old validator.
-    let file = tokio::fs::File::open(root.join(candidate)).await.ok()?;
-    let metadata = file
-        .metadata()
-        .await
-        .ok()
-        .filter(std::fs::Metadata::is_file)?;
-    let headers = AssetHeaders::new(candidate, file_etag(&metadata), metadata.len());
-    if let Some(not_modified) = headers.not_modified(request_headers) {
-        return Some(not_modified);
-    }
-    if head_only {
-        return Some(headers.respond(None));
-    }
-    let mut file = file.into_std().await;
-    let bytes = tokio::task::spawn_blocking(move || {
+    let path = root.join(candidate);
+    let key = candidate.to_owned();
+    let request_headers = request_headers.clone();
+    tokio::task::spawn_blocking(move || {
+        // One handle for the validator and the bytes, so a file replaced
+        // between them cannot send the new body under the old validator.
+        let mut file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+        let headers = AssetHeaders::new(&key, file_etag(&metadata), metadata.len());
+        if let Some(not_modified) = headers.not_modified(&request_headers) {
+            return Some(not_modified);
+        }
+        if head_only {
+            return Some(headers.respond(None));
+        }
         let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut bytes).map(|_| bytes)
+        std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        Some(headers.respond(Some(bytes.into())))
     })
     .await
     .ok()?
-    .ok()?;
-    Some(headers.respond(Some(bytes.into())))
 }
 
 /// One already-resolved candidate against the embedded tree.
@@ -459,14 +456,10 @@ fn content_type(path: &Path) -> Option<HeaderValue> {
         // `application/wasm`, and a body with no type at all is a coin toss for
         // any proxy in between.
         Some("wasm") => "application/wasm",
-
-        // Same argument as `wasm`: a 15 MB untyped binary is exactly what a
-        // proxy in between will try to sniff. GLTFLoader reads it as an
-        // arraybuffer and does not care, but nothing else in the path is asked.
         Some("vrm" | "glb") => "model/gltf-binary",
         Some("tflite" | "binarypb") => "application/octet-stream",
 
-        // Pyodide's stdlib. Same argument again: 2.3 MB with no type is the
+        // Pyodide's stdlib. Same argument as `wasm`: 2.3 MB with no type is the
         // kind of body a proxy in between decides to sniff, and `nosniff` on an
         // untyped response is a promise about nothing.
         Some("zip") => "application/zip",

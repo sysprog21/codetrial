@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::config::{PRIMARY_PROVIDER_ID, Provider, provider_id_from_room};
+use crate::web::WebServerConfig;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The LiveKit credentials every project in `config_with` is built from,
@@ -503,8 +504,8 @@ fn every_room_name_this_mints_parses_back_to_the_provider_it_named() {
     // Several draws each, because the suffix is random and one sample says
     // nothing about an alphabet.
     for counter in 0..30 {
-        let (room_name, provider) = room_and_provider(&config, counter);
-        let provider = provider.expect("a non-empty pool always answers");
+        let provider = &config.pool.providers[counter % config.pool.providers.len()];
+        let room_name = fresh_room(&config.room_prefix, provider);
         let parsed = provider_id_from_room(&room_name, &config.room_prefix);
 
         if provider.id == PRIMARY_PROVIDER_ID {
@@ -532,9 +533,8 @@ fn every_room_name_this_mints_parses_back_to_the_provider_it_named() {
 }
 
 /// The pool's code comes from its worst verdict, whichever order the projects
-/// are listed in. Both orders are asserted because `max_by_key` keeps the last
-/// of equal keys, so a ranking that stopped distinguishing the verdicts would
-/// still pass whenever the right one happened to come last.
+/// are listed in. The ranking is the order the variants are declared in, so
+/// moving one changes which speaks.
 #[test]
 fn the_worst_verdict_speaks_for_the_pool_in_any_order() {
     let refused = ProviderVerdict::CredentialRefused(axum::http::StatusCode::UNAUTHORIZED);

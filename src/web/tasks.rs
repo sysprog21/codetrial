@@ -599,7 +599,7 @@ pub(crate) async fn task_start_handler(
     if !state.token_limit.allow(client, std::time::Instant::now()) {
         return task_error(AccessError {
             code: "admission_throttled",
-            retry_after: Some(60),
+            retry_after: Some(super::limits::TOKEN_RATE_WINDOW.as_secs()),
         });
     }
     let body: AdmissionRequest = match task_body(request, "client_override").await {

@@ -259,7 +259,7 @@ pub(crate) struct AppState {
     /// The provider and clock the recording pipeline runs against. `None`
     /// wherever `config.recording` is `None`, which is every deployment that
     /// has not provisioned it.
-    recorder: Option<crate::recording::Recorder>,
+    recorder: Option<Arc<crate::recording::Recorder>>,
     /// Token requests made by signed-in candidates.
     token_limit: TokenRateLimit,
     /// Anonymous traffic must not spend a signed-in candidate's allowance.
@@ -324,10 +324,10 @@ pub(crate) struct AppState {
 /// Fails closed on either database step: `None` means no accounts, which every
 /// handler already answers with a 503. It is never downgraded to "no accounts
 /// configured here", because that would drop the sign-in gate over a bad path.
-/// `initialize_accounts` runs first in both binaries and the migration retries
-/// through lock contention, so reaching a failure arm means something is wrong
-/// with the database itself, and saying so once at startup beats one log line
-/// per request.
+/// `initialize_accounts` runs first and the migration retries through lock
+/// contention, so reaching a failure arm means something is wrong with the
+/// database itself, and saying so once at startup beats one log line per
+/// request.
 pub(crate) fn open_accounts(db_path: &Path) -> Option<Arc<Accounts>> {
     let accounts = Accounts::open(db_path)
         .inspect_err(|error| {
@@ -459,6 +459,11 @@ pub(crate) fn spawn_session_sweeper(accounts: Arc<Accounts>) -> BackgroundTasks 
     });
     tasks
 }
+/// Whether interviews are recorded but no account can be verified, since only
+/// GitHub OAuth does that.
+fn records_without_oauth(config: &WebServerConfig) -> bool {
+    config.recording.is_some() && auth::github_oauth(config).is_none()
+}
 
 /// Not public: `/api/token` extracts `ConnectInfo`, so a bare `Router` served
 /// without connect info answers every token request with a 500. Callers go
@@ -491,16 +496,7 @@ pub(crate) fn web_router(
     // returns `None` for a missing session secret or database path. That is a
     // different deployment problem with a different answer on the wire, and one
     // warning describing both would be wrong about whichever it did not mean.
-    let oauth_credential = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty())
-    };
-    if config.recording.is_some()
-        && !(oauth_credential(&config.github_client_id)
-            && oauth_credential(&config.github_client_secret))
-    {
+    if records_without_oauth(&config) {
         eprintln!(
             "recording is configured without a GitHub OAuth app, so every account is \
              self-declared and /api/token will refuse every interview"
@@ -510,10 +506,11 @@ pub(crate) fn web_router(
         .as_ref()
         .and_then(|login| open_accounts(&login.db_path));
     let mut background = BackgroundTasks::default();
+    let recorder = recorder.map(Arc::new);
     if let (Some(accounts), Some(recorder)) = (&accounts, &recorder) {
         background.absorb(spawn_recording_workers(
             Arc::clone(accounts),
-            recorder.clone(),
+            Arc::clone(recorder),
         ));
     }
     if let Some(accounts) = accounts.clone() {
@@ -647,8 +644,8 @@ pub(crate) fn web_router(
 
     router
         // Outermost, so it sees the finished response whatever produced it.
-        // `web/` is 13 MB, over 11 MB of that wasm, and shipping it verbatim is
-        // the one cost a candidate pays before the timer is useful to them.
+        // Most of `web/` is wasm, and shipping it verbatim is the one cost a
+        // candidate pays before the timer is useful to them.
         //
         // This used to carve out `model/gltf-binary`, because gzipping the
         // avatar model spent 2.3 seconds of CPU per request to take 10.9 MB
@@ -802,7 +799,7 @@ impl NoShowConsent {
 /// supplies the implementation.
 ///
 /// The provider is handed over rather than looked up again from the room name.
-/// Re-deriving it is precisely the mistake `pool::room_and_provider` documents:
+/// Re-deriving it is precisely the mistake `pool::fresh_room` documents:
 /// two pools assembled by two directory scans can disagree, and the candidate
 /// then holds a token for one LiveKit project while the interviewer waits in
 /// another. There is one lookup, and this is its result.
@@ -1013,6 +1010,11 @@ pub(crate) fn rate_limited_response(message: &str) -> Response {
     response
 }
 
+/// The query's pairs, decoded; of a repeated key, the last. A pair with bad
+/// UTF-8, or a `%` whose next two characters are not both hex, is dropped,
+/// where
+/// axum's `Query` would keep it, and it would then replace a sound pair before
+/// it. A `%` with fewer than two characters after it is kept as written.
 pub(crate) fn query_pairs(query: &str) -> HashMap<String, String> {
     query
         .split('&')

@@ -23,7 +23,7 @@ use futures_util::future::join_all;
 use crate::config::{Provider, ProviderPool};
 use crate::token::{LivekitTokenInput, livekit_token};
 
-use super::{AppState, BackgroundTasks, WebServerConfig, suffix};
+use super::{AppState, BackgroundTasks, suffix};
 
 /// How long a project's quota verdict is trusted.
 ///
@@ -65,12 +65,12 @@ fn is_fresh(age: Duration) -> bool {
 /// faster recovery and silently put that probe back, with no test failing.
 const PROVIDER_QUOTA_REFRESH: Duration = Duration::from_secs(PROVIDER_QUOTA_TTL.as_secs() / 2);
 
-/// What each project last said about its own quota, so a run of interview
-/// starts does not re-ask a project that just answered.
+/// What a project last said about its own quota.
 ///
-/// Keyed by provider id rather than URL, because the id is what the room name
-/// carries and therefore what the agent resolves the same project from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// In rising order of what speaks for the pool when several projects are down
+/// at once. A refused credential is an account to fix and a spent quota is
+/// minutes to buy, so the refusal is the more actionable thing to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ProviderVerdict {
     Available,
     OutOfMinutes,
@@ -93,23 +93,9 @@ impl ProviderVerdict {
         }
     }
 
-    /// Which verdict speaks for the pool when several projects are down at
-    /// once. A refused credential is an account to fix and a spent quota is
-    /// minutes to buy, so the refusal is the more actionable thing to say.
-    fn severity(self) -> u8 {
-        match self {
-            Self::Available => 0,
-            Self::OutOfMinutes => 1,
-            Self::CredentialRefused(_) => 2,
-        }
-    }
-
     /// The verdict a caller should report for a whole pool.
     pub(crate) fn worst(verdicts: impl IntoIterator<Item = ProviderVerdict>) -> ProviderVerdict {
-        verdicts
-            .into_iter()
-            .max_by_key(|verdict| verdict.severity())
-            .unwrap_or(Self::OutOfMinutes)
+        verdicts.into_iter().max().unwrap_or(Self::OutOfMinutes)
     }
 
     pub(crate) fn description(self) -> String {
@@ -261,10 +247,10 @@ pub(crate) async fn room_and_available_provider(
     // reaches the candidate as "could not establish signal connection" with
     // nothing on this side saying why.
     //
-    // Resolved straight from the pool rather than through `room_and_provider`:
-    // the pin is the room name, so nothing here rotates and no counter is spent
-    // on it. Spending one anyway would advance the rotation on every pinned
-    // request, which is the opposite of what a pin is for.
+    // Resolved straight from the pool rather than through the rotation: the pin
+    // is the room name, so nothing here rotates and no counter is spent on it.
+    // Spending one anyway would advance the rotation on every pinned request,
+    // which is the opposite of what a pin is for.
     if !require_fresh_room
         && !state.config.production
         && let Some(room_name) = state
@@ -327,12 +313,10 @@ pub(crate) async fn rotate_to_available(
         // run-livekit ROOM` resolves the project from, so keeping
         // `interview-local` while minting credentials for another project is
         // exactly how the candidate and the agent end up in different ones.
-        let (room_name, Some(provider)) = room_and_provider(&state.config, index) else {
-            continue;
-        };
+        let provider = &state.config.pool.providers[index];
         let verdict = state.provider_quota.verdict_for(provider).await;
         if verdict.is_available() {
-            return Ok((room_name, provider));
+            return Ok((fresh_room(&state.config.room_prefix, provider), provider));
         }
         unavailable.push((provider.id.clone(), verdict));
 
@@ -344,45 +328,27 @@ pub(crate) async fn rotate_to_available(
     Err(unavailable)
 }
 
-/// Picks the provider first and writes its id into the room name, because the
-/// agent process is launched separately and the room name is the only thing it
-/// is handed. Recomputing the choice on the other side, from a pool assembled
-/// by a second directory scan, is how a candidate ends up holding a token for
-/// one LiveKit project while the agent waits in another.
+/// Writes the chosen provider's id into the room name, because the agent
+/// process is launched separately and the room name is the only thing it is
+/// handed. Recomputing the choice on the other side, from a pool assembled by a
+/// second directory scan, is how a candidate ends up holding a token for one
+/// LiveKit project while the agent waits in another.
 ///
 /// The primary contributes no segment, so a single-provider deployment keeps
-/// the `<prefix>-<suffix>` room names it already has.
-///
-/// No pinned-room shortcut lives here, because the fallback off an exhausted
-/// pin needs a room name that carries its provider id, which is the one thing
-/// the pinned name does not have.
-pub(crate) fn room_and_provider(
-    config: &WebServerConfig,
-    counter: usize,
-) -> (String, Option<&crate::config::Provider>) {
-    let provider = config.pool.select(counter);
-
-    // The primary contributes no segment, so a single-provider deployment keeps
-    // the room names it already has. Comparing exactly is sound only because
-    // `is_provider_id` reserves the word case-insensitively upstream, so no
-    // provider spelled `Primary` can reach this line. The asymmetry is
-    // load-bearing: do not "fix" one of the two comparisons on its own.
-    let segment = provider
-        .map(|provider| provider.id.as_str())
-        .filter(|id| *id != crate::config::PRIMARY_PROVIDER_ID)
-        .map_or(String::new(), |id| format!("-{id}"));
-    (
-        format!("{}{segment}-{}", config.room_prefix, suffix(8)),
-        provider,
-    )
+/// the `<prefix>-<suffix>` room names it already has. Comparing exactly is
+/// sound only because `is_provider_id` reserves the word case-insensitively
+/// upstream, so no provider spelled `Primary` can reach this line. The
+/// asymmetry is load-bearing: do not "fix" one of the two comparisons on its
+/// own.
+fn fresh_room(prefix: &str, provider: &crate::config::Provider) -> String {
+    let suffix = suffix(8);
+    if provider.id == crate::config::PRIMARY_PROVIDER_ID {
+        format!("{prefix}-{suffix}")
+    } else {
+        format!("{prefix}-{}-{suffix}", provider.id)
+    }
 }
 
-/// What the startup probe says it found.
-///
-/// A string rather than an `eprintln!` in three arms, because the arms are the
-/// part worth checking and a branch that only prints is a branch no test can
-/// reach. The caller prints it.
-///
 /// Projects are named individually rather than counted. "8 of 9 available"
 /// tells an operator to go looking; naming each unavailable project and why
 /// tells them whether to top an account up or replace its credential.
@@ -394,6 +360,11 @@ pub(crate) fn unavailable_projects(verdicts: &[(String, ProviderVerdict)]) -> Ve
         .collect()
 }
 
+/// What the startup probe says it found.
+///
+/// A string rather than an `eprintln!` in three arms, because the arms are the
+/// part worth checking and a branch that only prints is a branch no test can
+/// reach. The caller prints it.
 fn pool_health_line(verdicts: &[(String, ProviderVerdict)], total: usize) -> String {
     let unavailable = unavailable_projects(verdicts);
     match unavailable.len() {

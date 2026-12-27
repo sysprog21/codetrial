@@ -18,9 +18,7 @@ fn prepare(session: &mut peer::Session, slot: usize, body: &Value) -> peer::Peer
     if session.closed() {
         return Err("session_closed");
     }
-    if body["expectedVersion"].as_u64() != Some(session.version) {
-        return Err("version_conflict");
-    }
+    session.expects(body)?;
     if body["observerConsent"].as_bool() != Some(true) {
         return Err("observer_consent_required");
     }

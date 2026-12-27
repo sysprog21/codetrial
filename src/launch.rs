@@ -499,10 +499,10 @@ fn pool_report(providers: &[crate::config::Provider]) -> Vec<String> {
 }
 
 /// Refuses to start on a database that will not migrate, before anything is
-/// served. The listener is already bound by this point, so the socket exists
-/// and its backlog fills, but nothing accepts from it and the process exits
-/// non-zero instead. The router runs the same migration again on the connection
-/// it keeps, where the only thing it can do about a failure is answer 503.
+/// served. A normal start has not bound its socket yet; one handed over from
+/// Setup has, and exits without accepting from it. The router runs the same
+/// migration again on the connection it keeps, where the only thing it can do
+/// about a failure is answer 503.
 pub fn initialize_accounts(config: &WebServerConfig) -> Result<(), String> {
     let Some(login) = crate::web::login_config(config) else {
         return Ok(());
@@ -517,9 +517,6 @@ pub fn initialize_accounts(config: &WebServerConfig) -> Result<(), String> {
 }
 
 /// The dispatcher cap, with anything unusable about it said out loud.
-///
-/// One helper for both modes: a warning printed by web and swallowed by serve
-/// would be the same misconfiguration reported twice differently.
 fn read_max_concurrent(values: &BTreeMap<String, String>) -> usize {
     let mut warnings = Vec::new();
     let max_concurrent = crate::config::max_concurrent_interviews(values, &mut warnings);
@@ -609,9 +606,9 @@ fn trusted_proxy_hops(values: &BTreeMap<String, String>) -> Result<u32, String> 
 ///
 /// Every guard this reports on is keyed on `NODE_ENV`, so the one mistake none
 /// of them can catch is the deployment that sets every credential correctly and
-/// never sets `NODE_ENV` at all. The refusal in `run_web` fires only once the
-/// operator has already said this is production; a server that was meant to be
-/// production and does not say so gets the local defaults and no complaint.
+/// never sets `NODE_ENV` at all. `production_secret_refusal` fires only once
+/// the operator has already said this is production; a server that was meant to
+/// be production and does not say so gets the local defaults and no complaint.
 /// This is the only signal it ever gets.
 ///
 /// `config::is_production` matches the exact string, so a `NODE_ENV=Production`
@@ -747,8 +744,8 @@ pub fn value_or(values: &BTreeMap<String, String>, key: &str, default: &str) -> 
     crate::config::optional(values, key, default)
 }
 
-/// One place decides where accounts live, because `web` and `serve` both open
-/// the same database and disagreeing about it would split a person's reports.
+/// One place decides where accounts live, because launches that disagreed about
+/// it would split a person's reports.
 ///
 /// Beside the config file rather than in the working directory: the database
 /// has to be the same file on the next launch, and the directory a process was
@@ -1000,20 +997,8 @@ pub fn serve(
     runtime.block_on(run(listener, config, setup, dispatcher, shutdown, bounds))
 }
 
-/// `serve` with the dispatcher supplied, for a caller that has its own.
-pub fn serve_with(
-    listener: std::net::TcpListener,
-    config: WebServerConfig,
-    setup: Option<crate::web::SetupContext>,
-    dispatcher: Option<std::sync::Arc<dyn crate::web::RoomDispatcher>>,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-    bounds: Bounds,
-) -> Result<(), String> {
-    let runtime = runtime()?;
-    runtime.block_on(run(listener, config, setup, dispatcher, shutdown, bounds))
-}
-
-async fn run(
+/// `serve` on a runtime and with a dispatcher the caller supplies.
+pub async fn run(
     listener: std::net::TcpListener,
     config: WebServerConfig,
     setup: Option<crate::web::SetupContext>,

@@ -174,7 +174,10 @@ async fn embedded_web_assets_serve_without_a_web_directory() {
             .await
             .unwrap();
         assert_eq!(response.status(), 200, "{route}");
-        assert!(response.text().await.unwrap().contains("CodeTrial"));
+
+        // The script only the interview page loads: every page has the name.
+        let page = response.text().await.unwrap();
+        assert!(page.contains(r#"src="/interview.js""#), "{route}");
     }
 
     // No separator or traversal spellings here. `url` collapses `..` before the
@@ -241,7 +244,7 @@ async fn embedded_assets_fill_gaps_in_a_partial_web_directory() {
         &interview[..interview.len().min(200)]
     );
     assert!(
-        interview.contains("<title>CodeTrial"),
+        interview.contains(r#"src="/interview.js""#),
         "it must be the real interview page: {}",
         &interview[..interview.len().min(200)]
     );

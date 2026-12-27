@@ -124,7 +124,7 @@ pub const DEFAULT_MAX_INTERIM_REVIEWS: usize = 6;
 pub const MAX_INTERIM_REVIEWS: usize = 72;
 
 /// How long an owed reply may go without output before the Live socket is
-/// replaced. Issue 95 logged a 39-second reply on a degraded provider that did
+/// replaced. A 39-second reply was once logged on a degraded provider that did
 /// arrive, so the default sits above it; a reply the watchdog replaces is paid
 /// for twice. Bounded below by the twenty seconds after which an unanswered
 /// prompt already hands the floor back, since a shorter timeout would replace
