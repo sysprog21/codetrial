@@ -7,6 +7,7 @@
 //! test and not an integration test: private items are in scope.
 
 use super::*;
+use crate::config::livekit_http_base;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -382,6 +383,37 @@ async fn a_credential_check_reports_what_livekit_said() {
     .await
     .unwrap_err();
     assert!(error.contains("401"), "{error}");
+}
+
+/// A wrong URL can lead to a web page or a proxy that answers every request
+/// with 200. Nothing there read the credential, so Setup must not save it.
+#[tokio::test]
+async fn a_credential_check_refuses_a_success_livekit_did_not_write() {
+    for (reply, why) in [
+        ("<html>welcome</html>", "invalid JSON"),
+        ("", "invalid JSON"),
+        ("[]", "invalid JSON"),
+        (r#""ok""#, "invalid JSON"),
+        (r#"{"ok":true}"#, "no room list"),
+        (r#"{"error":"unknown route"}"#, "no room list"),
+        (r#"{"rooms":"none"}"#, "no room list"),
+    ] {
+        let service = RoomService::start(vec![(200, reply)]).await;
+        let error = validate_livekit_credentials(
+            &service.url,
+            STUB_API_KEY,
+            STUB_API_SECRET,
+            1_700_000_000,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("ListRooms"), "{reply}: {error}");
+        assert!(error.contains(why), "{reply}: {error}");
+    }
+    let listed = RoomService::start(vec![(200, r#"{"rooms":[]}"#)]).await;
+    validate_livekit_credentials(&listed.url, STUB_API_KEY, STUB_API_SECRET, 1_700_000_000)
+        .await
+        .unwrap();
 }
 
 /// The credential check on the RoomService server is a tripwire, and this

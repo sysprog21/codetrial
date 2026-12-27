@@ -70,8 +70,30 @@ fn verified_recording_config(label: &str) -> (WebServerConfig, String, std::path
     (config, cookie, path)
 }
 
+/// A recording server whose provider a test can watch, with an interview that
+/// has its room token: a recording may start from here.
+pub(super) async fn interview_ready_to_record(
+    label: &str,
+) -> (
+    std::sync::Arc<FakeRecordingProvider>,
+    String,
+    TestServer,
+    std::path::PathBuf,
+    reqwest::Client,
+    String,
+    String,
+) {
+    let provider = std::sync::Arc::new(FakeRecordingProvider::default());
+    let (base, server, path, client, cookie) =
+        recorded_server_with_provider(label, std::sync::Arc::clone(&provider)).await;
+    let interview = start_interview(&client, &base, &cookie).await;
+    let token = post_interview_token(&client, &base, &cookie, &interview).await;
+    assert_eq!(token.status(), 200);
+    (provider, base, server, path, client, cookie, interview)
+}
+
 /// Asks for an interview to be recorded.
-async fn ask_recording(
+pub(super) async fn ask_recording(
     client: &reqwest::Client,
     base: &str,
     cookie: &str,
@@ -244,15 +266,11 @@ async fn interviews_persist_consent_before_egress() {
 /// second recorded interview.
 #[tokio::test]
 async fn consent_withdrawal_stops_egress() {
-    let provider = std::sync::Arc::new(FakeRecordingProvider::default());
-    let (base, server, path, client, cookie) =
-        recorded_server_with_provider("consent-withdrawal", std::sync::Arc::clone(&provider)).await;
-    let interview = start_interview(&client, &base, &cookie).await;
+    let (provider, base, server, path, client, cookie, interview) =
+        interview_ready_to_record("consent-withdrawal").await;
 
     // A real recording, started through the route a candidate reaches, so the
     // withdrawal below has something to stop rather than an empty interview.
-    let token = post_interview_token(&client, &base, &cookie, &interview).await;
-    assert_eq!(token.status(), 200);
     let started = ask_recording(&client, &base, &cookie, &interview).await;
     assert_eq!(started.status(), 202, "the provider has been asked");
     assert_eq!(
@@ -320,16 +338,8 @@ async fn consent_withdrawal_stops_egress() {
 /// was already running.
 #[tokio::test]
 async fn a_second_start_reports_the_state_the_row_holds() {
-    let provider = std::sync::Arc::new(FakeRecordingProvider::default());
-    let (base, server, path, client, cookie) =
-        recorded_server_with_provider("second-start", std::sync::Arc::clone(&provider)).await;
-    let interview = start_interview(&client, &base, &cookie).await;
-    assert_eq!(
-        post_interview_token(&client, &base, &cookie, &interview)
-            .await
-            .status(),
-        200
-    );
+    let (provider, base, server, path, client, cookie, interview) =
+        interview_ready_to_record("second-start").await;
 
     let start = || {
         let client = client.clone();
@@ -364,16 +374,8 @@ async fn a_second_start_reports_the_state_the_row_holds() {
 /// the state that is actually there.
 #[tokio::test]
 async fn a_start_overtaken_mid_flight_stops_its_own_job() {
-    let provider = std::sync::Arc::new(FakeRecordingProvider::default());
-    let (base, server, path, client, cookie) =
-        recorded_server_with_provider("overtaken", std::sync::Arc::clone(&provider)).await;
-    let interview = start_interview(&client, &base, &cookie).await;
-    assert_eq!(
-        post_interview_token(&client, &base, &cookie, &interview)
-            .await
-            .status(),
-        200
-    );
+    let (provider, base, server, path, client, cookie, interview) =
+        interview_ready_to_record("overtaken").await;
     *provider.preempt.lock().unwrap() = Some(path.clone());
 
     let response = ask_recording(&client, &base, &cookie, &interview).await;
@@ -409,16 +411,8 @@ async fn a_start_overtaken_mid_flight_stops_its_own_job() {
 /// transfer shared a zero-byte video.
 #[tokio::test]
 async fn a_completion_with_no_file_fails_the_recording() {
-    let provider = std::sync::Arc::new(FakeRecordingProvider::default());
-    let (base, server, path, client, cookie) =
-        recorded_server_with_provider("empty-completion", std::sync::Arc::clone(&provider)).await;
-    let interview = start_interview(&client, &base, &cookie).await;
-    assert_eq!(
-        post_interview_token(&client, &base, &cookie, &interview)
-            .await
-            .status(),
-        200
-    );
+    let (_provider, base, server, path, client, cookie, interview) =
+        interview_ready_to_record("empty-completion").await;
     assert_eq!(
         ask_recording(&client, &base, &cookie, &interview)
             .await

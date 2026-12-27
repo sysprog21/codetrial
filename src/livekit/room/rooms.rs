@@ -11,12 +11,12 @@
 
 use std::time::Duration;
 
-use crate::config::{AgentConfig, livekit_http_base};
+use crate::config::AgentConfig;
 use crate::token::livekit_room_admin_token;
 
 use crate::livekit::DUPLICATE_AGENT_ISOLATION_ATTEMPTS;
 use crate::livekit::room_service::{
-    livekit_room_service_request, post_room_service, remove_unless_gone,
+    call_room_service, livekit_room_service_request, remove_unless_gone,
 };
 
 /// The whole duplicate check before the greeting, its removal rounds
@@ -213,25 +213,19 @@ pub(crate) async fn validate_livekit_credentials(
 ) -> Result<(), String> {
     let token = crate::token::livekit_room_list_token(api_key, api_secret, now_seconds)
         .map_err(|error| error.to_string())?;
-    let (status, text) = post_room_service(
-        &livekit_http_base(url),
-        &token,
-        "ListRooms",
-        &serde_json::json!({}),
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    if status.is_success() {
-        return Ok(());
-    }
 
-    // The body, because it is LiveKit's own account of the refusal and the
-    // Setup form is the one place a reader can act on it: a status alone says
-    // "did not work" to someone who already knows that. Bounded, because a
-    // wrong host answers with an HTML page and the form is one line.
-    const REASON_LIMIT: usize = 200;
-    let reason = crate::quote::quoted_body(&text, REASON_LIMIT);
-    Err(format!("LiveKit ListRooms failed: {status} {reason}"))
+    // A refusal carries LiveKit's own account of it, bounded: the Setup form is
+    // the one place a reader can act on it, and the form is one line.
+    let reply = call_room_service(url, &token, "ListRooms", &serde_json::json!({}))
+        .await
+        .map_err(|error| error.to_string())?;
+
+    // A project with no rooms may leave the list out.
+    if reply["rooms"].is_array() || reply == serde_json::json!({}) {
+        Ok(())
+    } else {
+        Err("LiveKit RoomService ListRooms returned no room list".to_string())
+    }
 }
 
 fn duplicate_agent_identities(

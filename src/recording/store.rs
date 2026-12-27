@@ -41,6 +41,9 @@ pub(super) const SELECT_RECORDING: &str = "
 /// holds is invisible to the second.
 pub const DELIVERY_CLAIM_SECONDS: i64 = 3600;
 
+/// [`RecordingState::is_active`], as an SQL list.
+const ACTIVE_STATES: &str = "('starting', 'recording', 'finalizing', 'transferring')";
+
 /// The states retention deletes a recording from, as an SQL list: the pass
 /// that picks the rows and the claim that takes one agree on it.
 pub(super) const DELETABLE_STATES: &str = "('ready', 'failed', 'cleanup_failed')";
@@ -210,11 +213,10 @@ pub fn begin_recording(
             }
 
             let active: i64 = connection.query_row(
-                "
-        SELECT COUNT(*) FROM recordings
-        WHERE account_id = ?1
-          AND state IN ('starting', 'recording', 'finalizing', 'transferring')
-        ",
+                &format!(
+                    "SELECT COUNT(*) FROM recordings
+                     WHERE account_id = ?1 AND state IN {ACTIVE_STATES}"
+                ),
                 [account_id],
                 |row| row.get(0),
             )?;
@@ -492,10 +494,12 @@ pub fn recording_for_room(
 ) -> rusqlite::Result<Option<Recording>> {
     one_recording(
         accounts,
-        "room_name = ?1
-         ORDER BY state IN ('starting', 'recording', 'finalizing', 'transferring') DESC,
+        &format!(
+            "room_name = ?1
+         ORDER BY state IN {ACTIVE_STATES} DESC,
                   created_at DESC, rowid DESC
-         LIMIT 1",
+         LIMIT 1"
+        ),
         [room_name],
     )
 }
@@ -535,7 +539,7 @@ pub fn stale_active(
     recordings_where(
         accounts,
         &format!(
-            "state IN ('starting', 'recording', 'finalizing', 'transferring')
+            "state IN {ACTIVE_STATES}
           AND (?1 IS NULL OR updated_at <= ?1)
           AND (?1 IS NULL OR id NOT IN (SELECT recording_id FROM delivery_queue))
           AND {CONSENT_PRESENT}"
@@ -561,7 +565,7 @@ pub(super) fn withdrawn_active(accounts: &Accounts) -> rusqlite::Result<Vec<(Rec
                         (SELECT consent_withdrawn_at FROM interviews
                          WHERE id = recording.interview_id)
                  FROM ({SELECT_RECORDING}
-                       WHERE state IN ('starting', 'recording', 'finalizing', 'transferring')
+                       WHERE state IN {ACTIVE_STATES}
                          AND NOT {CONSENT_PRESENT}) AS recording"
             ))?
             .query_map([], |row| Ok((row_to_recording(row)?, row.get(10)?)))?

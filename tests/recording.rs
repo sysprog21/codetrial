@@ -529,12 +529,12 @@ pub(crate) mod lifecycle {
     use codetrial::accounts::Accounts;
     use codetrial::config::RecordingConfig;
     use codetrial::recording::{
-        BoxFuture, Clock, Recorder, Recording, RecordingProvider, RecordingState, StartEgress,
-        StartRefusal, begin_recording, claim_webhook_event, recording_by_id, sweep_recordings,
-        transition,
+        BoxFuture, Clock, Recorder, Recording, RecordingProvider, RecordingState, RunningEgress,
+        StartEgress, StartRefusal, begin_recording, claim_webhook_event, recording_by_id,
+        sweep_recordings, transition,
     };
 
-    use super::{Scratch, seed};
+    use super::{Scratch, after_the_end::first_recordings, seed};
 
     /// A clock a test can move. The retry schedule is minutes long and the
     /// stale sweep is a quarter of an hour, so a test that waited for either
@@ -567,8 +567,8 @@ pub(crate) mod lifecycle {
         pub(crate) refuse_start: Mutex<bool>,
         pub(crate) refuse_stop: Mutex<bool>,
         next_egress: Mutex<usize>,
-        /// An Egress job the provider already has for the room, which is what a
-        /// start whose id was never written down leaves behind.
+        /// A job of `rec-1` the provider already has for the room: what a start
+        /// whose id was never written down leaves behind.
         pub(crate) adopt: Mutex<Option<String>>,
     }
 
@@ -619,8 +619,8 @@ pub(crate) mod lifecycle {
         fn active_for_room<'a>(
             &'a self,
             _room_name: &'a str,
-        ) -> BoxFuture<'a, Result<Option<String>, String>> {
-            Box::pin(async move { Ok(self.adopt.lock().unwrap().clone()) })
+        ) -> BoxFuture<'a, Result<Vec<RunningEgress>, String>> {
+            Box::pin(async move { Ok(first_recordings(&self.adopt.lock().unwrap())) })
         }
     }
 

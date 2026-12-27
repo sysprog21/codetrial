@@ -41,3 +41,24 @@ async fn replay_ingest_cannot_restore_deleted_content() {
     assert_eq!(outcome, Ingest::NoInterview);
     assert_eq!(kept(), 0);
 }
+
+/// A replay that hit its ceiling says its tail is missing. A smaller batch that
+/// would still fit, from a second tab or a reload, would put a hole in it.
+#[tokio::test]
+async fn a_replay_that_hit_its_ceiling_takes_no_smaller_batch() {
+    let (scratch, accounts, _provider, clock, recorder) = harness("replay-closed");
+    transferring(&accounts, &recorder).await;
+    scratch.run("UPDATE recordings SET quota_exceeded = 1", []);
+    let event = parse_replay_event(&json!({
+        "v": 1, "kind": "transcript", "at": 1, "payload": {"text": "a learner turn"}
+    }))
+    .unwrap();
+    assert_eq!(
+        append_replay_events(&accounts, "int-1", 1, &[event], clock.now()).unwrap(),
+        Ingest::QuotaExceeded
+    );
+    assert_eq!(
+        scratch.cell::<i64>("SELECT COUNT(*) FROM replay_events", []),
+        0
+    );
+}

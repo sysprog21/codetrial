@@ -605,7 +605,11 @@ async fn contract_egress_ids_come_from_the_providers_answer() {
         egress.active_for_room(&request.room_name).await,
     );
     served.abort();
-    assert_eq!(answers, (Ok(egress_id.clone()), Ok(Some(egress_id))));
+    let running = recording::RunningEgress {
+        egress_id: egress_id.clone(),
+        objects: Vec::new(),
+    };
+    assert_eq!(answers, (Ok(egress_id), Ok(vec![running])));
 }
 
 #[test]
@@ -844,4 +848,59 @@ fn authorization_for<'a>(cases: &'a Value, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("fixture case {name} should exist"))["authorization"]
         .as_str()
         .unwrap()
+}
+
+/// A listed job without an id is a job all the same. Read as none, a retry
+/// would start a second one beside it.
+#[tokio::test]
+async fn a_listed_job_without_an_id_is_not_no_job() {
+    use serde_json::json;
+
+    for (answer, found) in [
+        (json!({}), Ok(vec![])),
+        (json!({ "items": [] }), Ok(vec![])),
+        (
+            json!({ "items": [{ "egress_id": "EG_one" }] }),
+            Ok(vec!["EG_one".to_string()]),
+        ),
+        (json!({ "items": [{}] }), Err(())),
+        (json!({ "items": [{ "egress_id": "EG_one" }, {}] }), Err(())),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = answer.clone();
+        let router = axum::Router::new().fallback(move || async move { axum::Json(body) });
+        let served = tokio::spawn(async move { axum::serve(listener, router).await });
+        let egress = egress_at(format!("ws://127.0.0.1:{port}"), "APIkey", "a-secret");
+        let listed = egress.active_for_room("interview-abc12345").await;
+        served.abort();
+        let ids = listed.map(|jobs| jobs.into_iter().map(|job| job.egress_id).collect());
+        assert_eq!(ids.map_err(drop), found, "{answer}");
+    }
+}
+
+/// Only an answer with no list, or an empty one, says the room has no job. Any
+/// other shape says nothing, and not knowing is not permission to start.
+#[tokio::test]
+async fn an_unreadable_egress_list_is_not_an_empty_one() {
+    use serde_json::json;
+
+    for answer in [
+        json!([]),
+        json!("none"),
+        json!(null),
+        json!({ "items": {} }),
+        json!({ "items": null }),
+        json!({ "items": "EG_one" }),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let body = answer.clone();
+        let router = axum::Router::new().fallback(move || async move { axum::Json(body) });
+        let served = tokio::spawn(async move { axum::serve(listener, router).await });
+        let egress = egress_at(url, "APIkey", "a-secret");
+        let listed = egress.active_for_room("interview-abc12345").await;
+        served.abort();
+        assert!(listed.is_err(), "{answer}: {listed:?}");
+    }
 }
