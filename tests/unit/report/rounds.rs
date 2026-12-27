@@ -256,3 +256,17 @@ fn a_score_beside_blank_evidence_is_refused() {
         assert_eq!(card["incomplete"], true, "{blank:?}: {card}");
     }
 }
+
+/// A validation error names the field it refuses, and an unknown field's name
+/// is the model's own text: neither a line break in it nor its length reaches
+/// the log.
+#[test]
+fn an_incomplete_report_is_logged_on_one_bounded_line() {
+    let line = incomplete_line("refused", &["$.x\nforged: unknown field".to_string()]);
+    assert_eq!(
+        line,
+        "codetrial report_incomplete reason=refused | $.x\\nforged: unknown field"
+    );
+    let long = vec!["x".repeat(10_000); 40];
+    assert!(incomplete_line("refused", &long).len() < 6 * (MAX_ERROR_CHARS + 10));
+}

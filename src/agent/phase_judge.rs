@@ -566,6 +566,17 @@ fn own_comment_words(state: &RuntimeState) -> String {
         .join(" ")
 }
 
+/// Opens the window of a call again after its answer was lost. It was marked
+/// read when the call went out, so the candidate's last answer would otherwise
+/// wait for another turn that may never come.
+fn reopen_judged_window(state: &mut RuntimeState) {
+    if state.judged_for != PhaseJudgeDue::EditorOnly {
+        state.judged_transcript_lines = 0;
+        state.judged_last_turn.clear();
+    }
+    state.judged_code.clear();
+}
+
 /// Records what the judge found, through the same gate the interviewer's calls
 /// pass, and returns the rows it added.
 ///
@@ -574,20 +585,15 @@ fn own_comment_words(state: &RuntimeState) -> String {
 /// candidate's own words, or for Coding the editor's. A step the interviewer
 /// recorded while the call was out is no longer open and is left alone, and a
 /// judgment about code the candidate has since rewritten is dropped, since it
-/// would anchor an analysis of the old code to the new. That check reads the
-/// editor, so it holds for typed code only: a board arrives after every stroke,
-/// and refusing a judgment for each would refuse nearly all of them.
+/// would anchor an analysis of the old code to the new, and its window is read
+/// again beside the code there is now. That check reads the editor, so it holds
+/// for typed code only: a board arrives after every stroke, and refusing a
+/// judgment for each would refuse nearly all of them.
 pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<FrameworkEvidence> {
     // A call that failed is answered with nothing, where a judgment is always
-    // JSON. Its window was marked read when it went out, so it is opened again
-    // here: otherwise the candidate's last answer, read by a call that failed,
-    // would wait for another turn that may never come.
+    // JSON.
     if text.trim().is_empty() {
-        if state.judged_for != PhaseJudgeDue::EditorOnly {
-            state.judged_transcript_lines = 0;
-            state.judged_last_turn.clear();
-        }
-        state.judged_code.clear();
+        reopen_judged_window(state);
         return Vec::new();
     }
     let Ok(answer) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
@@ -614,6 +620,7 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
     let mut turns = None;
     let own = std::cell::OnceCell::new();
     let mut code_current = None;
+    let mut rewritten = false;
     let mut recorded = Vec::new();
 
     // A first restatement is the first Repeat entry actually recorded, so one
@@ -648,9 +655,12 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
         // Only Repeat is judged again once recorded, and then only from a
         // comment, below.
         let again = phases_evidenced(state, &[phase]);
-        if !open.contains(&id) || (again && phase != FrameworkPhase::Repeat) {
+        if again && phase != FrameworkPhase::Repeat {
             continue;
         }
+
+        // Asked before whether the step is open: a tab still at its starter
+        // closes it only until the candidate goes back to their work.
         if phase.needs_code()
             && !*code_current.get_or_insert_with(|| {
                 let judged = TestedCode {
@@ -660,6 +670,17 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
                 covers(&judged, &state.language, &state.code)
             })
         {
+            rewritten = true;
+            continue;
+        }
+        if !open.contains(&id) {
+            // An edit too small to be a rewrite can still leave too little
+            // typed to be work. Asked only when the call was shown work: an
+            // answer about a step it was not asked for would otherwise open the
+            // window every time.
+            rewritten |= phase.needs_code()
+                && !written_work(state)
+                && written_in(state, &state.judged_language, &state.judged_code);
             continue;
         }
         let turns = turns.get_or_insert_with(|| speaker_turns(state));
@@ -728,6 +749,9 @@ pub fn apply_phase_judgment(state: &mut RuntimeState, text: &str) -> Vec<Framewo
                 queue.extend(rest.into_iter().chain(left));
             }
         }
+    }
+    if rewritten {
+        reopen_judged_window(state);
     }
     recorded
 }
