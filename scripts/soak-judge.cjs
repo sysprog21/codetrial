@@ -948,12 +948,7 @@ function keptSamples(own) {
 /// nothing about physical audibility or the delay before it began.
 function judgeSwapAudio(replies, rearms = []) {
   const rows = [];
-  // Not Map.groupBy, which needs Node 21; the checks run on Node 18.
-  const bySwap = new Map();
-  for (const r of rearms) {
-    if (!bySwap.has(r.swap)) bySwap.set(r.swap, []);
-    bySwap.get(r.swap).push(r);
-  }
+  const bySwap = Map.groupBy(rearms, (r) => r.swap);
   for (const e of replies.episodes) {
     const swap = `${e.pid}:${e.session}:${e.episode}`;
     const own = bySwap.get(swap) ?? [];

@@ -330,9 +330,11 @@ fn run(options: Options) -> Result<ExitCode, Error> {
     let knows = |name: &str| match name.strip_suffix('/') {
         Some(directory) => {
             let directory = Path::new(directory);
-            directory
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
+            // The workspace root's own key is `./`.
+            (directory == Path::new(".")
+                || directory
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_))))
                 && workspace.root.join(directory).is_dir()
         }
         None => lint::resolve_node(&model, name).is_some(),

@@ -71,14 +71,15 @@ def status(now=None):
         )
     have = {r["lane"] for r in passed}
     ran = ", ".join(f"{r['lane']} ({r.get('skipped', 0)} skipped)" for r in passed)
-    # Lane receipts are overwritten per lane, so a pass and a failure coexist
-    # only as `all` against a single lane: the later run is the one that counts, and a tie is not
-    # given to the pass.
-    all_ran_at = min(
-        (r.get("time", "") for r in passed if r["lane"] == "all"), default=""
-    )
-    superseded = any(r.get("time", "") >= all_ran_at for r in failed if "all" in have)
-    if (ALL_LANES <= have or "all" in have) and not superseded:
+
+    # Each lane is judged by the later of its own run and the last `all` run,
+    # and a tie goes to the failure.
+    def settled(lane):
+        runs = [r for r in passed + failed if r["lane"] in (lane, "all")]
+        last = max(runs, key=lambda r: (r.get("time", ""), not r["passed"]), default={})
+        return last.get("passed", False)
+
+    if all(settled(lane) for lane in ALL_LANES):
         note = (
             "; a skipped check is a check that did not run: say which, from the "
             "run's own summary"

@@ -1222,15 +1222,15 @@ function validateClipBytes(entry, bytes) {
       `${entry.clip_id}: ${durationMs}ms is outside the clip's ${ceilingMs}ms budget`,
     );
   }
+  // Whole frames: an index between two samples reads undefined, and no peak
+  // is over any limit.
   const speechEnd =
-    (durationMs / 1000 - entry.trailing_quiet_s) * wav.sampleRate;
+    wav.samples.length - Math.round(entry.trailing_quiet_s * wav.sampleRate);
+  const settled = speechEnd + Math.round(0.2 * wav.sampleRate);
   if (peak(wav.samples, 0, Math.min(speechEnd, wav.sampleRate)) < 1000) {
     errors.push(`${entry.clip_id}: the opening of the clip is silent`);
   }
-  if (
-    peak(wav.samples, speechEnd + 0.2 * wav.sampleRate, wav.samples.length) >
-    500
-  ) {
+  if (peak(wav.samples, settled, wav.samples.length) > 500) {
     errors.push(`${entry.clip_id}: the trailing quiet is not quiet`);
   }
   return errors;

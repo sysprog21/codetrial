@@ -382,7 +382,7 @@ print(urlencode({
     "driveId": drive_id,
     "includeItemsFromAllDrives": "true",
     "supportsAllDrives": "true",
-    "fields": "files(id,name,createdTime)",
+    "fields": "nextPageToken,files(id,name,createdTime)",
 }))
 PY
     )
@@ -393,7 +393,10 @@ import json
 import sys
 
 listing_path, delivery_path, recording_id, filename = sys.argv[1:]
-files = json.load(open(listing_path, encoding="utf-8")).get("files", [])
+listing = json.load(open(listing_path, encoding="utf-8"))
+if listing.get("nextPageToken"):
+    raise SystemExit("Drive lists more files than one page; exactly one delivery is not observable")
+files = listing.get("files", [])
 matches = [item for item in files if item.get("name") == filename and item.get("id")]
 if len(matches) != 1:
     raise SystemExit(f"expected exactly one Drive file named {filename}, found {len(matches)}")
