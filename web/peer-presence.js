@@ -8,10 +8,14 @@ export function mountPeerPresence({
   onError,
 }) {
   let waitingRoom = null;
-  let connectionRevision = 0;
-  // The member's latest choice, which a poll must not overwrite.
+  // The listing the page shows, whichever tab made it.
+  let shown = null;
+  // The listing this page may withdraw: the one it made, or the one its member
+  // opted out of here, which is owed a withdrawal until the server takes one.
+  let mine = null;
+  // Whether the member cleared the box, which a poll must not tick again. A
+  // poll clears it too, when the listing lapses.
   let optedOut = false;
-  let availabilityId = null;
   let stopped = false;
   let pending = false;
   let loading = false;
@@ -33,14 +37,16 @@ export function mountPeerPresence({
   }
 
   async function disconnect() {
-    connectionRevision++;
     const previous = waitingRoom;
     waitingRoom = null;
     await previous?.disconnect();
   }
   async function matched(sessionId) {
     if (!sessionId || sessionId === lastMatch) return;
-    availabilityId = null;
+    mine = null;
+    shown = null;
+    // A listing still being created is withdrawn when it arrives.
+    nodes.optIn.checked = false;
     onAvailabilityChanged(false);
     await disconnect();
     // Recorded only once the session loaded, so a failed load is retried.
@@ -181,96 +187,132 @@ export function mountPeerPresence({
     if (!nodes.requests.children.length)
       nodes.requests.textContent = "No join requests yet.";
   }
+  async function show(answer) {
+    const wasShown = shown;
+    shown = answer.you?.availabilityId ?? null;
+    if (!optedOut) {
+      // Lapsed, or replaced by another tab's.
+      if (mine !== shown) mine = null;
+      if (shown || wasShown) nodes.optIn.checked = Boolean(shown);
+    }
+    // The waiting room goes with the listing it was opened for.
+    if (wasShown && shown !== wasShown && !answer.you?.sessionId)
+      await disconnect();
+    onAvailabilityChanged(Boolean(shown));
+    const nextRoster = JSON.stringify([
+      answer.you?.availabilityId,
+      answer.available,
+    ]);
+    if (nextRoster !== rosterVersion) {
+      rosterVersion = nextRoster;
+      renderRoster(answer);
+    }
+    const nextRequests = JSON.stringify(answer.requests);
+    if (nextRequests !== requestVersion) {
+      requestVersion = nextRequests;
+      renderRequests(answer);
+    }
+    nodes.status.textContent = shown
+      ? "You are visible to signed-in partners. Keep this page open to remain available."
+      : answer.you?.sessionId
+        ? "You are matched. Your practice session is below."
+        : "Choose reciprocal mode to make yourself available, or request to join a partner.";
+    if (answer.you?.sessionId) await matched(answer.you.sessionId);
+    if (reconnectWaiting && !stopped) {
+      reconnectWaiting = false;
+      if (mine && lastSettings) await enter(lastSettings);
+    }
+  }
   async function refresh() {
     if (stopped || loading) return;
     loading = true;
     try {
-      const answer = await peerApi("/api/peer/lobby");
-      if (stopped) return;
-      const wasAvailable = Boolean(availabilityId);
-      availabilityId = answer.you?.availabilityId ?? null;
-      if (availabilityId && !optedOut) nodes.optIn.checked = true;
-      else if (wasAvailable) nodes.optIn.checked = false;
-      if (wasAvailable && !availabilityId && !answer.you?.sessionId)
-        await disconnect();
-      onAvailabilityChanged(Boolean(availabilityId));
-      const nextRoster = JSON.stringify([
-        answer.you?.availabilityId,
-        answer.available,
-      ]);
-      if (nextRoster !== rosterVersion) {
-        rosterVersion = nextRoster;
-        renderRoster(answer);
-      }
-      const nextRequests = JSON.stringify(answer.requests);
-      if (nextRequests !== requestVersion) {
-        requestVersion = nextRequests;
-        renderRequests(answer);
-      }
-      nodes.status.textContent = availabilityId
-        ? "You are visible to signed-in partners. Keep this page open to remain available."
-        : answer.you?.sessionId
-          ? "You are matched. Your practice session is below."
-          : "Choose reciprocal mode to make yourself available, or request to join a partner.";
-      if (answer.you?.sessionId) await matched(answer.you.sessionId);
-      if (reconnectWaiting && !stopped) {
-        reconnectWaiting = false;
-        if (availabilityId && lastSettings) await enter(lastSettings);
-      }
+      let asked;
+      // An answer asked for before this page's listing changed is out of date,
+      // so the lobby is read again rather than shown as it was.
+      do {
+        asked = mine;
+        const answer = await peerApi("/api/peer/lobby");
+        if (stopped) return;
+        if (mine === asked) await show(answer);
+        // An opt-out made while another action was pending, or one the server
+        // did not take. Still owed once the listing has lapsed: the requests
+        // the member sent are withdrawn with it.
+        if (optedOut) await withdraw();
+      } while (mine !== asked && !stopped);
     } finally {
       loading = false;
     }
   }
-  async function optOut() {
-    await peerApi("/api/peer/availability", {}, "DELETE");
-    availabilityId = null;
-    await disconnect();
+  // Withdraws this page's listing and no other: by the time the server reads
+  // this, another tab can have replaced it.
+  async function withdraw() {
+    const id = mine;
+    if (!id) return;
+    // Whoever gave the listing up, it is owed a withdrawal until one succeeds,
+    // so a poll retries it and no heartbeat renews it.
+    optedOut = true;
+    nodes.optIn.checked = false;
+    await peerApi("/api/peer/availability", { availabilityId: id }, "DELETE");
+    // The member can have opted in again meanwhile, with a waiting room that
+    // belongs to the newer listing.
+    if (mine !== id) return;
+    mine = null;
+    shown = null;
     onAvailabilityChanged(false);
+    await disconnect();
     await refresh();
   }
   nodes.optIn.addEventListener("change", () => {
     optedOut = !nodes.optIn.checked;
-    if (!nodes.optIn.checked && availabilityId) void action(optOut);
+    if (optedOut) mine = shown ?? mine;
+    if (optedOut && mine) void action(withdraw);
     else onAvailabilityChanged(false);
   });
   async function enter(settings) {
     if (!nodes.optIn.checked || stopped) return;
     lastSettings = settings;
-    let revision = connectionRevision;
     const answer = await peerApi("/api/peer/availability", settings);
-    if (stopped || revision !== connectionRevision) return;
-    if (!nodes.optIn.checked || optedOut) {
-      await peerApi("/api/peer/availability", {}, "DELETE");
+    // Kept even by a page put away meanwhile: restored, it opens a waiting room
+    // for the listing it made.
+    mine = answer.availabilityId;
+    shown = mine;
+    if (stopped) return;
+    if (!nodes.optIn.checked) {
+      await withdraw();
       return;
     }
-    availabilityId = answer.availabilityId;
     onAvailabilityChanged(true);
+    let room = null;
+    // A connect that fails is reported as a disconnection too; the catch below
+    // answers for it.
+    let joined = false;
     try {
       if (!sdk?.Room)
         throw new Error("The audio room could not be loaded. Try again.");
       await disconnect();
-      revision = connectionRevision;
-      if (stopped) return;
-      const nextRoom = new sdk.Room({ disconnectOnPageLeave: false });
-      waitingRoom = nextRoom;
+      if (stopped || mine !== answer.availabilityId) return;
+      room = new sdk.Room({ disconnectOnPageLeave: false });
+      waitingRoom = room;
       const disconnectedEvent = sdk.RoomEvent?.Disconnected;
       if (disconnectedEvent)
-        nextRoom.on(disconnectedEvent, () => {
-          if (waitingRoom !== nextRoom || stopped || !availabilityId) return;
+        room.on(disconnectedEvent, () => {
+          if (!joined || waitingRoom !== room || stopped) return;
           void (async () => {
             await refresh();
-            if (availabilityId && !stopped) await enter(settings);
+            if (mine) await enter(settings);
           })().catch(fail);
         });
-      await nextRoom.connect(answer.url, answer.token);
-      if (stopped || revision !== connectionRevision) {
-        await nextRoom.disconnect();
+      await room.connect(answer.url, answer.token);
+      if (stopped || waitingRoom !== room) {
+        await room.disconnect();
         return;
       }
+      joined = true;
       await refresh();
     } catch (error) {
-      if (stopped || revision !== connectionRevision) return;
-      await optOut();
+      if (stopped || waitingRoom !== room) return;
+      await withdraw();
       throw error;
     }
   }
@@ -284,7 +326,7 @@ export function mountPeerPresence({
       void refresh().catch(fail);
       timer = setInterval(() => void refresh().catch(fail), 5000);
       heartbeat = setInterval(() => {
-        if (availabilityId && !stopped)
+        if (shown && !optedOut && !stopped)
           void peerApi("/api/peer/availability/heartbeat", {}).catch(fail);
       }, 15000);
     },
@@ -292,13 +334,13 @@ export function mountPeerPresence({
       stopped = true;
       clearInterval(timer);
       clearInterval(heartbeat);
-      if (availabilityId && !persisted) {
+      if (mine && !persisted) {
         void fetch("/api/peer/availability", {
           method: "DELETE",
           credentials: "same-origin",
           keepalive: true,
           headers: { "content-type": "application/json" },
-          body: "{}",
+          body: JSON.stringify({ availabilityId: mine }),
         }).catch(() => {});
       }
       await disconnect();

@@ -1,3 +1,5 @@
+import { requestDeadline } from "./request.js";
+
 export const PEER_PREVIEW_TOPIC = "peer.workspace.preview.v1";
 export const INVITE_STORAGE_KEY = "codetrial:peerInvite";
 
@@ -70,7 +72,22 @@ const PEER_ERRORS = {
   database_unavailable: "The service is busy. Try again in a moment.",
 };
 
-export async function peerApi(path, body, method = "POST", signal) {
+export async function peerApi(
+  path,
+  body,
+  method = "POST",
+  signal = requestDeadline(),
+) {
+  try {
+    return await request(path, body, method, signal);
+  } catch (error) {
+    if (signal.aborted)
+      throw new Error("The server did not answer in time. Try again.");
+    throw error;
+  }
+}
+
+async function request(path, body, method, signal) {
   const response = await fetch(path, {
     credentials: "same-origin",
     signal,
@@ -81,19 +98,21 @@ export async function peerApi(path, body, method = "POST", signal) {
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const payload = await response.json().catch(() => ({}));
-  signal?.throwIfAborted();
+  // Some refusals have no body; an answer that cannot be read is no answer.
+  const payload = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(
-      PEER_ERRORS[payload.code] ??
-        payload.error ??
-        payload.code ??
+      PEER_ERRORS[payload?.code] ??
+        payload?.error ??
+        payload?.code ??
         `Request failed (${response.status})`,
     );
-    error.code = payload.code;
+    error.code = payload?.code;
     error.status = response.status;
     throw error;
   }
+  if (!payload)
+    throw new Error("The server's answer could not be read. Try again.");
   return payload;
 }
 
