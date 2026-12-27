@@ -1067,20 +1067,27 @@ fn a_part_of_a_recorded_quote_is_not_recorded_again_after_an_edit() {
     assert_eq!(repeat_rows(&state), 1);
 }
 
+const ANALYSIS_SAID: &str = "sorting takes n log n time and constant extra space";
+
+/// Run code whose complexity the candidate has just stated, and the judgment
+/// that quotes them.
+fn analysis_said() -> (RuntimeState, String) {
+    let mut state = with_written_code(RuntimeState::default());
+    record_observed(&mut state, "coding");
+    receive_test_run(&mut state);
+    state.transcript.push(format!("Candidate: {ANALYSIS_SAID}"));
+    let answer = json!({"steps": [
+        {"step": "optimizations", "quote": ANALYSIS_SAID, "summary": "s"}]});
+    (state, answer.to_string())
+}
+
 /// A judgment about code rewritten while it was out is dropped, and the answer
 /// it quoted was marked read when it went out. The window opens again, as it
 /// does for a call that failed, or an explanation given last is never recorded.
 #[test]
 fn a_judgment_dropped_for_rewritten_code_leaves_its_turn_to_be_read_again() {
     let problem = get_problem(Some("insert-interval"));
-    let said = "sorting takes n log n time and constant extra space";
-    let mut state = with_written_code(RuntimeState::default());
-    record_observed(&mut state, "coding");
-    receive_test_run(&mut state);
-    state.transcript.push(format!("Candidate: {said}"));
-    let answer = json!({"steps": [
-        {"step": "optimizations", "quote": said, "summary": "s"}]})
-    .to_string();
+    let (mut state, answer) = analysis_said();
 
     take_phase_judge_window(&mut state, problem);
     state.code = "def solve(nums):\n    nums.sort()\n    return list(nums)\n".to_string();
@@ -1088,7 +1095,7 @@ fn a_judgment_dropped_for_rewritten_code_leaves_its_turn_to_be_read_again() {
     assert!(phase_judge_due(&state), "nothing else was said since");
 
     let window = take_phase_judge_window(&mut state, problem);
-    assert!(window.contains(said), "{window}");
+    assert!(window.contains(ANALYSIS_SAID), "{window}");
     assert_eq!(apply_phase_judgment(&mut state, &answer).len(), 1);
 }
 
@@ -1097,14 +1104,7 @@ fn a_judgment_dropped_for_rewritten_code_leaves_its_turn_to_be_read_again() {
 #[test]
 fn a_judgment_that_lands_on_a_starter_is_read_again_beside_the_work() {
     let problem = get_problem(Some("insert-interval"));
-    let said = "sorting takes n log n time and constant extra space";
-    let mut state = with_written_code(RuntimeState::default());
-    record_observed(&mut state, "coding");
-    receive_test_run(&mut state);
-    state.transcript.push(format!("Candidate: {said}"));
-    let answer = json!({"steps": [
-        {"step": "optimizations", "quote": said, "summary": "s"}]})
-    .to_string();
+    let (mut state, answer) = analysis_said();
 
     take_phase_judge_window(&mut state, problem);
     let work = std::mem::take(&mut state.code);
@@ -1124,15 +1124,8 @@ fn a_judgment_that_lands_on_a_starter_is_read_again_beside_the_work() {
 #[test]
 fn a_judgment_that_lands_while_the_work_is_a_character_short_is_read_again() {
     let problem = get_problem(Some("insert-interval"));
-    let said = "sorting takes n log n time and constant extra space";
-    let mut state = with_written_code(RuntimeState::default());
-    record_observed(&mut state, "coding");
-    receive_test_run(&mut state);
+    let (mut state, answer) = analysis_said();
     state.code = "x=123".to_string();
-    state.transcript.push(format!("Candidate: {said}"));
-    let answer = json!({"steps": [
-        {"step": "optimizations", "quote": said, "summary": "s"}]})
-    .to_string();
 
     take_phase_judge_window(&mut state, problem);
     state.code = "x=12".to_string();

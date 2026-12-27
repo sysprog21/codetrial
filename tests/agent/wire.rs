@@ -1278,3 +1278,32 @@ fn only_a_held_test_reaction_starts_the_reaction_cooldown() {
         "a held language confirmation is not a test reaction"
     );
 }
+
+/// A compile error of code no longer on screen, while what is on screen is what
+/// the credited run executed, asks for no return to Coding. One for the code on
+/// screen still does.
+#[test]
+fn a_late_failure_of_undone_code_sends_nobody_back_to_coding() {
+    let failure = |code: &str, language: &str| {
+        json!({"total": 0, "setupError": "error: expected ';'",
+            "code": code, "language": language})
+    };
+    for (code, language) in [("def solve(nums:", "python"), ("int f() {", "cpp")] {
+        let mut state = with_written_code(RuntimeState::default());
+        receive_test_run(&mut state);
+        let reply = deliver(&mut state, TOPIC_TEST_RESULTS, &failure(code, language))
+            .generate_reply
+            .unwrap();
+        assert!(!reply.contains("Return from Test to Coding"), "{reply}");
+        assert!(
+            reply.contains("do not choose the next step from this run"),
+            "{reply}"
+        );
+
+        let on_screen = failure(&state.code, &state.language);
+        let reply = deliver(&mut state, TOPIC_TEST_RESULTS, &on_screen)
+            .generate_reply
+            .unwrap();
+        assert!(reply.contains("Return from Test to Coding"), "{reply}");
+    }
+}

@@ -278,15 +278,16 @@ pub(super) fn verified_outcome(state: &RuntimeState) -> Option<bool> {
 }
 
 pub(super) fn coding_only_continuation(state: &RuntimeState) -> String {
+    let offer = if state.follow_ups.is_empty() {
+        "allow discussion of"
+    } else {
+        "offer the released follow-ups or discuss"
+    };
+
     // Every sentence below is about a run, and a whiteboard never has one: the
     // round is past its gate on the candidate's trace and their named cases,
     // which is all it will ever have.
     if state.interview_mode.is_whiteboard() {
-        let offer = if state.follow_ups.is_empty() {
-            "allow discussion of"
-        } else {
-            "offer the released follow-ups or discuss"
-        };
         return format!(
             "{WHITEBOARD_ONLY_ENDING} Nothing runs at a whiteboard, so do not ask for a run; {offer} trade-offs or cases not yet covered, without starting a second task."
         );
@@ -304,11 +305,6 @@ pub(super) fn coding_only_continuation(state: &RuntimeState) -> String {
             if !passed {
                 "The credited run executed the code on screen and has failing cases. Let the candidate finish editing, then ask them to diagnose one unresolved failing case or verify their fix; do not supply the bug or solution.".to_string()
             } else {
-                let offer = if state.follow_ups.is_empty() {
-                    "allow discussion of"
-                } else {
-                    "offer the released follow-ups or discuss"
-                };
                 format!("The credited run executed the code on screen and all cases passed. Do not ask for another run or repeat completed questions; {offer} trade-offs not yet covered, without starting a second task.")
             }
         }

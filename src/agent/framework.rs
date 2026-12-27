@@ -120,12 +120,8 @@ pub(super) fn record_evidence(
     if source == EvidenceSource::CandidateSpeech
         && kind != EvidenceKind::Skipped
         && !quote_verified
-        && state
-            .transcript
-            .iter()
-            .rev()
-            .find(|line| line.starts_with(&format!("{CANDIDATE_SPEAKER}: ")))
-            .is_some_and(|line| is_unrecognized_turn(line))
+        && last_speaker_line(&state.transcript, CANDIDATE_SPEAKER)
+            .is_some_and(|(_, line)| is_unrecognized_turn(line))
     {
         return Err(
             "the candidate's latest turn was not recognized as English; ask them to repeat it, and record speech evidence from their clarified answer",
@@ -438,9 +434,9 @@ pub fn framework_progress(state: &RuntimeState) -> Vec<&'static str> {
 
 /// The behavioral half of the phase ids, named here beside `phase_id` because
 /// that is where a reader renaming one of them will be standing.
-/// `star_complete`
-/// in livekit.rs asks the same question of the enum, which the compiler checks;
-/// this is for the callers that already hold the ids as strings.
+/// `star_complete` in livekit/report.rs asks the same question of the enum,
+/// which the compiler checks; this is for the callers that already hold the
+/// ids as strings.
 pub const STAR_PHASE_IDS: [&str; 4] = ["situation", "task", "action", "result"];
 
 /// The coding half, for the callers that need the same question the other way
@@ -555,35 +551,18 @@ pub enum TestRecord {
 }
 
 /// Whether Test can be recorded now: it has no row yet, a received run still
-/// covers the code on screen, and that code is the candidate's. The one
-/// definition both the platform's own recording and the test reaction read.
+/// covers the code on screen, and that code is the candidate's. It gates the
+/// platform's own recording, and the test reaction reads the row that makes.
 ///
 /// Cheapest first, since a code update asks after every keystroke burst until
 /// Test is recorded: the row check, then the run's language and code, and only
 /// then whether the candidate wrote anything, which compares against the
 /// starter.
-pub(crate) fn test_recordable(state: &RuntimeState) -> bool {
+pub(super) fn test_recordable(state: &RuntimeState) -> bool {
     // `test_source` answers Board for a whiteboard before it reads any run, so
     // a page that sends editor packets there anyway records no execution: the
     // interview has no test runner, as the evidence gate also holds.
     !phases_evidenced(state, &[FrameworkPhase::Test])
         && test_source(state) == TestSource::Run
         && code_written(state)
-}
-
-/// What a test reaction should say about recording Test after a run, given
-/// whether that run earned execution credit. RunAgain is only for a run that
-/// earned credit the candidate has already typed past. A run that earned
-/// nothing is answered by `uncredited_test_results_reaction` instead, so it is
-/// Settled here whatever an earlier run left recordable.
-pub(crate) fn test_record_after_run(state: &RuntimeState, credited: bool) -> TestRecord {
-    if !credited {
-        TestRecord::Settled
-    } else if test_recordable(state) {
-        TestRecord::Record
-    } else if !phases_evidenced(state, &[FrameworkPhase::Test]) && code_written(state) {
-        TestRecord::RunAgain
-    } else {
-        TestRecord::Settled
-    }
 }

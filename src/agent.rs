@@ -53,13 +53,13 @@ pub use events::ParseBudget;
 pub use events::apply_data_event;
 pub(crate) use events::apply_data_event_at;
 pub(crate) use events::apply_server_event_at;
+pub(crate) use events::round_transition_due;
 pub use evidence::ParseCache;
 pub use evidence::{
     CodeAnalysis, CodeChangeClass, CodeObservation, EvidenceLedger, LifecycleTransition,
     ObservationFamily, Provenance,
 };
 // For the `livekit` tests, which size a buffer past the parse limit from it.
-pub(crate) use events::round_transition_due;
 #[cfg(test)]
 pub(crate) use evidence::MAX_PARSED_BYTES;
 pub(crate) use evidence::{ModelInputKind, ViewFor};
@@ -128,7 +128,7 @@ pub use framework::{
 pub(crate) use framework::{
     RecordOutcome, coding_continues_past_gate, coding_round_complete, early_follow_up_due,
     evidence_kind_id, evidence_source_id, phase_id, phases_evidenced, reconcile_received_test,
-    record_framework_evidence_outcome, skip_unassessed_star, test_record_after_run,
+    record_framework_evidence_outcome, skip_unassessed_star,
 };
 pub use hints::record_hint;
 pub use phase_judge::{
@@ -139,7 +139,7 @@ pub use phase_judge::{
 pub(crate) use prompts::editor_update_execution_status;
 pub(crate) use transcript::{
     DeliveryCut, EARLIER_OMITTED, assessed_speech, has_recognized_candidate_turn,
-    is_unrecognized_speech, report_transcript_cut, speaker_speech,
+    is_unrecognized_speech, report_transcript_cut, speaker_speech, spoken_tail,
 };
 pub use transcript::{
     InterviewerDelivery, MAX_TRANSCRIPT_BYTES, SpeakerTurn, UNRECOGNIZED_TURN,
@@ -237,8 +237,8 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 52;
-pub const LIVE_PROMPT_VERSION: u32 = 39;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 53;
+pub const LIVE_PROMPT_VERSION: u32 = 40;
 pub const REPORT_PROMPT_VERSION: u32 = 29;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
@@ -930,20 +930,18 @@ pub(crate) fn last_speaker_line<'a>(
     lines: &'a [String],
     speaker: &str,
 ) -> Option<(usize, &'a String)> {
-    let prefix = format!("{speaker}: ");
     lines
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, line)| line.starts_with(&prefix))
+        .find(|(_, line)| speaker_speech(line, speaker).is_some())
 }
 
 /// The candidate's own turns in a stretch of transcript.
 pub(crate) fn candidate_lines(lines: &[String]) -> usize {
-    let prefix = format!("{CANDIDATE_SPEAKER}: ");
     lines
         .iter()
-        .filter(|line| line.starts_with(&prefix))
+        .filter(|line| speaker_speech(line, CANDIDATE_SPEAKER).is_some())
         .count()
 }
 
