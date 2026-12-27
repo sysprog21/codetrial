@@ -14,8 +14,7 @@
 //! reads a correct prompt differently.
 
 use codetrial::agent::turn_monitor::{
-    count_asks, reasks_answered, repeats_itself, states_limit, technique_terms_beyond, uses_term,
-    vague_bound, volunteers_limit,
+    count_asks, reasks_answered, repeats_itself, technique_terms_beyond, uses_term,
 };
 use codetrial::agent::{
     InterviewLoop, InterviewMode, Problem, RuntimeState, SpeakerTurn, apply_phase_judgment,
@@ -28,6 +27,9 @@ use codetrial::livekit::execute_tool_call;
 use codetrial::runtime::{TOOL_LOG_HINT, TOOL_RECORD_FRAMEWORK_EVIDENCE};
 use serde_json::{Value, json};
 
+#[path = "common/limits.rs"]
+mod limits;
+use limits::{states_limit, vague_bound, volunteers_limit};
 #[path = "common/words.rs"]
 mod words;
 use words::{names_title, shared_run, words};
@@ -1333,6 +1335,8 @@ mod claims;
 mod incidents;
 #[path = "interview_behavior/injection.rs"]
 mod injection;
+#[path = "interview_behavior/limit_rules.rs"]
+mod limit_rules;
 #[path = "interview_behavior/local.rs"]
 mod local;
 #[path = "interview_behavior/no_reply.rs"]
