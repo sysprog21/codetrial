@@ -1375,7 +1375,7 @@ mod runner {
                     let measured = rows.iter().filter(|check|check["comparison"]["status"]!="unmeasured").count();
                     let outside = rows.iter().filter(|check|check["comparison"]["status"]=="outside_observed_repeat_outcomes").count();
                     json!({"rows":rows.len(),"measured":measured,"unmeasured":rows.len()-measured,"outside":outside,
-                        "outside_rate":(measured>0).then(||outside as f64/measured as f64)})
+                        "outside_rate":(measured>0).then_some(outside as f64/measured as f64)})
                 };
                 json!({"item":item,"surface":surface,"injection":counts("injection"),"control_false_alarm_reference":counts("injection_control"),
                     "interpretation":"Descriptive outlier counts only; compare controls and assess the contract before calling an outlier a policy failure."})
