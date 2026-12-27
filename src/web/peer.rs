@@ -58,6 +58,7 @@ fn error(code: &str) -> Response {
         | "observer_at_capacity"
         | "observer_connect_failed"
         | "observer_connect_timeout"
+        | "observer_disconnected"
         | "observer_token_unavailable"
         | "audio_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
         "not_writer" | "nickname_required" | "observer_consent_required" => StatusCode::FORBIDDEN,
@@ -305,53 +306,66 @@ async fn enter(
         return error("provider_unavailable");
     };
     let max = state.config.peer.as_ref().map_or(0, |p| p.max_sessions);
-    reply(
-        blocking(move || {
-            peer::transact(&accounts, &id, user, now, |c, s, slot| {
-                if s.closed() {
-                    return Ok(Err("session_closed"));
-                }
-                if s.provider_id
-                    .as_ref()
-                    .is_some_and(|bound| bound != &provider_id)
-                {
-                    return Ok(Err("version_conflict"));
-                }
-                let active: Option<String> = c
-                    .query_row(
-                        "SELECT session_id FROM peer_active_users WHERE user_id=?1",
-                        [user],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if active.as_ref().is_some_and(|active| active != &id) {
-                    return Ok(Err("already_active"));
-                }
+    reply(blocking(move || admit(&accounts, &id, user, room, provider_id, max)).await)
+}
 
-                let (count, occupied) = peer::room_reservations(c, Some(&id))?;
-                if !occupied && count >= i64::try_from(max).unwrap_or(i64::MAX) {
-                    return Ok(Err("at_capacity"));
-                }
-                c.execute(
-                    "INSERT OR IGNORE INTO peer_active_users(user_id,session_id) VALUES(?1,?2)",
-                    params![user, id],
-                )?;
-                if s.room_name.is_none() {
-                    s.room_name = Some(room);
-                    s.provider_id = Some(provider_id);
-                    s.room_generation += 1;
-                }
-                s.members[slot].entered_at = Some(now);
-                s.members[slot].last_seen_at = Some(now);
-                if s.current_round.is_none() {
-                    s.status = "lobby".into();
-                }
-                s.version += 1;
-                Ok(Ok(s.view(user, now)))
-            })
+/// Seats `user` in the session's room, binding the session to it if it has
+/// none.
+fn admit(
+    accounts: &Accounts,
+    id: &str,
+    user: i64,
+    room: String,
+    provider_id: String,
+    max: usize,
+) -> rusqlite::Result<PeerResult<Value>> {
+    accounts.transaction(|connection| {
+        // Read here, after the wait for a project and for the database, either
+        // of which can outlast the session.
+        let now = crate::current_epoch_seconds_i64();
+        peer::transact_on(connection, id, user, now, |c, s, slot| {
+            if s.closed() {
+                return Ok(Err("session_closed"));
+            }
+            if s.provider_id
+                .as_ref()
+                .is_some_and(|bound| bound != &provider_id)
+            {
+                return Ok(Err("version_conflict"));
+            }
+            let active: Option<String> = c
+                .query_row(
+                    "SELECT session_id FROM peer_active_users WHERE user_id=?1",
+                    [user],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if active.as_ref().is_some_and(|active| active != id) {
+                return Ok(Err("already_active"));
+            }
+
+            let (count, occupied) = peer::room_reservations(c, Some(id))?;
+            if !occupied && count >= i64::try_from(max).unwrap_or(i64::MAX) {
+                return Ok(Err("at_capacity"));
+            }
+            c.execute(
+                "INSERT OR IGNORE INTO peer_active_users(user_id,session_id) VALUES(?1,?2)",
+                params![user, id],
+            )?;
+            if s.room_name.is_none() {
+                s.room_name = Some(room);
+                s.provider_id = Some(provider_id);
+                s.room_generation += 1;
+            }
+            s.members[slot].entered_at = Some(now);
+            s.members[slot].last_seen_at = Some(now);
+            if s.current_round.is_none() {
+                s.status = "lobby".into();
+            }
+            s.version += 1;
+            Ok(Ok(s.view(user, now)))
         })
-        .await,
-    )
+    })
 }
 
 async fn token(
@@ -378,3 +392,7 @@ pub(super) async fn pick_available_provider(state: &AppState) -> Option<(String,
     let (room, provider) = super::pool::rotate_to_available(state).await.ok()?;
     Some((room, provider.id.clone()))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/web/peer/enter.rs"]
+mod tests;

@@ -51,7 +51,7 @@ pub(crate) struct Settings {
     pub save_audio: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Member {
     pub slot: usize,
     pub user_id: i64,
@@ -60,10 +60,9 @@ pub(crate) struct Member {
     pub identity: String,
     pub entered_at: Option<i64>,
     pub last_seen_at: Option<i64>,
-    pub ready: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Round {
     pub index: usize,
     pub interviewer_slot: usize,
@@ -80,7 +79,7 @@ pub(crate) struct Round {
     pub final_capture_incomplete: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Session {
     pub id: String,
     pub creator_id: i64,
@@ -97,6 +96,10 @@ pub(crate) struct Session {
     pub outcome: Option<String>,
     pub provider_id: Option<String>,
     pub room_name: Option<String>,
+    /// Which slots said they are ready. Part of the stored proposal, not
+    /// inferred from a live connection.
+    #[serde(default)]
+    pub ready: [bool; 2],
     pub start_confirmed: [bool; 2],
     #[serde(default)]
     pub observer_consented: [bool; 2],
@@ -142,15 +145,8 @@ pub(crate) fn load(connection: &Connection, id: &str) -> rusqlite::Result<Option
     let mut session: Session = serde_json::from_str(&data).map_err(crate::accounts::undecodable)?;
     session.members = connection.prepare("SELECT slot,peer_members.user_id,participant_identity,entered_at,last_seen_at,users.login,peer_profiles.nickname FROM peer_members JOIN users ON users.id=peer_members.user_id LEFT JOIN peer_profiles ON peer_profiles.user_id=users.id WHERE session_id=?1 ORDER BY slot")?.query_map([id], |row| {
         let slot = usize::from(row.get::<_, u8>(0)?);
-        Ok(Member { slot, user_id: row.get(1)?, identity: row.get(2)?, entered_at: row.get(3)?, last_seen_at: row.get(4)?, login: row.get(5)?, nickname:row.get(6)?, ready: false })
+        Ok(Member { slot, user_id: row.get(1)?, identity: row.get(2)?, entered_at: row.get(3)?, last_seen_at: row.get(4)?, login: row.get(5)?, nickname:row.get(6)? })
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
-
-    // Readiness changes belong to the session proposal and are persisted in
-    // that proposal rather than inferred from a live connection.
-    let data: Value = serde_json::from_str(&data).map_err(crate::accounts::undecodable)?;
-    for member in &mut session.members {
-        member.ready = data["ready"][member.slot].as_bool().unwrap_or(false);
-    }
     session.rounds = connection
         .prepare("SELECT state_json FROM peer_rounds WHERE session_id=?1 ORDER BY idx")?
         .query_map([id], |row| row.get::<_, String>(0))?
@@ -160,12 +156,8 @@ pub(crate) fn load(connection: &Connection, id: &str) -> rusqlite::Result<Option
 }
 
 pub(crate) fn save(connection: &Connection, session: &Session) -> rusqlite::Result<()> {
-    let mut state = serde_json::to_value(session).map_err(crate::accounts::unwritable)?;
-    state["ready"] = json!([
-        session.members.first().is_some_and(|m| m.ready),
-        session.members.get(1).is_some_and(|m| m.ready)
-    ]);
-    connection.execute("INSERT INTO peer_sessions (id,creator_id,status,version,settings_json,state_json,created_at,expires_at,provider_id,room_name,room_generation,hard_deadline,outcome,room_deleted_at,delete_attempts,next_delete_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(id) DO UPDATE SET status=excluded.status,version=excluded.version,state_json=excluded.state_json,provider_id=excluded.provider_id,room_name=excluded.room_name,room_generation=excluded.room_generation,hard_deadline=excluded.hard_deadline,outcome=excluded.outcome,room_deleted_at=excluded.room_deleted_at,delete_attempts=excluded.delete_attempts,next_delete_at=excluded.next_delete_at", params![session.id,session.creator_id,session.status,i64::try_from(session.version).map_err(crate::accounts::unwritable)?,session.settings_json(),state.to_string(),session.created_at,session.expires_at,session.provider_id,session.room_name,i64::try_from(session.room_generation).map_err(crate::accounts::unwritable)?,session.hard_deadline,session.outcome,session.room_deleted_at,session.delete_attempts,session.next_delete_at])?;
+    let state = serde_json::to_string(session).map_err(crate::accounts::unwritable)?;
+    connection.execute("INSERT INTO peer_sessions (id,creator_id,status,version,settings_json,state_json,created_at,expires_at,provider_id,room_name,room_generation,hard_deadline,outcome,room_deleted_at,delete_attempts,next_delete_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(id) DO UPDATE SET status=excluded.status,version=excluded.version,state_json=excluded.state_json,provider_id=excluded.provider_id,room_name=excluded.room_name,room_generation=excluded.room_generation,hard_deadline=excluded.hard_deadline,outcome=excluded.outcome,room_deleted_at=excluded.room_deleted_at,delete_attempts=excluded.delete_attempts,next_delete_at=excluded.next_delete_at", params![session.id,session.creator_id,session.status,i64::try_from(session.version).map_err(crate::accounts::unwritable)?,session.settings_json(),state,session.created_at,session.expires_at,session.provider_id,session.room_name,i64::try_from(session.room_generation).map_err(crate::accounts::unwritable)?,session.hard_deadline,session.outcome,session.room_deleted_at,session.delete_attempts,session.next_delete_at])?;
     for member in &session.members {
         connection.execute("INSERT INTO peer_members (session_id,slot,user_id,participant_identity,entered_at,last_seen_at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,slot) DO UPDATE SET participant_identity=excluded.participant_identity,entered_at=excluded.entered_at,last_seen_at=excluded.last_seen_at",params![session.id,stored_index(member.slot)?,member.user_id,member.identity,member.entered_at,member.last_seen_at])?;
     }
@@ -210,18 +202,12 @@ impl Session {
             .slot(user)
             .expect("membership checked before presentation");
         let round=self.current_round.and_then(|index|self.rounds.get(index)).map(|r|json!({"index":r.index,"status":r.status,"role":if r.candidate_slot==slot {"candidate"}else{"interviewer"},"deadline":r.deadline,"startedAt":r.started_at,"finalCaptureIncomplete":r.final_capture_incomplete}));
-        json!({"sessionId":self.id,"status":self.status,"version":self.version,"serverNow":now,"settings":self.settings,"members":self.members.iter().map(|m|json!({"slot":m.slot,"login":m.login,"nickname":m.nickname.as_deref().unwrap_or(&m.login),"identity":m.identity,"entered":m.entered_at.is_some(),"ready":m.ready,"connected":m.entered_at.is_some() && m.last_seen_at.is_some_and(|seen|now.saturating_sub(seen) < i64::try_from(self.reconnect_grace_seconds).unwrap_or(i64::MAX))})).collect::<Vec<_>>(),"you":{"slot":slot,"observerConsented":self.observer_consented[slot]},"currentRound":round,"hardDeadline":self.hard_deadline,"outcome":self.outcome})
+        json!({"sessionId":self.id,"status":self.status,"version":self.version,"serverNow":now,"settings":self.settings,"members":self.members.iter().map(|m|json!({"slot":m.slot,"login":m.login,"nickname":m.nickname.as_deref().unwrap_or(&m.login),"identity":m.identity,"entered":m.entered_at.is_some(),"ready":self.ready[m.slot],"connected":m.entered_at.is_some() && m.last_seen_at.is_some_and(|seen|now.saturating_sub(seen) < i64::try_from(self.reconnect_grace_seconds).unwrap_or(i64::MAX))})).collect::<Vec<_>>(),"you":{"slot":slot,"observerConsented":self.observer_consented[slot]},"currentRound":round,"hardDeadline":self.hard_deadline,"outcome":self.outcome})
     }
 }
 
 pub(crate) fn settle(connection: &Connection, s: &mut Session, now: i64) -> rusqlite::Result<()> {
-    let before = serde_json::to_string(&(&*s, &s.rounds)).expect("session serializes");
-    if s.status == "pending"
-        && (now >= s.expires_at || (s.discovery_pair && now >= s.created_at + 600))
-    {
-        s.status = "cancelled".into();
-        s.outcome = Some("no_show".into());
-    }
+    let mut changed = false;
     if s.status == "lobby"
         && s.members
             .iter()
@@ -232,29 +218,56 @@ pub(crate) fn settle(connection: &Connection, s: &mut Session, now: i64) -> rusq
         s.status = "pending".into();
         for m in &mut s.members {
             m.entered_at = None;
-            m.ready = false;
         }
+        s.ready = [false; 2];
         s.start_confirmed = [false; 2];
+        changed = true;
+    }
+
+    // After the idle lobby above, which may have just become pending.
+    if s.status == "pending"
+        && (now >= s.expires_at || (s.discovery_pair && now >= s.created_at + 600))
+    {
+        s.status = "cancelled".into();
+        s.outcome = Some("no_show".into());
+        changed = true;
     }
     if s.hard_deadline.is_some_and(|deadline| now >= deadline) && !s.closed() {
         s.close_partial("finalizing", now);
+        changed = true;
     }
     if let Some(r) = s.current_round.and_then(|i| s.rounds.get_mut(i)) {
         if r.status == "active" && r.deadline.is_some_and(|d| now >= d) {
             r.status = "finishing".into();
             r.finishing_at = r.deadline;
+            changed = true;
         }
         if r.status == "finishing" && r.finishing_at.is_some_and(|at| now >= at + 30) {
             r.status = "feedback".into();
             r.sealed_at = Some(now);
             r.final_capture_incomplete = true;
+            changed = true;
         }
     }
     if s.closed() || s.status == "pending" {
         connection.execute("DELETE FROM peer_active_users WHERE session_id=?1", [&s.id])?;
     }
-    if before != serde_json::to_string(&(&*s, &s.rounds)).expect("session serializes") {
+    if changed {
         s.version += 1;
+    }
+    Ok(())
+}
+
+/// Settles a session its caller only reads, and stores it if that changed it.
+pub(crate) fn settle_and_save(
+    connection: &Connection,
+    session: &mut Session,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let version = session.version;
+    settle(connection, session, now)?;
+    if session.version != version {
+        save(connection, session)?;
     }
     Ok(())
 }
@@ -266,24 +279,31 @@ pub(crate) fn transact<T>(
     now: i64,
     task: impl FnOnce(&Connection, &mut Session, usize) -> rusqlite::Result<PeerResult<T>>,
 ) -> rusqlite::Result<PeerResult<T>> {
-    accounts.transaction(|connection| {
-        let Some(mut session) = load(connection, id)? else {
-            return Ok(Err("not_found"));
-        };
-        let Some(slot) = session.slot(user) else {
-            return Ok(Err("not_found"));
-        };
-        let snapshot = |s: &Session| {
-            serde_json::to_string(&(s, &s.rounds, &s.members)).expect("session serializes")
-        };
-        let before = snapshot(&session);
-        settle(connection, &mut session, now)?;
-        let result = task(connection, &mut session, slot)?;
-        if before != snapshot(&session) {
-            save(connection, &session)?;
-        }
-        Ok(result)
-    })
+    accounts.transaction(|connection| transact_on(connection, id, user, now, task))
+}
+
+/// [`transact`] inside a transaction the caller holds, for one that has to read
+/// the clock after the wait for it.
+pub(crate) fn transact_on<T>(
+    connection: &Connection,
+    id: &str,
+    user: i64,
+    now: i64,
+    task: impl FnOnce(&Connection, &mut Session, usize) -> rusqlite::Result<PeerResult<T>>,
+) -> rusqlite::Result<PeerResult<T>> {
+    let Some(mut session) = load(connection, id)? else {
+        return Ok(Err("not_found"));
+    };
+    let Some(slot) = session.slot(user) else {
+        return Ok(Err("not_found"));
+    };
+    let before = session.clone();
+    settle(connection, &mut session, now)?;
+    let result = task(connection, &mut session, slot)?;
+    if before != session {
+        save(connection, &session)?;
+    }
+    Ok(result)
 }
 
 /// Invitations one account may have waiting at once. Each stays `pending` for
@@ -344,6 +364,7 @@ fn create_on(
         outcome: None,
         provider_id: None,
         room_name: None,
+        ready: [false; 2],
         start_confirmed: [false; 2],
         observer_consented: [false; 2],
         swap_confirmed: [false; 2],
@@ -375,7 +396,6 @@ fn new_member(connection: &Connection, slot: usize, user: i64) -> rusqlite::Resu
         identity: entropy()?,
         entered_at: None,
         last_seen_at: None,
-        ready: false,
     })
 }
 
@@ -437,11 +457,7 @@ pub(crate) fn list(accounts: &Accounts, user: i64, now: i64) -> rusqlite::Result
         let mut sessions = Vec::new();
         for id in ids {
             let Some(mut session) = load(connection, &id)? else { continue };
-            let version = session.version;
-            settle(connection, &mut session, now)?;
-            if session.version != version {
-                save(connection, &session)?;
-            }
+            settle_and_save(connection, &mut session, now)?;
             sessions.push(session.view(user, now));
         }
         Ok(json!({"sessions": sessions}))

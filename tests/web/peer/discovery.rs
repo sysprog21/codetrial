@@ -392,3 +392,44 @@ async fn only_a_post_to_a_pairing_request_action_reaches_it() {
     f.close().await;
     room_service.shutdown().await;
 }
+
+/// An opt-out retried after another tab replaced the listing names the one it
+/// withdraws, and the replacement keeps its place and its requests. A page from
+/// before the name was sent withdraws whatever is listed.
+#[tokio::test]
+async fn a_withdrawal_that_names_a_listing_leaves_a_later_one() {
+    let (f, room_service) = fixture("peer-discovery-named-withdrawal").await;
+    for (member, name) in [(0, "Lucky7"), (1, "Grace2")] {
+        assert!(nickname(&f, member, name).await.status().is_success());
+    }
+    let withdraw = |body| f.request(reqwest::Method::DELETE, "/api/peer/availability", 0, body);
+    let first = f.post("/api/peer/availability", 0, json!({})).await["availabilityId"].clone();
+    let named = withdraw(json!({"availabilityId":first})).await;
+    assert!(named.status().is_success());
+    let second = f.post("/api/peer/availability", 0, json!({})).await["availabilityId"].clone();
+    assert_ne!(first, second, "the named listing was withdrawn");
+    f.post(
+        "/api/peer/pairing-requests",
+        1,
+        json!({"availabilityId":second}),
+    )
+    .await;
+
+    let late = withdraw(json!({"availabilityId":first})).await;
+    assert!(late.status().is_success());
+    let lobby = f.get("/api/peer/lobby", 0).await;
+    assert_eq!(lobby["you"]["availabilityId"], second);
+    assert_eq!(lobby["requests"][0]["status"], "pending");
+
+    error(
+        withdraw(json!({"availabilityId":7})).await,
+        400,
+        "invalid_request",
+    )
+    .await;
+    assert!(withdraw(json!({})).await.status().is_success());
+    let lobby = f.get("/api/peer/lobby", 0).await;
+    assert!(lobby["you"]["availabilityId"].is_null());
+    f.close().await;
+    room_service.shutdown().await;
+}

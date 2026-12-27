@@ -32,7 +32,15 @@ pub(super) async fn route(
         }
         ("availability", &Method::POST) => publish(state, accounts, user, body, now).await,
         ("availability", &Method::DELETE) => {
-            reply(blocking(move || store::leave(&accounts, user, now).map(Ok)).await)
+            let listing = match &body["availabilityId"] {
+                Value::Null => None,
+                Value::String(id) => Some(id.clone()),
+                _ => return error("invalid_request"),
+            };
+            reply(
+                blocking(move || store::leave(&accounts, user, listing.as_deref(), now).map(Ok))
+                    .await,
+            )
         }
         ("availability/heartbeat", &Method::POST) => {
             reply(blocking(move || store::heartbeat(&accounts, user, now)).await)

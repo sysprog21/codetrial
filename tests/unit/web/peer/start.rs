@@ -6,8 +6,8 @@ fn session() -> peer::Session {
     let mut session = paired_session(&memory_accounts());
     for member in &mut session.members {
         member.entered_at = Some(102);
-        member.ready = true;
     }
+    session.ready = [true; 2];
     session.provider_id = Some("primary".into());
     session
 }
@@ -56,7 +56,7 @@ fn prestart_refuses_stale_or_absent_consent_and_unready_members_without_granting
         .err(),
         Some("version_conflict")
     );
-    s.members[1].ready = false;
+    s.ready[1] = false;
     assert_eq!(
         prepare(
             &mut s,

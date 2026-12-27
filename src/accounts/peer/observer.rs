@@ -151,7 +151,7 @@ pub(crate) fn view_at(
         };
         if now>=expires || (transcript&&withdrawn){return Ok(Err("not_found"));}
         if transcript {
-            let rows=c.prepare("SELECT slot,round_idx,started_at,ended_at,text FROM peer_transcripts WHERE session_id=?1 ORDER BY started_at,seq")?.query_map([id],|r|Ok(Segment {slot:usize::from(r.get::<_,u8>(0)?),round_index:r.get::<_,Option<u8>>(1)?.map(usize::from),started_at:r.get(2)?,ended_at:r.get(3)?,text:r.get(4)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let rows=c.prepare("SELECT slot,round_idx,started_at,ended_at,text FROM peer_transcripts WHERE session_id=?1 ORDER BY started_at,slot,seq")?.query_map([id],|r|Ok(Segment {slot:usize::from(r.get::<_,u8>(0)?),round_index:r.get::<_,Option<u8>>(1)?.map(usize::from),started_at:r.get(2)?,ended_at:r.get(3)?,text:r.get(4)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
             return Ok(Ok(json!({"status":status,"segments":rows,"error":error})));
         }
         let advice:Value=serde_json::from_str(&advice).map_err(crate::accounts::undecodable)?;

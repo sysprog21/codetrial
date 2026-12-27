@@ -78,8 +78,8 @@ fn both_confirm_current_state_and_new_sessions_avoid_exposed_problems() {
         a.with(|c| {
             let mut s = load(c, id)?.unwrap();
             s.status = "lobby".into();
+            s.ready = [true; 2];
             for m in &mut s.members {
-                m.ready = true;
                 m.entered_at = Some(now + 2);
             }
             let version = s.version;
