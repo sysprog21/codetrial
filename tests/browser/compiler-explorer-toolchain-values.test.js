@@ -7,13 +7,23 @@ import {
   generateHarness,
   ORIGINAL_TREE_NODE_ERROR,
 } from "../../web/compiler-explorer.js";
-import { candidateSource, runCompiled } from "./source.js";
-import { judges } from "./compiler-explorer-fixture.js";
+import {
+  candidateSource,
+  runCompiled,
+  runJsWorker,
+  runPythonDriver,
+} from "./source.js";
+import {
+  judges,
+  pinnedCase,
+  rejectingLabels,
+} from "./compiler-explorer-fixture.js";
 import {
   run,
   noCc,
   noGpp,
   noJava,
+  noPython,
   runJudge,
   runJudgeOutput,
   noDevFull,
@@ -725,5 +735,245 @@ struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p
         );
       },
     );
+  }
+});
+
+// average-of-levels-in-binary-tree: each program in all five languages. The
+// JavaScript row needs no compiler, so it checks the judge on any machine. The
+// level mean is the level total over the node count.
+// "int32" and "float32" keep the total in 32 bits, "wide" in a type that holds
+// every sum, and "cents" rounds the wide mean to two decimals. "running",
+// "scaled", "shares", "inverses" and "families" are correct like "wide": a
+// running mean in two forms, and sums of each reading over the node count, of
+// each reading times one over it, and of each parent's children total over it.
+// "pairs" averages each parent's children and then those averages; "halves"
+// does the same with the children's sum halved, a missing child counting as 0.
+// "zerostop" fills one total per depth and takes the first total of 0 for the
+// end of the tree; "restart" takes a total of 0 for a level not seen yet, so a
+// level that begins with a 0 forgets it. JavaScript and Python have no 32-bit
+// types, so they wrap or round by hand (`| 0`, Math.fround, a modulo, struct);
+// C and C++ wrap with unsigned arithmetic because a signed overflow is
+// undefined behavior.
+const levelMeans = "average-of-levels-in-binary-tree";
+const E = judges[levelMeans].entry;
+const total = {
+  js: (_, add, mean = "s / q.length") =>
+    `function ${E}(root) { const out = []; let q = [root]; while (q.length) { let s = 0; const next = []; for (let i = 0; i < q.length; i++) { const t = q[i]; s = ${add}; if (t.left) next.push(t.left); if (t.right) next.push(t.right); } out.push(${mean}); q = next; } return out; }`,
+  python: (init, add, mean = "s / len(q)") =>
+    `import struct\ndef f32(x):\n    return struct.unpack('f', struct.pack('f', x))[0]\nclass Solution:\n    def ${E}(self, root):\n        out, q = [], [root]\n        while q:\n            s = ${init}\n            nxt = []\n            for i, t in enumerate(q):\n                s = ${add}\n                if t.left: nxt.append(t.left)\n                if t.right: nxt.append(t.right)\n            out.append(${mean})\n            q = nxt\n        return out\n`,
+  c: (type, add, mean = "(double)s / size") =>
+    `#include <stdlib.h>\ndouble* ${E}(struct TreeNode* root, int* returnSize) { struct TreeNode** q = malloc(sizeof *q * 10001); double* out = malloc(sizeof *out * 10001); int head = 0, tail = 0, n = 0; q[tail++] = root; while (head < tail) { int size = tail - head; ${type} s = 0; for (int i = 0; i < size; i++) { struct TreeNode* t = q[head++]; s = ${add}; if (t->left) q[tail++] = t->left; if (t->right) q[tail++] = t->right; } out[n++] = ${mean}; } free(q); *returnSize = n; return out; }\n`,
+  cpp: (type, add, mean = "(double)s / size") =>
+    `class Solution {\npublic:\n  vector<double> ${E}(TreeNode* root) { vector<double> out; queue<TreeNode*> q; q.push(root); while (!q.empty()) { int size = q.size(); ${type} s = 0; for (int i = 0; i < size; i++) { TreeNode* t = q.front(); q.pop(); s = ${add}; if (t->left) q.push(t->left); if (t->right) q.push(t->right); } out.push_back(${mean}); } return out; }\n};\n`,
+  java: (type, add, mean = "(double) s / size") =>
+    `class Solution {\n    public List<Double> ${E}(TreeNode root) {\n        List<Double> out = new ArrayList<>(); Queue<TreeNode> q = new LinkedList<>(); q.add(root);\n        while (!q.isEmpty()) { int size = q.size(); ${type} s = 0; for (int i = 0; i < size; i++) { TreeNode t = q.poll(); s = ${add}; if (t.left != null) q.add(t.left); if (t.right != null) q.add(t.right); } out.add(${mean}); }\n        return out; }\n}\n`,
+};
+// Per language, [type or start value, how `s` takes in a node, the mean when it
+// is not a plain quotient] for each program.
+const cSums = {
+  int32: ["int", "(int)((unsigned)s + (unsigned)t->val)"],
+  float32: ["float", "s + t->val"],
+  wide: ["long long", "s + t->val"],
+  running: ["double", "s + (t->val - s) / (i + 1)", "s"],
+  shares: ["double", "s + (double)t->val / size", "s"],
+  inverses: ["double", "s + t->val * (1.0 / size)", "s"],
+  scaled: ["double", "s * i / (i + 1) + (double)t->val / (i + 1)", "s"],
+  cents: [
+    "long long",
+    "s + t->val",
+    "(long long)((double)s / size * 100 + (s < 0 ? -0.5 : 0.5)) / 100.0",
+  ],
+};
+const sums = {
+  js: {
+    int32: ["", "(s + t.val) | 0"],
+    float32: ["", "Math.fround(s + t.val)"],
+    wide: ["", "s + t.val"],
+    running: ["", "s + (t.val - s) / (i + 1)", "s"],
+    shares: ["", "s + t.val / q.length", "s"],
+    inverses: ["", "s + t.val * (1 / q.length)", "s"],
+    scaled: ["", "(s * i) / (i + 1) + t.val / (i + 1)", "s"],
+    cents: ["", "s + t.val", "Math.round((s / q.length) * 100) / 100"],
+  },
+  python: {
+    int32: ["0", "(s + t.val + 2**31) % 2**32 - 2**31"],
+    float32: ["0.0", "f32(s + t.val)"],
+    wide: ["0", "s + t.val"],
+    running: ["0.0", "s + (t.val - s) / (i + 1)", "s"],
+    shares: ["0.0", "s + t.val / len(q)", "s"],
+    inverses: ["0.0", "s + t.val * (1 / len(q))", "s"],
+    scaled: ["0.0", "s * i / (i + 1) + t.val / (i + 1)", "s"],
+    cents: ["0", "s + t.val", "round(s / len(q), 2)"],
+  },
+  c: cSums,
+  // C++ rounds with std::round and shares every other row with C.
+  cpp: {
+    ...cSums,
+    cents: [
+      "long long",
+      "s + t->val",
+      "std::round((double)s / size * 100) / 100",
+    ],
+  },
+  java: {
+    int32: ["int", "s + t.val"],
+    float32: ["float", "s + t.val"],
+    wide: ["long", "s + t.val"],
+    running: ["double", "s + (t.val - s) / (i + 1)", "s"],
+    shares: ["double", "s + (double) t.val / size", "s"],
+    inverses: ["double", "s + t.val * (1.0 / size)", "s"],
+    scaled: ["double", "s * i / (i + 1) + (double) t.val / (i + 1)", "s"],
+    cents: ["long", "s + t.val", "Math.round((double) s / size * 100) / 100.0"],
+  },
+};
+// The sum over a level's parents of each children sum over `div`, over `count`:
+// `div` is the children's count, 2 or 1, and `count` that of the parents or of
+// the level's nodes.
+const parent = {
+  js: (div, count) =>
+    `function ${E}(root) { const out = [root.val]; let q = [root]; while (true) { const next = []; const means = []; for (const t of q) { const kids = [t.left, t.right].filter(Boolean); if (kids.length) means.push(kids.reduce((a, k) => a + k.val, 0) / ${div}); next.push(...kids); } if (!next.length) return out; out.push(means.reduce((a, m) => a + m / ${count}, 0)); q = next; } }`,
+  python: (div, count) =>
+    `class Solution:\n    def ${E}(self, root):\n        out, q = [float(root.val)], [root]\n        while True:\n            nxt, means = [], []\n            for t in q:\n                kids = [k for k in (t.left, t.right) if k]\n                if kids: means.append(sum(k.val for k in kids) / ${div})\n                nxt += kids\n            if not nxt: return out\n            out.append(sum(m / ${count} for m in means))\n            q = nxt\n`,
+  c: (div, count) =>
+    `#include <stdlib.h>\ndouble* ${E}(struct TreeNode* root, int* returnSize) { struct TreeNode** q = malloc(sizeof *q * 10001); struct TreeNode** nx = malloc(sizeof *nx * 10001); double* out = malloc(sizeof *out * 10001); double* ms = malloc(sizeof *ms * 10001); int qn = 1, n = 0; q[0] = root; out[n++] = root->val; for (;;) { int nn = 0, m = 0; for (int i = 0; i < qn; i++) { struct TreeNode* t = q[i]; long long s = 0; int k = 0; if (t->left) { s += t->left->val; k++; nx[nn++] = t->left; } if (t->right) { s += t->right->val; k++; nx[nn++] = t->right; } if (k) ms[m++] = (double)s / ${div}; } if (!nn) break; double mean = 0; for (int i = 0; i < m; i++) mean += ms[i] / ${count}; out[n++] = mean; struct TreeNode** tmp = q; q = nx; nx = tmp; qn = nn; } free(q); free(nx); free(ms); *returnSize = n; return out; }\n`,
+  cpp: (div, count) =>
+    `class Solution {\npublic:\n  vector<double> ${E}(TreeNode* root) { vector<double> out{(double)root->val}; vector<TreeNode*> q{root}; for (;;) { vector<TreeNode*> nx; vector<double> ms; for (TreeNode* t : q) { long long s = 0; int k = 0; for (TreeNode* c : {t->left, t->right}) if (c) { s += c->val; k++; nx.push_back(c); } if (k) ms.push_back((double)s / ${div}); } if (nx.empty()) return out; double mean = 0; for (double m : ms) mean += m / ${count}; out.push_back(mean); q = nx; } }\n};\n`,
+  java: (div, count) =>
+    `class Solution {\n    public List<Double> ${E}(TreeNode root) {\n        List<Double> out = new ArrayList<>(); out.add((double) root.val); List<TreeNode> q = new ArrayList<>(); q.add(root);\n        while (true) { List<TreeNode> nx = new ArrayList<>(); List<Double> ms = new ArrayList<>(); for (TreeNode t : q) { long s = 0; int k = 0; for (TreeNode c : new TreeNode[] {t.left, t.right}) if (c != null) { s += c.val; k++; nx.add(c); } if (k > 0) ms.add((double) s / ${div}); } if (nx.isEmpty()) return out; double mean = 0; for (double m : ms) mean += m / ${count}; out.add(mean); q = nx; }\n    }\n}\n`,
+};
+// Every level's total and node count first, by walking the left subtree before
+// the right one, then the means: `visit` takes in a node, and the means go on
+// while `more` holds.
+const depthFirst = {
+  js: (visit, more) =>
+    `function ${E}(root) { const sum = Array(10001).fill(0); const cnt = Array(10001).fill(0); const walk = (t, d) => { if (!t) return; ${visit} walk(t.left, d + 1); walk(t.right, d + 1); }; walk(root, 0); const out = []; for (let n = 0; ${more}; n++) out.push(sum[n] / cnt[n]); return out; }`,
+  python: (visit, more) =>
+    `class Solution:\n    def ${E}(self, root):\n        sum, cnt, out = [0] * 10001, [0] * 10001, []\n        def walk(t, d):\n            if not t: return\n            ${visit}\n            walk(t.left, d + 1)\n            walk(t.right, d + 1)\n        walk(root, 0)\n        n = 0\n        while ${more}:\n            out.append(sum[n] / cnt[n])\n            n += 1\n        return out\n`,
+  c: (visit, more) =>
+    `#include <stdlib.h>\nstatic void walk(struct TreeNode* t, int d, double* sum, int* cnt) { if (!t) return; ${visit} walk(t->left, d + 1, sum, cnt); walk(t->right, d + 1, sum, cnt); }\ndouble* ${E}(struct TreeNode* root, int* returnSize) { double* sum = calloc(10001, sizeof *sum); int* cnt = calloc(10001, sizeof *cnt); int n = 0; walk(root, 0, sum, cnt); while (${more}) { sum[n] /= cnt[n]; n++; } free(cnt); *returnSize = n; return sum; }\n`,
+  cpp: (visit, more) =>
+    `class Solution {\n  void walk(TreeNode* t, int d, vector<double>& sum, vector<int>& cnt) { if (!t) return; ${visit} walk(t->left, d + 1, sum, cnt); walk(t->right, d + 1, sum, cnt); }\npublic:\n  vector<double> ${E}(TreeNode* root) { vector<double> sum(10001); vector<int> cnt(10001); walk(root, 0, sum, cnt); int n = 0; while (${more}) { sum[n] /= cnt[n]; n++; } sum.resize(n); return sum; }\n};\n`,
+  java: (visit, more) =>
+    `class Solution {\n    double[] sum = new double[10001]; int[] cnt = new int[10001];\n    void walk(TreeNode t, int d) { if (t == null) return; ${visit} walk(t.left, d + 1); walk(t.right, d + 1); }\n    public List<Double> ${E}(TreeNode root) { walk(root, 0); List<Double> out = new ArrayList<>(); for (int n = 0; ${more}; n++) out.add(sum[n] / cnt[n]); return out; }\n}\n`,
+};
+// The two ways to take in a node: always add it, or start the level again
+// whenever its total so far is 0.
+const visits = (val) => ({
+  add: `sum[d] += ${val}; cnt[d]++;`,
+  restart: `if (sum[d] != 0) { sum[d] += ${val}; cnt[d]++; } else { sum[d] = ${val}; cnt[d] = 1; }`,
+});
+const visit = {
+  js: visits("t.val"),
+  python: {
+    add: "sum[d] += t.val; cnt[d] += 1",
+    restart:
+      "sum[d], cnt[d] = (sum[d] + t.val, cnt[d] + 1) if sum[d] else (t.val, 1)",
+  },
+  c: visits("t->val"),
+  cpp: visits("t->val"),
+  java: visits("t.val"),
+};
+// How each language counts a parent's children, a level's parents and its nodes.
+const counts = {
+  js: ["kids.length", "means.length", "next.length"],
+  python: ["len(kids)", "len(means)", "len(nxt)"],
+  c: ["k", "m", "nn"],
+  cpp: ["k", "ms.size()", "nx.size()"],
+  java: ["k", "ms.size()", "nx.size()"],
+};
+const programs = (lang) => {
+  const [kids, parents, nodes] = counts[lang];
+  return {
+    ...Object.fromEntries(
+      Object.entries(sums[lang]).map(([kind, row]) => [
+        kind,
+        total[lang](...row),
+      ]),
+    ),
+    pairs: parent[lang](kids, parents),
+    halves: parent[lang](2, parents),
+    families: parent[lang](1, nodes),
+    zerostop: depthFirst[lang](visit[lang].add, "sum[n] != 0"),
+    restart: depthFirst[lang](visit[lang].restart, "cnt[n] != 0"),
+  };
+};
+const runMeans = {
+  js: (code) =>
+    runJsWorker(`${code}\n;self.__codetrialEntry = ${E};`, judges[levelMeans]),
+  python: (code) => runPythonDriver(code, judges[levelMeans]).results,
+  c: (code) => runJudge("c", levelMeans, code),
+  cpp: (code) => runJudge("cpp", levelMeans, code),
+  java: (code) => runJudge("java", levelMeans, code),
+};
+
+const maximum = "readings at the 32-bit maximum";
+const uneven = "left-only and right-only parents";
+const M = 2 ** 31 - 1;
+
+// Each wrong program's answer on the cases that must reject it, and on no
+// others. The answers tell apart programs that fail the same case.
+const answers = {
+  int32: { [maximum]: [M, -1, (3 * M - 2 ** 32) / 3] },
+  float32: { [maximum]: [M + 1, M + 1, M + 1] },
+  pairs: { [uneven]: [1, 0, 2, 4.75] },
+  halves: { [maximum]: [M, M, 0.75 * M], [uneven]: [1, 0, 1, 3.25] },
+  cents: { [uneven]: [1, 0, 2, 4.33] },
+  zerostop: { [uneven]: [1] },
+  restart: { [uneven]: [1, 0, 4, 13 / 3] },
+};
+
+// The correct programs, which every case must accept, however they round.
+const correct = ["wide", "running", "scaled", "shares", "inverses", "families"];
+
+// Exactly the cases listed for the program `name` reject `solve`, and it gives
+// the listed answer on each; no case rejects a correct program.
+const assertVerdict = (solve, name) => {
+  const wrong = answers[name] ?? {};
+  assert.deepEqual(
+    rejectingLabels(levelMeans, solve),
+    Object.keys(wrong),
+    name,
+  );
+  for (const [label, answer] of Object.entries(wrong))
+    assert.deepEqual(
+      solve(...pinnedCase(levelMeans, label).input),
+      answer,
+      `${name}: "${label}"`,
+    );
+};
+
+// The fixture helpers ask by input, so index a run's results by it.
+const asSolve = (results) => {
+  assert.equal(
+    results.length,
+    judges[levelMeans].cases.length,
+    "the runner must answer every case once",
+  );
+  const byInput = new Map(
+    judges[levelMeans].cases.map((row, i) => [
+      JSON.stringify(row.input),
+      results[i],
+    ]),
+  );
+  return (...input) => {
+    const result = byInput.get(JSON.stringify(input));
+    assert.equal(result.error, undefined, JSON.stringify(input));
+    return result.actual;
+  };
+};
+
+describe("toolchain programs: level means", { concurrency: 4 }, () => {
+  for (const [language, skip] of [
+    ["js", false],
+    ["python", noPython],
+    ["c", noCc],
+    ["cpp", noGpp],
+    ["java", noJava],
+  ]) {
+    const code = programs(language);
+    for (const name of [...Object.keys(answers), ...correct])
+      it(`${language}: ${name}`, { skip }, async () =>
+        assertVerdict(asSolve(await runMeans[language](code[name])), name),
+      );
   }
 });
