@@ -15,7 +15,7 @@ ROOT = SCRIPT.parents[1]
 # A commit far outside any window the tests ask for.
 LONG_AGO = "2001-01-01T00:00:00 +0000"
 
-# The style checker's default ceiling; only files above it are ranked by default.
+# The style checker's default ceiling; only files above it are ranked.
 OVER = 1501
 
 
@@ -133,29 +133,10 @@ class Hotspots(unittest.TestCase):
         counts = self.mod.commit_counts(self.repo, "30.days", [name])
         self.assertEqual(counts[name], 2)
 
-    def test_under_lists_a_non_ascii_name_unquoted(self):
-        name = "web/\u00e9 a.js"
-        self.commit({name: 20})
-        self.assertEqual(self.mod.under_rows(self.repo, "web", 10), {name: None})
-
     def test_an_unterminated_last_line_counts_like_the_gate_counts_it(self):
         path = self.repo / "a.rs"
         path.write_text("one\ntwo")
         self.assertEqual(self.mod.line_count(path), 2)
-
-    def test_under_filters_by_size_suffix_and_prefix(self):
-        self.commit(
-            {
-                "web/big.js": 20,
-                "web/small.js": 2,
-                "web/big.css": 20,
-                "web/vendor/lib.js": 20,
-            }
-        )
-        rows = self.mod.under_rows(
-            self.repo, "web", 10, suffixes=[".js"], excludes=["web/vendor/"]
-        )
-        self.assertEqual(rows, {"web/big.js": None})
 
     def test_cli_prints_one_table_per_directory_with_the_revision(self):
         self.commit({"src/a.rs": OVER, "tests/t.rs": OVER + 1})
@@ -184,14 +165,6 @@ class Hotspots(unittest.TestCase):
         )
         self.assertEqual(row_of(done.stdout, "src/new.rs")[1:3], [str(OVER), "1500"])
 
-    def test_cli_under_shows_a_dash_where_no_ceiling_exists(self):
-        self.commit({"web/big.js": 20})
-        done = run("--repo", str(self.repo), "--under", "web", "--min-lines", "10")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(
-            row_of(done.stdout, "web/big.js"), ["web/big.js", "20", "-", "1", "20"]
-        )
-
     def test_a_file_with_no_commit_in_the_window_scores_zero(self):
         self.commit({"src/a.rs": OVER}, date=LONG_AGO)
         done = run("--repo", str(self.repo), "--since", "30.days")
@@ -201,12 +174,6 @@ class Hotspots(unittest.TestCase):
             row_of(done.stdout, "src/a.rs"),
             ["src/a.rs", str(OVER), str(OVER), "0", "0"],
         )
-
-    def test_under_with_nothing_to_list_exits_two(self):
-        self.commit({"web/a.js": 2})
-        done = run("--repo", str(self.repo), "--under", "nodir")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("no tracked file under nodir", done.stderr)
 
     def test_outside_a_repository_exits_two(self):
         with tempfile.TemporaryDirectory() as empty:

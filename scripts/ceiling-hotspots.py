@@ -4,16 +4,9 @@
 `scripts/check-rust-style.py` says which Rust files are over the size ceiling;
 it does not say which to split first. A big file nobody touches costs nothing,
 and a big file every change goes through costs on every change. This prints,
-per top-level directory, each file with its lines, its ceiling, the commits
-that touched it in a window, and score = commits x lines.
-
-  default             every Rust file the style checker sees above its default
-                      ceiling, with the limit it derives from HEAD
-  --under DIR         instead, every tracked file under DIR (a directory such as
-                      `web`) with at least --min-lines lines; there is no ceiling
-                      column to fill, so it shows `-`. `--suffix .js` keeps only
-                      those extensions and `--exclude web/vendor/` drops a prefix;
-                      both repeat
+per top-level directory, each Rust file the style checker sees above its default
+ceiling, with its lines, the limit derived from HEAD, the commits that touched
+it in a window, and score = commits x lines.
 
 Commits are counted from one `git log --name-only` over the paths: a path is
 counted once per commit that changed it, a merge commit shows no files and so
@@ -21,8 +14,7 @@ counts nothing, and a file that was renamed counts only under its current name.
 Lines come from the working tree, the commits from history; the header says
 which revision the history was read at. The window is git's own date parser, so
 a spec git cannot read is not rejected. Nothing is written and the exit status
-is 0, or 2 when git fails, the arguments are unusable, or `--under` matches no
-file.
+is 0, or 2 when git fails or the arguments are unusable.
 """
 
 import argparse
@@ -104,21 +96,6 @@ def ceiling_rows(repo):
     }
 
 
-def under_rows(repo, directory, min_lines, suffixes=(), excludes=()):
-    """{path: None} for each tracked file under directory with enough lines."""
-    names = git(repo, "ls-files", "-z", "--", directory).split("\0")
-    rows = {}
-    for name in filter(None, names):
-        if suffixes and not name.endswith(tuple(suffixes)):
-            continue
-        if name.startswith(tuple(excludes)):
-            continue
-        path = repo / name
-        if path.is_file() and line_count(path) >= min_lines:
-            rows[name] = None
-    return rows
-
-
 def rank(repo, rows, since):
     """Rows as dicts, highest score first; ties break on path for stable output."""
     counts = commit_counts(repo, since, list(rows))
@@ -153,9 +130,8 @@ def render(ranked):
             f"{'file'.ljust(width)}  {'lines':>6}  {'ceiling':>7}  {'commits':>7}  {'score':>9}"
         )
         for row in rows:
-            ceiling = "-" if row["ceiling"] is None else str(row["ceiling"])
             out.append(
-                f"{row['file'].ljust(width)}  {row['lines']:>6}  {ceiling:>7}"
+                f"{row['file'].ljust(width)}  {row['lines']:>6}  {row['ceiling']:>7}"
                 f"  {row['commits']:>7}  {row['score']:>9}"
             )
         out.append("")
@@ -166,10 +142,6 @@ def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", type=Path, default=ROOT, help="repository root")
     ap.add_argument("--since", default=DEFAULT_SINCE, help="git date window")
-    ap.add_argument("--under", help="rank tracked files under this directory")
-    ap.add_argument("--min-lines", type=int, default=1501, help="with --under")
-    ap.add_argument("--suffix", action="append", default=[], help="with --under")
-    ap.add_argument("--exclude", action="append", default=[], help="with --under")
     return ap
 
 
@@ -178,21 +150,9 @@ def main(argv=None):
     repo = args.repo.resolve()
     try:
         revision = git(repo, "rev-parse", "--short", "HEAD").strip()
-        if args.under:
-            rows = under_rows(
-                repo, args.under, args.min_lines, args.suffix, args.exclude
-            )
-        else:
-            rows = ceiling_rows(repo)
-        ranked = rank(repo, rows, args.since)
+        ranked = rank(repo, ceiling_rows(repo), args.since)
     except (GitError, OSError, ValueError) as error:
         print(f"ceiling-hotspots: {error}", file=sys.stderr)
-        return 2
-    if args.under and not rows:
-        print(
-            f"ceiling-hotspots: no tracked file under {args.under} matches",
-            file=sys.stderr,
-        )
         return 2
     print(f"# history at {revision} since {args.since}; lines from the working tree")
     print(render(ranked))
