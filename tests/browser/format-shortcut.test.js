@@ -12,7 +12,11 @@ import assert from "node:assert/strict";
 
 import { createJavaScriptFormatter } from "../../web/format.js";
 import {
-  COMPILER_RUNTIME_CONFIG,
+  COMPILED_RUNTIME_CONFIG,
+  PYTHON_MESSY,
+  PYTHON_TIDY,
+} from "./source.js";
+import {
   browserSuite,
   fakeRoom,
   it,
@@ -21,7 +25,6 @@ import {
   openPage,
   gotoInterview,
 } from "./suite.js";
-import { PYTHON_MESSY, PYTHON_TIDY } from "./source.js";
 
 const PROBLEM = "chargeback-pair-match";
 // A working answer to the problem, written with no formatting at all.
@@ -32,7 +35,7 @@ const FIND = process.platform === "darwin" ? "Meta+F" : "Control+F";
 
 let tidy = "";
 
-browserSuite({ runtimeConfig: COMPILER_RUNTIME_CONFIG });
+browserSuite({ runtimeConfig: COMPILED_RUNTIME_CONFIG });
 
 before(async () => {
   tidy = (await createJavaScriptFormatter()(MESSY, 0, "    ")).value;

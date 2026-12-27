@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { closeSetupCheck, DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { closeSetupCheck, COMPILED_RUNTIME_CONFIG } from "./source.js";
 import {
   base,
   browser,
@@ -10,14 +10,7 @@ import {
   waitForText,
 } from "./suite.js";
 
-browserSuite({
-  runtimeConfig:
-    DEFAULT_RUNTIME_CONFIG +
-    `
-globalThis.CODETRIAL_COMPILER_EXPLORER_ENABLED = true;
-globalThis.CODETRIAL_COMPILER_EXPLORER_BASE_URL = "https://compiler.invalid";
-`,
-});
+browserSuite({ runtimeConfig: COMPILED_RUNTIME_CONFIG });
 
 async function waitForPaint(page) {
   await page.evaluate(() => new Promise(requestAnimationFrame));

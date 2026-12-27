@@ -6,7 +6,7 @@ import {
   strictFailure,
   storedReceipt,
 } from "./interview-fixture.js";
-import { DEFAULT_RUNTIME_CONFIG, read } from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, read, runtimeConfig } from "./source.js";
 import {
   base,
   browser,
@@ -268,13 +268,10 @@ async function recordedPage(
   await context.route("**/runtime-config.js", (route) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: DEFAULT_RUNTIME_CONFIG.replace(
-        "CODETRIAL_RECORDING_ENABLED = false",
-        "CODETRIAL_RECORDING_ENABLED = true",
-      ).replace(
-        'CODETRIAL_CONSENT_VERSION = ""',
-        `CODETRIAL_CONSENT_VERSION = "${RECORDING_FIXTURE_VERSION}"`,
-      ),
+      body: runtimeConfig({
+        recording: true,
+        consentVersion: RECORDING_FIXTURE_VERSION,
+      }),
     }),
   );
   await context.route("**/face-presence.js", (route) =>
