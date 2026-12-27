@@ -384,6 +384,37 @@ class TaskSidecarTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 judge_options({**judge, key: 2})
 
+    def test_approx_number_cases_expect_a_number_or_a_flat_list(self):
+        from problem_bank.task_structure import judge_options
+
+        def judge(expected):
+            cases = [{"label": "row", "input": [], "expected": expected}]
+            return {"kind": "function", "checker": "approxNumber", "cases": cases}
+
+        for expected in (2, 2.5, [], [1, 2.5]):
+            with self.subTest(expected=expected):
+                judge_options(judge(expected))
+        nested = [[1, 2.5], [2, 0.5]]
+        nan, inf = float("nan"), float("inf")
+        refused = (nested, [1, [2]], [1, None], None, True, "2.5")
+        for expected in (*refused, nan, [1, inf], [-inf], 10**400):
+            with (
+                self.subTest(expected=expected),
+                self.assertRaisesRegex(ValueError, "'row' expects neither"),
+            ):
+                judge_options(judge(expected))
+        # The other checkers compare nested values.
+        judge_options({**judge(nested), "checker": "exact"})
+
+    def test_approx_number_cannot_judge_a_class(self):
+        from problem_bank.task_structure import judge_options
+
+        case = {"label": "row", "input": [["Mean"], [[]]], "expected": [1]}
+        judge = {"kind": "class", "className": "Mean", "cases": [case]}
+        judge_options({**judge, "checker": "exact"})
+        with self.assertRaisesRegex(ValueError, "cannot judge a class"):
+            judge_options({**judge, "checker": "approxNumber"})
+
 
 if __name__ == "__main__":
     unittest.main()
