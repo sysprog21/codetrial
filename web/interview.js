@@ -63,6 +63,7 @@ import {
   indentFromParams,
 } from "./editor-options.js";
 import { createJavaScriptFormatter } from "./format.js";
+import { createPythonFormatter } from "./format-python.js";
 import { attachSplitter } from "./splitter.js";
 import {
   BOARD_WIDTH,
@@ -300,6 +301,18 @@ let editorParseRetry = null;
 // Set when a retry overran too, so further edits to a buffer too large for the
 // budget do not each pay for a second parse; cleared by a parse that finishes.
 let editorParseSlow = false;
+/// The Format button's label and tooltip on each tab that formats, and under
+/// `other` on the tabs where the button is disabled: the JavaScript label
+/// without the chord.
+const FORMAT_BUTTONS = {
+  javascript: [
+    "Format JS",
+    "Format the JavaScript code (Shift+Alt+F in the editor)",
+  ],
+  python: ["Format Python", "Format the Python code"],
+  other: ["Format JS", "Format the JavaScript code"],
+};
+
 // The agent reads the editor once per 2s watch tick, so publishing every
 // keystroke sends ~10x more full-buffer packets than anyone consumes.
 const CODE_PUBLISH_DEBOUNCE_MS = 300;
@@ -361,13 +374,16 @@ const params = new URLSearchParams(window.location.search);
 const editorOptions = editorOptionsFromParams(params);
 const indentUnit = INDENT_UNITS[indentFromParams(params)];
 const formatJavaScript = createJavaScriptFormatter();
-// Formats still waiting on Prettier; the button looks busy until none is.
+const formatPython = createPythonFormatter();
+// Formats on this tab still waiting on their formatter; the button looks busy
+// until none is.
 let formatsPending = 0;
 // Counts tab changes, so a result does not land after a round trip to another
 // tab even when the buffer it comes back to is the same.
 let tabSwitches = 0;
-// Counts every change to the buffer, an undo included, so a result is
-// dropped after an edit even when the text came back to what was formatted.
+// Counts every change to the buffer, an undo included, and a Restore that
+// found the starter already there, so a result is dropped after either even
+// when the text came back to what was formatted.
 let editorEdits = 0;
 const strict = params.get("selection") === "strict";
 // Start this independent request while the problem data is loading. It has to
@@ -1268,6 +1284,8 @@ function restoreStarter() {
   )
     return;
   if (nodes.editor.value === starter) {
+    editorEdits += 1;
+    editorHistory.markStarter();
     announceRestore(
       "The code is already the starter code.",
       () =>
@@ -1278,6 +1296,8 @@ function restoreStarter() {
   }
   nodes.editor.focus();
   applyEditorEdit({ value: starter, start: 0, end: 0 });
+  // The starter's width describes the buffer again, whatever was formatted.
+  editorHistory.markStarter();
   nodes.restoreStatus.textContent =
     "Restored the starter code. Ctrl+Z (Cmd+Z on a Mac) undoes this, including after switching languages.";
 }
@@ -1302,31 +1322,34 @@ function quietFormatStatus() {
 // behavioral round, the end of coding) has already cleared the line, and a
 // background tab runs no frame until the candidate comes back.
 function announceFormat(message, code) {
+  // Both formatting tabs pass formatAvailable, so a switch in between is
+  // caught by the count, not by the check.
+  const tab = tabSwitches;
   requestAnimationFrame(() => {
-    if (formatAvailable() && nodes.editor.value === code)
+    if (tab === tabSwitches && formatAvailable() && nodes.editor.value === code)
       nodes.formatStatus.textContent = message;
   });
 }
 
 function formatAvailable() {
   return (
-    state.language === "javascript" &&
+    (state.language === "javascript" || state.language === "python") &&
     !codingClosed() &&
     !nodes.editor.disabled &&
     !nodes.editor.readOnly
   );
 }
 
-/// The Format JS button, and Shift+Alt+F where the keystroke reaches the
-/// page. Answers whether formatting applies, so the editor takes the chord
-/// only then.
+/// The Format button, and Shift+Alt+F for JavaScript only. Answers whether
+/// formatting applies, so the editor takes the chord only then.
 ///
-/// Formatting is asynchronous, the first one loading Prettier, and a result is
-/// written only over the buffer it was made from: an edit (even one undone,
-/// whose redo the result would otherwise discard), a tab switch (even one back
-/// to this tab), a composition or the end of coding in the meantime drops it,
-/// and a caret moved in the meantime formats again from where the caret is
-/// now. So a second press needs no queue: whichever result still fits the
+/// Formatting is asynchronous, the first call loading its formatter, and a
+/// result is written only over the buffer it was made from: an edit (even one
+/// undone, whose redo the result would otherwise discard), a tab switch (even
+/// one back to this tab), a Restore, a composition or the end of coding in
+/// the meantime drops it, and a caret moved in the meantime formats JavaScript
+/// again from where the caret is now, since Prettier maps the caret and Ruff
+/// does not. So a second press needs no queue: whichever result still fits the
 /// buffer lands, and the other is dropped. A failure leaves the buffer, the
 /// selection and the history as they were.
 function formatCode(repeat = false) {
@@ -1339,44 +1362,67 @@ function formatCode(repeat = false) {
   const tab = tabSwitches;
   const edits = editorEdits;
   const before = editorSnapshot(nodes.editor);
-  void formatJavaScript(before.value, before.start, indentUnit).then(
-    (result) => {
+  const formatter =
+    state.language === "python" ? formatPython : formatJavaScript;
+  void formatter(before.value, before.start, indentUnit).then((result) => {
+    // A tab switch already cleared the count this format was part of.
+    if (tab === tabSwitches) {
       formatsPending -= 1;
       if (!formatsPending) nodes.formatButton.classList.remove("busy");
-      const now = editorSnapshot(nodes.editor);
-      if (
-        tab !== tabSwitches ||
-        edits !== editorEdits ||
-        !formatAvailable() ||
-        editorComposition ||
-        now.value !== before.value
-      )
-        return;
-      if (now.start !== before.start || now.end !== before.end) {
-        formatCode();
-        return;
-      }
-      if (!result.ok)
-        announceFormat(
-          `Formatting failed: ${result.message}. The code was not changed.`,
-          before.value,
-        );
-      else if (result.value === before.value)
-        announceFormat("The code is already formatted.", before.value);
-      else {
-        applyEditorEdit({
-          value: result.value,
-          start: result.cursor,
-          end: result.cursor,
-        });
-        announceFormat(
-          `Formatted the code. ${mac ? "Cmd+Z" : "Ctrl+Z"} undoes this.`,
-          result.value,
-        );
-      }
-    },
-  );
+    }
+    const now = editorSnapshot(nodes.editor);
+    if (
+      tab !== tabSwitches ||
+      edits !== editorEdits ||
+      !formatAvailable() ||
+      editorComposition ||
+      now.value !== before.value
+    )
+      return;
+    // Only Prettier maps the caret, so only its result is made again from
+    // where the caret is now. A failure is said whatever the caret did.
+    if (
+      result.ok &&
+      state.language === "javascript" &&
+      (now.start !== before.start || now.end !== before.end)
+    ) {
+      formatCode();
+      return;
+    }
+    if (!result.ok)
+      announceFormat(
+        `Formatting failed: ${result.message}. The code was not changed.`,
+        before.value,
+      );
+    else if (result.value === before.value) {
+      // Nothing to change says the buffer is already at the lobby's width.
+      editorHistory.markFormatted();
+      announceFormat("The code is already formatted.", before.value);
+    } else {
+      applyEditorEdit({
+        value: result.value,
+        start: result.cursor,
+        end: result.cursor,
+      });
+      editorHistory.markFormatted();
+      announceFormat(
+        `Formatted the code. ${mac ? "Cmd+Z" : "Ctrl+Z"} undoes this.`,
+        result.value,
+      );
+    }
+  });
   return true;
+}
+
+function formatJavaScriptShortcut(repeat = false) {
+  if (state.language !== "javascript") return false;
+  return formatCode(repeat);
+}
+
+function renderFormatButton() {
+  const [label, title] = FORMAT_BUTTONS[state.language] ?? FORMAT_BUTTONS.other;
+  nodes.formatButton.textContent = label;
+  nodes.formatButton.title = title;
 }
 
 function renderEditorShortcuts() {
@@ -1641,7 +1687,7 @@ function bindEvents() {
       },
       onEdit: workspaceEdited,
       indentFor,
-      formatCode,
+      formatCode: formatJavaScriptShortcut,
     },
   });
   editorCompletion = mountEditorCompletion(
@@ -3699,8 +3745,15 @@ function setLanguage(language) {
     },
     editorInitialized ? editorSnapshot(nodes.editor) : null,
   );
-  if (language !== state.language) tabSwitches += 1;
+  if (language !== state.language) {
+    // A format still loading belongs to the tab being left, so the button on
+    // the new tab does not wait for it to look idle.
+    tabSwitches += 1;
+    formatsPending = 0;
+    nodes.formatButton.classList.remove("busy");
+  }
   state.language = language;
+  renderFormatButton();
   renderEditorShortcuts();
   nodes.editor.value = next.value;
   nodes.editor.setSelectionRange(next.start, next.end, next.direction);
@@ -6026,7 +6079,8 @@ function starterIndent(language) {
 /// an indented block sets one width for the buffer: lines with no indentation
 /// take it too, so Tab on a blank line of a four-space Python starter steps
 /// by four and never puts a tab beside its spaces. The choice applies only
-/// where the starter measured nothing. A tab-indented line keeps tabs, and
+/// where the starter measured nothing, or where the newest Format or Restore
+/// still in the undo history is a Format. A tab-indented line keeps tabs, and
 /// Enter at the end of a line whose block already has a body matches it.
 function indentFor(enter = false) {
   if (indentUnit === INDENT_UNITS[DEFAULT_INDENT]) return indentUnit;
@@ -6041,7 +6095,11 @@ function indentFor(enter = false) {
       ? followingIndent(value, at, state.language)
       : null;
   if (body) return body;
-  const starter = starterIndent(state.language);
+  // A formatter writes at the lobby's width, so once its output is in the
+  // buffer's history the starter's width no longer describes the buffer.
+  const starter = editorHistory.formatted()
+    ? null
+    : starterIndent(state.language);
   const indent = { unit: starter ?? indentUnit, spaces: starter ?? undefined };
   return enter ? lineIndentUnit(value, at, indent.unit, indent.spaces) : indent;
 }
