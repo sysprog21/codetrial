@@ -91,9 +91,15 @@ class Room {
    const message = JSON.parse(new TextDecoder().decode(payload));
    const h = globalThis.taskHarness;
    h.messages.push({topic: options.topic, message});
+   // What reached the server, in order: messages above holds each send as it was made.
+   const arrive = () => h.arrived.push({topic: options.topic, message});
    if (options.topic === "task_revision" && h.failNextRevisionSend) { h.failNextRevisionSend = false; h.messages.pop(); throw new Error("data channel closed"); }
-   if (options.topic === "task_revision" && h.holdCapture) { h.holdCapture = false; h.release = () => { h.state.acknowledgedCaptureRequestId = message.requestId; h.publish(); }; return; }
+   if (options.topic === "task_revision" && h.holdCapture) { h.holdCapture = false; arrive(); h.release = () => { h.state.acknowledgedCaptureRequestId = message.requestId; h.publish(); }; return; }
+   if (options.topic === "task_revision" && h.hangRevision) { if (h.hangRevision === "acked") { arrive(); h.state.acknowledgedCaptureRequestId = message.requestId; h.publish(); } h.hangRevision = null; return new Promise(() => {}); }
+   if (options.topic === "task_revision" && h.holdRevisionSend) { h.holdRevisionSend = false; return new Promise((resolve, reject) => { h.releaseRevisionSend = () => { arrive(); resolve(); }; h.refuseRevisionSend = reject; }); }
+   if (options.topic === "task_run" && h.hangRun) return new Promise(() => {});
    if (options.topic === "task_revision" && h.rejectNextCapture) { h.rejectNextCapture = false; h.publish("task_error", {version: 1, code: "action_rejected", requestId: message.requestId, retryable: true, message: "Wait for the acknowledged task state before retrying."}); return; }
+   arrive();
    if (options.topic === "task_start" && h.holdStartPublish) { h.holdStartPublish = false; return new Promise(resolve => { h.releaseStartPublish = resolve; }); }
    if (options.topic === "task_start" && h.rejectStartSend) { throw new Error("Start publish failed"); }
    if (options.topic === "task_connected" && globalThis.loseTaskAfterReady) { h.publish(); h.disconnect(); return; }
@@ -107,7 +113,7 @@ class Room {
    h.publish();
   }};
   globalThis.oldTaskHarness = globalThis.taskHarness;
-  globalThis.taskHarness = {messages: [], boards: [], disconnect() { owner.handlers.disconnected?.(); }, agentLeaves() { owner.handlers.participantDisconnected?.({identity: "task-agent-room-1"}); }, state: ${JSON.stringify(JSON.parse(read("tests/fixtures/task-state.json")).cases[0].payload)}, publish(topic = "task_state", value = null) { this.state.seq++; if (topic === "task_state" && !value) this.state.serverNow = new Date(Date.now()).toISOString(); owner.handlers.data?.(new TextEncoder().encode(JSON.stringify(value ?? this.state)), {identity: "task-agent-room-1"}, null, topic); }};
+  globalThis.taskHarness = {messages: [], arrived: [], boards: [], disconnect() { owner.handlers.disconnected?.(); }, agentLeaves() { owner.handlers.participantDisconnected?.({identity: "task-agent-room-1"}); }, state: ${JSON.stringify(JSON.parse(read("tests/fixtures/task-state.json")).cases[0].payload)}, publish(topic = "task_state", value = null) { this.state.seq++; if (topic === "task_state" && !value) this.state.serverNow = new Date(Date.now()).toISOString(); owner.handlers.data?.(new TextEncoder().encode(JSON.stringify(value ?? this.state)), {identity: "task-agent-room-1"}, null, topic); }};
  }
  on(topic, callback) {this.handlers[topic] = callback;}
  async connect() { if (globalThis.snapshotOnConnect) globalThis.taskHarness.publish(); }
@@ -1711,6 +1717,270 @@ it("a rejected capture or one that never left frees the next Run", async (t) => 
   }
   await page.click("#run");
   await waitForWords(page, "#results", "1/2");
+});
+
+it("a revision whose send never settles does not hold the controls", async (t) => {
+  const { page } = await pageFor(t);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await start(page);
+  const hang = (acknowledged) =>
+    page.evaluate((acknowledged) => {
+      globalThis.taskHarness.hangRevision = acknowledged ? "acked" : "lost";
+    }, acknowledged);
+  await hang(false);
+  await page.click("#discuss");
+  await page.waitForFunction(() =>
+    globalThis.taskHarness.messages.some(
+      (row) => row.topic === "task_revision",
+    ),
+  );
+  await page.clock.runFor(10000);
+  await waitForText(page, "#message-text", /acknowledgement timed out/);
+  await waitForEnabled(page, "#discuss");
+  await page.click("#recovery");
+  // The acknowledgement is the proof it arrived, whatever the send says.
+  await hang(true);
+  await page.click("#discuss");
+  await page.waitForFunction(() =>
+    globalThis.taskHarness.messages.some((row) => row.topic === "task_action"),
+  );
+  await waitForEnabled(page, "#discuss");
+  assert.deepEqual(errors, []);
+});
+
+const sentRuns = (page) =>
+  page.evaluate(() =>
+    globalThis.taskHarness.messages
+      .filter((row) => row.topic === "task_run")
+      .map((row) => row.message),
+  );
+/// The revisions the server still holds a Run for, taking what arrived the way
+/// it does: one hold per revision however many Runs name it, and one summary or
+/// gap report to let go of each.
+async function heldRuns(page) {
+  const arrived = await page.evaluate(() => globalThis.taskHarness.arrived);
+  const held = new Set();
+  for (const { topic, message } of arrived) {
+    if (topic === "task_revision" && message.trigger === "run")
+      held.add(message.revisionId);
+    if (topic === "task_run")
+      assert.ok(held.delete(message.revisionId), "a report nothing waited for");
+  }
+  return [...held];
+}
+const sentGaps = async (page) =>
+  (await sentRuns(page)).filter(({ total }) => total === 0).length;
+/// Lets every promise the page has settled run its reactions.
+const drain = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = resolve;
+        port2.postMessage(null);
+      }),
+  );
+/// A Run whose revision send is held until the page has given up on it.
+async function runPastItsSend(page) {
+  await start(page);
+  await page.evaluate(() => {
+    globalThis.taskHarness.holdRevisionSend = true;
+  });
+  await page.click("#run");
+  await page.waitForFunction(() => globalThis.taskHarness.releaseRevisionSend);
+  await page.clock.runFor(10000);
+  await waitForText(page, "#message-text", /acknowledgement timed out/);
+  await waitForEnabled(page, "#run");
+  assert.deepEqual(await sentRuns(page), []);
+}
+
+it("a Run whose revision leaves after its deadline still releases it", async (t) => {
+  const { page } = await pageFor(t);
+  await runPastItsSend(page);
+  await page.evaluate(() => globalThis.taskHarness.releaseRevisionSend());
+  await page.waitForFunction(() =>
+    globalThis.taskHarness.messages.some((row) => row.topic === "task_run"),
+  );
+  const [gap] = await sentRuns(page);
+  const captured = await page.evaluate(
+    () =>
+      globalThis.taskHarness.messages.find(
+        (row) => row.topic === "task_revision",
+      ).message.revisionId,
+  );
+  assert.equal(gap.revisionId, captured);
+  assert.equal(gap.total, 0);
+  assert.match(gap.diagnostics, /Capture acknowledgement missing/);
+});
+
+it("a retry that arrived is reported while the first send still waits", async (t) => {
+  const { page } = await pageFor(t);
+  await runPastItsSend(page);
+  await page.click("#recovery");
+  await page.evaluate(() => {
+    globalThis.taskHarness.holdCapture = true;
+  });
+  await page.click("#run");
+  await page.waitForFunction(() => globalThis.taskHarness.release);
+  assert.equal(await sentGaps(page), 0, "the retry may still be acknowledged");
+  await page.clock.runFor(10000);
+  await waitForText(page, "#message-text", /acknowledgement timed out/);
+  await waitForEnabled(page, "#run");
+  await drain(page);
+  assert.equal(await sentGaps(page), 1);
+  assert.deepEqual(await heldRuns(page), []);
+  // The first send arriving now makes the server hold the revision again.
+  await page.evaluate(() => globalThis.taskHarness.releaseRevisionSend());
+  await drain(page);
+  assert.equal(await sentGaps(page), 2);
+  assert.deepEqual(await heldRuns(page), []);
+});
+
+it("a late revision send does not release the same code's next Run", async (t) => {
+  for (const arrives of ["during the Run", "after its summary"]) {
+    const { page } = await pageFor(t, {
+      runnerBody:
+        "export function runBrowserTests(){return new Promise((resolve)=>{globalThis.finishRunner=()=>resolve({passed:1,total:2,cases:[{pass:true,label:'ordinary'},{pass:false,label:'boundary'}]});});}",
+    });
+    try {
+      await runPastItsSend(page);
+      await page.click("#recovery");
+      await page.click("#run");
+      await page.waitForFunction(() => globalThis.finishRunner);
+      const arrive = async () => {
+        await page.evaluate(() => globalThis.taskHarness.releaseRevisionSend());
+        await drain(page);
+      };
+      if (arrives === "during the Run") {
+        await arrive();
+        assert.deepEqual(await sentRuns(page), []);
+      }
+      await page.evaluate(() => globalThis.finishRunner());
+      await waitForWords(page, "#results", "1/2");
+      await waitForEnabled(page, "#run");
+      if (arrives === "after its summary") await arrive();
+      assert.deepEqual(
+        (await sentRuns(page)).map(({ total }) => total),
+        arrives === "during the Run" ? [2] : [2, 0],
+        arrives,
+      );
+      assert.deepEqual(await heldRuns(page), [], arrives);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+it("a report still on its way answers for the sends that leave before it", async (t) => {
+  const { page } = await pageFor(t);
+  await runPastItsSend(page);
+  await page.click("#recovery");
+  await page.evaluate(() => {
+    const h = globalThis.taskHarness;
+    h.releaseFirst = h.releaseRevisionSend;
+    h.releaseRevisionSend = null;
+    h.holdRevisionSend = true;
+    h.hangRun = true;
+  });
+  await page.click("#run");
+  await page.waitForFunction(() => globalThis.taskHarness.releaseRevisionSend);
+  await page.clock.runFor(10000);
+  await waitForText(page, "#message-text", /acknowledgement timed out/);
+  await page.evaluate(() => globalThis.taskHarness.releaseFirst());
+  await drain(page);
+  await page.evaluate(() => globalThis.taskHarness.releaseRevisionSend());
+  await drain(page);
+  assert.equal(await sentGaps(page), 1);
+});
+
+it("a Run retried without a send still releases the one that left late", async (t) => {
+  const { page } = await pageFor(t);
+  await runPastItsSend(page);
+  await page.click("#recovery");
+  await page.evaluate(() => {
+    globalThis.taskHarness.failNextRevisionSend = true;
+  });
+  await page.click("#run");
+  await waitForText(page, "#message-text", /data channel closed/);
+  await waitForEnabled(page, "#run");
+  await page.evaluate(() => globalThis.taskHarness.releaseRevisionSend());
+  await page.waitForFunction(() =>
+    globalThis.taskHarness.messages.some((row) => row.topic === "task_run"),
+  );
+  assert.deepEqual(
+    (await sentRuns(page)).map(({ total }) => total),
+    [0],
+  );
+});
+
+it("each lost Run of one revision is reported as it leaves, in any order", async (t) => {
+  for (const { settles, edited = false } of [
+    { settles: ["leave first", "refuse second"] },
+    { settles: ["refuse second", "leave first"] },
+    { settles: ["leave first", "leave second"] },
+    { settles: ["leave second", "leave first"] },
+    { settles: ["leave first", "leave second"], edited: true },
+  ]) {
+    const { page } = await pageFor(t);
+    try {
+      await runPastItsSend(page);
+      await page.click("#recovery");
+      await page.evaluate(() => {
+        const h = globalThis.taskHarness;
+        const first = h.releaseRevisionSend;
+        h.releaseRevisionSend = null;
+        h.settle = {
+          "leave first": first,
+          "leave second": () => h.releaseRevisionSend(),
+          "refuse second": () => h.refuseRevisionSend(new Error("closed")),
+        };
+        h.holdRevisionSend = true;
+      });
+      await page.click("#run");
+      await page.waitForFunction(
+        () => globalThis.taskHarness.releaseRevisionSend,
+      );
+      await page.clock.runFor(10000);
+      await waitForText(page, "#message-text", /acknowledgement timed out/);
+      await waitForEnabled(page, "#run");
+      if (edited) {
+        await page.click("#recovery");
+        await page.fill("#code", "print('edited')\n");
+        await page.click("#run");
+        await waitForWords(page, "#results", "1/2");
+        await waitForEnabled(page, "#run");
+      }
+      const label = `${settles}${edited ? ", edited" : ""}`;
+      let left = 0;
+      for (const settle of settles) {
+        await page.evaluate((settle) => {
+          globalThis.taskHarness.settle[settle]();
+        }, settle);
+        await drain(page);
+        if (settle.startsWith("leave")) left += 1;
+        assert.equal(await sentGaps(page), left, `${label}: after ${settle}`);
+        assert.deepEqual(await heldRuns(page), [], label);
+      }
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+it("a gap report that never leaves does not hold Run", async (t) => {
+  const { page } = await pageFor(t);
+  await start(page);
+  await page.evaluate(() => {
+    globalThis.taskHarness.holdCapture = true;
+    globalThis.taskHarness.hangRun = true;
+  });
+  await page.click("#run");
+  await page.waitForFunction(() => globalThis.taskHarness.release);
+  await page.clock.runFor(10000);
+  await waitForText(page, "#message-text", /acknowledgement timed out/);
+  await waitForEnabled(page, "#run");
+  assert.equal((await sentRuns(page)).length, 1);
 });
 
 it("code over the server's byte limit is refused on the page, never sent", async (t) => {

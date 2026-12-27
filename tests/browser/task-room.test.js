@@ -263,9 +263,9 @@ test("a restored page that lost its Start asks for the PIN again", () => {
   assert.equal(st.attempt, "preparing");
 });
 
-test("an unsubscribed audio track takes its element with it", async () => {
+/// Lends a room that `connect` can join, and returns its event handlers.
+function lendRoom(publishData) {
   const handlers = {};
-  const page = [];
   spyHost([], {
     api: () => async () => ({
       agentIdentity: "agent",
@@ -275,16 +275,12 @@ test("an unsubscribed audio track takes its element with it", async () => {
     }),
     Room: () =>
       class {
-        localParticipant = {
-          publishTrack: async () => {},
-          publishData: async () => {
-            st.state ??= { phase: "setup" };
-          },
-        };
+        localParticipant = { publishTrack: async () => {}, publishData };
         on(event, handler) {
           handlers[event] = handler;
         }
         async connect() {}
+        async disconnect() {}
       },
     RoomEvent: () => ({
       TrackSubscribed: "track",
@@ -296,12 +292,36 @@ test("an unsubscribed audio track takes its element with it", async () => {
     Track: () => ({ Source: { Microphone: "microphone" } }),
   });
   document.fullscreenEnabled = true;
-  document.body = { append: (element) => page.push(element) };
   Object.assign(st, {
     taskId: "t",
     task: { taskId: "t", setupTimeoutSeconds: 5 },
     media: { getAudioTracks: () => [{}] },
   });
+  return handlers;
+}
+
+test("a room lost during the last handshake is not a room to start in", async () => {
+  let sent = 0;
+  const handlers = lendRoom(async () => {
+    st.state ??= { phase: "setup" };
+    if (++sent === 2) handlers.disconnected();
+  });
+  Object.assign(st, { attempt: "preparing", activeRoomName: undefined });
+  try {
+    await assert.rejects(connect(), { code: "setup_failed" });
+    assert.equal(st.room, null, "the dead room is let go");
+    assert.equal(st.activeRoomName, undefined);
+  } finally {
+    Object.assign(st, { room: undefined, state: undefined, media: null });
+  }
+});
+
+test("an unsubscribed audio track takes its element with it", async () => {
+  const page = [];
+  const handlers = lendRoom(async () => {
+    st.state ??= { phase: "setup" };
+  });
+  document.body = { append: (element) => page.push(element) };
   // The SDK detaches a track before it announces the unsubscription, so by
   // then the track names no elements.
   const track = (name) => ({

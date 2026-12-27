@@ -1137,10 +1137,11 @@ impl TaskSession {
         {
             return Err(invalid("check needs reliable captured learner evidence"));
         }
-        if self.current.id == revision_id {
-            self.capture_current();
+        if !self.checks.contains_key(id) {
+            return Err(invalid("unknown understanding check"));
         }
-        if !self.revisions.contains_key(revision_id) {
+        let current = self.current.id == revision_id;
+        if !current && !self.revisions.contains_key(revision_id) {
             return Err(invalid("check references unknown revision"));
         }
         if !self.evidence_revisions.contains(revision_id)
@@ -1149,10 +1150,12 @@ impl TaskSession {
             self.mark_overflow();
             return Err(invalid("evidence revision capacity reached"));
         }
-        let check = self
-            .checks
-            .get_mut(id)
-            .ok_or_else(|| invalid("unknown understanding check"))?;
+
+        // Last, because capturing can evict a revision to make room.
+        if current && !self.capture_current() {
+            return Err(invalid("check references unknown revision"));
+        }
+        let check = self.checks.get_mut(id).expect("checked above");
         check.state = state.expect("checked above");
         if check.support == Support::None || support == Support::TargetedFollowup {
             check.support = support;
