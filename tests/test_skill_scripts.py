@@ -3676,7 +3676,9 @@ class TestWithoutFixTests(unittest.TestCase):
                     "registry",
                 ],
             )
-            self.assertEqual((cargo / "registry").resolve(), real / "registry")
+            self.assertEqual(
+                (cargo / "registry").resolve(), (real / "registry").resolve()
+            )
             # A copy: a test that rewrites it leaves the real one alone.
             self.assertFalse((cargo / "config").is_symlink())
             self.assertEqual((cargo / "config").read_text(), "[net]\noffline = true\n")
