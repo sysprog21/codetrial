@@ -1176,6 +1176,26 @@
           1,
           0
         ]
+      },
+      {
+        "label": "shift five items with two zeros right by two",
+        "input": [
+          [
+            1,
+            0,
+            3,
+            4,
+            0
+          ],
+          2
+        ],
+        "expected": [
+          4,
+          0,
+          1,
+          0,
+          3
+        ]
       }
     ],
     "paramNames": [
