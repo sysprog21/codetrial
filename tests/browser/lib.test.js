@@ -1209,8 +1209,7 @@ test("a report that fails to draw still ends the session it belonged to", () => 
   for (const line of [
     "stopAvatar();",
     "stopLocalMedia();",
-    "state.room = null;",
-    "state.connected = false;",
+    "detachRoom({ after: flushed });",
   ]) {
     assert.ok(caught.includes(line), line);
   }
@@ -4236,11 +4235,8 @@ test("an agent report leaves the room only after its receipt had its chance", ()
   const receive = functionBody(read("web/interview.js"), "receiveReport");
   // Disconnecting, Done and the render-failure exits all drop a receipt
   // still leaving.
-  assert.doesNotMatch(receive, /void room\??\.disconnect\(/);
-  assert.equal(
-    receive.match(/flushed\.then\(\(\) => room\??\.disconnect\(\)\)/g)?.length,
-    2,
-  );
+  assert.doesNotMatch(receive, /\.disconnect\b/);
+  assert.equal(receive.match(/detachRoom\(\{ after: flushed \}\)/g)?.length, 2);
   // Each pair is found before it is ordered, since a missing string's -1
   // would otherwise sort first and pass.
   for (const [first, then] of [

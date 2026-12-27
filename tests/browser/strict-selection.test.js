@@ -563,14 +563,28 @@ it("a mute pressed while the room joins is still shown once joined", async (t) =
   );
 });
 
-/// Hands `report` to the room's report handlers as the interviewer would.
-/// Not awaited: delivery waits on timers a paused clock may hold back.
-async function deliverReport(page, report) {
-  await page.evaluate((body) => {
-    const payload = new TextEncoder().encode(JSON.stringify(body));
-    for (const handler of window.roomEvents.DataReceived)
-      void handler(payload, { kind: "AGENT" }, null, "report");
-  }, report);
+/// Dispatch synchronously. Report handlers can wait on a paused clock.
+function event(page, name, ...args) {
+  return page.evaluate(
+    ({ name, args }) => {
+      const handlers = window.roomEvents[name];
+      if (!handlers?.length) throw new Error(`Missing ${name} handler`);
+      for (const callback of handlers) void callback(...args);
+    },
+    { name, args },
+  );
+}
+
+function deliverReport(page, report) {
+  const payload = new TextEncoder().encode(JSON.stringify(report));
+  return event(
+    page,
+    "DataReceived",
+    payload,
+    { kind: "AGENT" },
+    null,
+    "report",
+  );
 }
 
 /// Waits for every track the preflight acquired to end.
@@ -1086,10 +1100,8 @@ it("Strict refresh keeps difficulty, ignores URL problem and joins a fresh assig
   assert.equal(calls[0].previousAssignment, undefined);
   assert.equal(await storedReceipt(page), "receipt-1");
   // A transport reconnect reuses this attempt and does not reallocate.
-  await page.evaluate(() => {
-    for (const event of ["Reconnecting", "Reconnected"])
-      for (const callback of window.roomEvents[event] ?? []) callback();
-  });
+  await event(page, "Reconnecting");
+  await event(page, "Reconnected");
   assert.equal(calls.length, 1);
   await page.reload();
   assert.equal(
@@ -1903,20 +1915,12 @@ for (const saved of [false, true]) {
         window.dispatchEvent(event);
         return event.defaultPrevented;
       });
-      await page.evaluate(async () => {
-        const handlers = window.roomEvents.DataReceived;
-        if (!handlers?.length) throw new Error("Report handler is missing");
-        const payload = new TextEncoder().encode(
-          JSON.stringify({ summary: "The cached report remains available." }),
-        );
-        await Promise.all(
-          handlers.map((handler) =>
-            handler(payload, { kind: "AGENT" }, null, "report"),
-          ),
-        );
+      await deliverReport(page, {
+        summary: "The cached report remains available.",
       });
-      assert.equal(
-        await page.locator("#report-save-status").textContent(),
+      await waitForText(
+        page,
+        "#report-save-status",
         saved ? "Saved to your account" : "Report was not saved",
       );
       assert.equal(reportSaves, 1);
@@ -2025,10 +2029,8 @@ it("Strict assignment, reconnect and refresh retain disabled editor assistance a
     for (const chord of ["Control+Enter", "Meta+Enter"])
       await page.keyboard.press(chord);
     assert.equal(await page.locator("#editor").inputValue(), code);
-    await page.evaluate(() => {
-      for (const event of ["Reconnecting", "Reconnected"])
-        for (const callback of window.roomEvents[event] ?? []) callback();
-    });
+    await event(page, "Reconnecting");
+    await event(page, "Reconnected");
     assert.equal(await page.locator("#run-tests").isVisible(), false);
     assert.equal(await page.locator("#run-tests").isDisabled(), true);
     assert.equal(await page.locator(".test-drawer").isVisible(), false);
@@ -2297,6 +2299,315 @@ for (const outcome of ["success", "failure"]) {
   });
 }
 
+async function reconnectOutage(page) {
+  // Change the buffer without scheduling another debounced publish.
+  await page.locator("#editor").evaluate((editor) => {
+    editor.value = "current";
+  });
+  await event(page, "Reconnected");
+}
+
+async function outageResult(page) {
+  const result = await page.evaluate(() => ({
+    remaining: window.outage.pendingPublishes.length,
+    detached: window.outage.state.room === null,
+    results: window.results,
+    sent: window.sent,
+    connected: window.outage.state.connected,
+    leaves: window.roomLeaves ?? 0,
+  }));
+  return {
+    ...result,
+    visible: await page.locator("#report-modal").isVisible(),
+  };
+}
+
+/// The button's own state: once the overlay around it is hidden, `isHidden()`
+/// is true whatever the button says.
+function forceReportHidden(page) {
+  return page.locator("#force-report").evaluate((button) => button.hidden);
+}
+
+async function readableReport(page) {
+  // The wait has run out, so the summary is on offer when the report lands.
+  await page.clock.fastForward(155001);
+  assert.equal(await forceReportHidden(page), false);
+  await deliverReport(page, { decision: "HIRE" });
+  await page.waitForFunction(() => window.sent.includes("report_received"));
+  assert.equal(await forceReportHidden(page), true);
+  await page.clock.runFor(1001);
+}
+
+for (const row of [
+  {
+    exit: "disconnect",
+    ending: false,
+    act: (page) => event(page, "Disconnected"),
+    // LiveKit has closed this room already.
+    leaves: 0,
+    sent: [],
+    visible: false,
+  },
+  {
+    exit: "reconnect",
+    ending: false,
+    act: reconnectOutage,
+    connected: true,
+    leaves: 0,
+    sent: ["queued", "current"],
+    visible: false,
+  },
+  {
+    exit: "End then reconnect",
+    ending: true,
+    act: reconnectOutage,
+    connected: true,
+    leaves: 0,
+    sent: ["queued", "end_interview queued", "current"],
+    visible: false,
+  },
+  {
+    exit: "automatic",
+    ending: true,
+    agentGone: true,
+    act: (page) => page.clock.runFor(301),
+    sent: [],
+    visible: true,
+  },
+  {
+    exit: "failed offline render",
+    ending: true,
+    agentGone: true,
+    async act(page) {
+      await page.locator("#report-modal").evaluate((report) => {
+        Object.defineProperty(report, "innerHTML", {
+          set() {
+            throw new Error("Cannot draw the offline summary");
+          },
+        });
+      });
+      await page.clock.runFor(301);
+      assert.equal(await page.locator("#leave-room").isVisible(), true);
+      assert.equal(await forceReportHidden(page), true);
+    },
+    sent: [],
+    visible: false,
+  },
+  {
+    exit: "manual",
+    ending: true,
+    async act(page) {
+      await page.clock.fastForward(155001);
+      await page.locator("#force-report").click();
+    },
+    sent: [],
+    visible: true,
+  },
+  {
+    exit: "a stopped return",
+    ending: true,
+    async act(page) {
+      await page.clock.fastForward(155001);
+      await page.evaluate(() => {
+        const stopped = () =>
+          Promise.reject(new DOMException("Stopped", "AbortError"));
+        window.navigation.navigate = () => {
+          window.returns = (window.returns ?? 0) + 1;
+          return { committed: stopped(), finished: stopped() };
+        };
+      });
+      await page.locator("#leave-room").click();
+      await page.waitForFunction(
+        () => window.returns && !window.outage.state.leavingRoom,
+      );
+    },
+    sent: [],
+    visible: false,
+  },
+  {
+    exit: "report",
+    ending: true,
+    act: readableReport,
+    sent: ["report_received"],
+    visible: true,
+  },
+  {
+    exit: "unreadable",
+    ending: true,
+    async act(page) {
+      // Encoding undefined sends an empty packet. Hold its receipt while
+      // the rejected End runs its catch, then allow the flush to finish.
+      await page.evaluate(() => (window.holdReceipt = true));
+      await deliverReport(page, undefined);
+      await page.waitForFunction(() => window.releaseReceipt);
+      assert.deepEqual(
+        await page.evaluate(() => ({
+          receiving: window.outage.state.reportReceiving,
+          hidden: document.querySelector("#force-report").hidden,
+          end: window.results[1],
+        })),
+        { receiving: true, hidden: true, end: ["room disconnected"] },
+      );
+      await page.evaluate(() => window.releaseReceipt());
+      await page.clock.runFor(249);
+      assert.equal(await forceReportHidden(page), true);
+      await page.clock.runFor(1);
+      assert.equal(await page.locator("#force-report").isVisible(), true);
+    },
+    sent: ["report_received"],
+    visible: false,
+  },
+  {
+    exit: "startup",
+    startup: true,
+    ending: false,
+    async act(page) {
+      await page.locator("#end").click();
+      assert.equal(
+        await page.evaluate(() => window.outage.pendingPublishes.length),
+        0,
+        "startup End drains before the summary or the join can finish",
+      );
+      await page.evaluate(() => window.releaseTracks());
+      await tracksReleased(page);
+    },
+    sent: [],
+    visible: false,
+  },
+]) {
+  const { startup = false, ending, connected = false, leaves = 1 } = row;
+  it(`Practice outage followed by ${row.exit}`, async (t) => {
+    const context = await browser.newContext();
+    t.after(() => context.close());
+    await context.clock.install();
+    // Observe the promises held by the editor and End without replacing
+    // the queue or its resolve and reject callbacks.
+    await context.route("**/interview.js", (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body:
+          read("web/interview.js") +
+          `
+          window.outage = {
+            state, pendingPublishes,
+            languagePending: () => pendingLanguagePublish !== null,
+            observe: () => [lastCodeSend, endSent],
+          };
+        `,
+      }),
+    );
+    const page = await interview(
+      t,
+      "problem=chargeback-pair-match",
+      granting("outage"),
+      context,
+    );
+    // Let the initial language publish fire before preflight pauses the
+    // clock, or the first edit can flush the starter into the outage queue.
+    await page.waitForFunction(
+      () => window.outage?.languagePending() === false,
+    );
+    if (startup) await holdTrackPublishes(page);
+    await preflight(page, { pause: true });
+    await page.waitForFunction(
+      (startup) =>
+        startup ? window.roomJoins.length : window.outage.state.endsAt,
+      startup,
+      { timeout: 10000 },
+    );
+    // A fast ready notice can beat track publication. End then has no
+    // pending readiness failure to trigger immediate startup cleanup.
+    if (startup) {
+      const ready = new TextEncoder().encode(
+        JSON.stringify({
+          type: "interviewer_state",
+          reconnecting: false,
+          startup: "ready",
+        }),
+      );
+      const agent = await page.evaluate(() => window.outage.state.room.agent);
+      await event(page, "DataReceived", ready, agent, null, "control");
+    }
+    if (row.agentGone) {
+      const agent = await page.evaluate(() => {
+        const { room } = window.outage.state;
+        room.remoteParticipants.clear();
+        return room.agent;
+      });
+      await event(page, "ParticipantDisconnected", agent);
+    }
+    await event(page, "Reconnecting");
+    await page.evaluate(() => {
+      const { room } = window.outage.state;
+      window.sent = [];
+      const publish = room.localParticipant.publishData;
+      room.localParticipant.publishData = async (bytes, options) => {
+        if (options.topic === "control" || options.topic === "code_update") {
+          const payload = JSON.parse(new TextDecoder().decode(bytes));
+          if (payload.type === "report_received" && window.holdReceipt)
+            await new Promise((resolve) => (window.releaseReceipt = resolve));
+          window.sent.push(
+            options.topic === "code_update"
+              ? payload.code
+              : payload.type === "end_interview"
+                ? `end_interview ${payload.code}`
+                : payload.type,
+          );
+        }
+        return publish(bytes, options);
+      };
+    });
+    await page.locator("#editor").fill("queued");
+    await page.clock.runFor(301);
+    if (ending) await page.locator("#end").click();
+    const { queued, codes } = await page.evaluate((ending) => {
+      const { pendingPublishes, observe } = window.outage;
+      window.results = observe()
+        .slice(0, ending ? 2 : 1)
+        .map((sent) => {
+          const results = [];
+          sent.then(
+            () => results.push("sent"),
+            (error) => results.push(error.message),
+          );
+          return results;
+        });
+      return {
+        queued: pendingPublishes.map(
+          ({ topic, payload }) => payload.type ?? topic,
+        ),
+        codes: pendingPublishes
+          .filter(({ topic }) => topic === "code_update")
+          .map(({ payload }) => payload.code),
+      };
+    }, ending);
+    assert.deepEqual(codes, ["queued"]);
+    assert.deepEqual(
+      queued,
+      ending ? ["code_update", "end_interview"] : ["code_update"],
+    );
+    await row.act(page);
+    const result = await outageResult(page);
+    assert.equal(result.remaining, 0);
+    assert.equal(result.detached, !connected);
+    assert.equal(result.leaves, leaves);
+    // The first late disconnect must not be what drains the queue.
+    if (!connected) {
+      for (const name of ["Disconnected", "Disconnected", "Reconnected"]) {
+        await event(page, name);
+        assert.deepEqual(await outageResult(page), result, name);
+      }
+    }
+    assert.deepEqual(
+      result.results,
+      queued.map(() => [connected ? "sent" : "room disconnected"]),
+    );
+    assert.deepEqual(result.sent, row.sent);
+    assert.equal(result.connected, connected);
+    assert.equal(result.visible, row.visible);
+  });
+}
+
 it("Strict Run follows reconnect, terminal disconnect and ending states", async (t) => {
   const calls = [];
   const page = await interview(t, "selection=strict", (route) => {
@@ -2308,12 +2619,6 @@ it("Strict Run follows reconnect, terminal disconnect and ending states", async 
   await preflight(page);
   await page.locator("#end:not([disabled])").waitFor();
   await page.locator("#run-tests:not([disabled])").waitFor();
-  const event = (name) =>
-    page.evaluate((name) => {
-      const handlers = window.roomEvents[name];
-      if (!handlers?.length) throw new Error(`Missing ${name} handler`);
-      for (const callback of handlers) callback();
-    }, name);
   const blockedRun = async () => {
     assert.equal(await page.locator("#run-tests").isDisabled(), true);
     await page.evaluate(() => {
@@ -2326,13 +2631,13 @@ it("Strict Run follows reconnect, terminal disconnect and ending states", async 
       "Run tests",
     );
   };
-  await event("Reconnecting");
+  await event(page, "Reconnecting");
   await blockedRun();
   await page.locator("#language-select").selectOption("javascript");
   await blockedRun();
-  await event("Reconnected");
+  await event(page, "Reconnected");
   assert.equal(await page.locator("#run-tests").isEnabled(), true);
-  await event("Disconnected");
+  await event(page, "Disconnected");
   await blockedRun();
   assert.equal(
     await page.locator("#agent-state").textContent(),
@@ -2345,11 +2650,8 @@ it("Strict Run follows reconnect, terminal disconnect and ending states", async 
   assert.equal(calls.length, 1);
   assert.equal(await page.evaluate(() => window.roomJoins.length), 1);
   // End during the terminal drop, then simulate a late transport notification.
-  const disabled = await page.evaluate(() => {
-    document.querySelector("#end").click();
-    for (const callback of window.roomEvents.Reconnected) callback();
-    return document.querySelector("#run-tests").disabled;
-  });
-  assert.equal(disabled, true);
+  await page.evaluate(() => document.querySelector("#end").click());
+  await event(page, "Reconnected");
+  assert.equal(await page.locator("#run-tests").isDisabled(), true);
   assert.equal(calls.length, 1);
 });

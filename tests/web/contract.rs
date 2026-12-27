@@ -241,14 +241,17 @@ fn static_interview_script_keeps_transcript_and_report_contract() {
         "setLocalAudioEnabled(false)",
         "saveHistory()",
         "renderReport()",
-        "room?.disconnect()",
-        "state.room = null",
     ] {
         assert!(
             report.contains(&compact(snippet)),
             "missing static report receive contract: {snippet}"
         );
     }
+
+    // Both a rendered report and an unreadable one leave the room only after
+    // the receipt. What the helper does is tested in
+    // tests/browser/report-recovery.test.js.
+    assert_eq!(report.matches("detachRoom({after:flushed});").count(), 2);
 
     // The report card and the markdown export are asserted behaviorally in
     // tests/browser/render.test.js; what only Rust can see is that the browser
