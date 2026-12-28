@@ -13450,6 +13450,23 @@
           ]
         ],
         "expected": 2
+      },
+      {
+        "label": "first rename increases mismatches",
+        "input": [
+          "aaa",
+          "bba",
+          [
+            "caa",
+            "cab",
+            "cbb",
+            "aab",
+            "abb",
+            "bbb",
+            "bba"
+          ]
+        ],
+        "expected": 5
       }
     ],
     "paramNames": [

@@ -988,6 +988,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "separate target and neighboring constructs",
         ),
         ("word-ladder", "shorter route through decoy"),
+        ("word-ladder", "first rename increases mismatches"),
         ("implement-trie-prefix-tree", "prefix is not word"),
         ("implement-trie-prefix-tree", "prefix no word begins with"),
         (

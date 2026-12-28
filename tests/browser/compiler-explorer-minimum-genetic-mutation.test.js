@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  mismatches,
+  oneEditApart,
   pinnedCase,
   assertRejects,
   assertSolves,
@@ -9,21 +11,17 @@ import {
 test("minimum-genetic-mutation cases require shortest approved paths", async (t) => {
   const problem = "minimum-genetic-mutation";
   const label = "separate target and neighboring constructs";
-  const oneEditApart = (left, right) =>
-    [...left].filter((base, index) => base !== right[index]).length === 1;
   const distanceOnly = (current, target, approved) => {
     if (current === target) return 0;
     if (!approved.includes(target)) return -1;
-    return [...current].filter((base, i) => base !== target[i]).length;
+    return mismatches(current, target);
   };
   const firstPath = (current, target, approved) => {
     const remaining = new Set(approved);
     remaining.delete(current);
     const visit = (gene) => {
       if (gene === target) return 0;
-      const neighbors = approved.filter(
-        (next) => [...gene].filter((base, i) => base !== next[i]).length === 1,
-      );
+      const neighbors = approved.filter((next) => oneEditApart(gene, next));
       for (const next of neighbors) {
         if (!remaining.delete(next)) continue;
         const steps = visit(next);

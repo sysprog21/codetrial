@@ -111,6 +111,13 @@ export const assertSolves = (problem, solve, message) => {
   }
 };
 
+/// Count different positions in two equal-length names or gene sequences.
+export const mismatches = (a, b) =>
+  [...a].filter((letter, i) => letter !== b[i]).length;
+
+/// Whether two equal-length names or gene sequences differ in exactly one place.
+export const oneEditApart = (a, b) => mismatches(a, b) === 1;
+
 /// The four moves to a neighbouring tile of a grid, as [row, column] offsets,
 /// and the four diagonal ones, for the grid judges' searches.
 export const sides = [
