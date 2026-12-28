@@ -28,7 +28,7 @@ use crate::config::service_account::{parse_service_account, service_account_fiel
 use crate::percent_encode_component;
 use crate::recording::provider::id_in;
 use crate::recording::webhook::byte_count;
-use crate::recording::{BoxFuture, CreateFailure, DeliveryProvider};
+use crate::recording::{BoxFuture, CreateFailure, DeliveryProvider, PermissionExtension};
 
 /// Chunks are a multiple of 256 KiB, which the resumable protocol requires, and
 /// large enough that a forty-minute recording is a few dozen requests rather
@@ -216,6 +216,16 @@ impl GoogleDelivery {
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             *self.token.lock().await = None;
         }
+    }
+
+    /// One grant's address, for the extension and the revoke alike.
+    fn permission_url(&self, drive_file_id: &str, permission_id: &str) -> String {
+        format!(
+            "{}/drive/v3/files/{}/permissions/{}?supportsAllDrives=true",
+            self.google_api,
+            percent_encode_component(drive_file_id),
+            percent_encode_component(permission_id),
+        )
     }
 
     /// The signed claim that buys a token.
@@ -736,6 +746,33 @@ impl DeliveryProvider for GoogleDelivery {
         })
     }
 
+    fn extend_permission<'a>(
+        &'a self,
+        drive_file_id: &'a str,
+        permission_id: &'a str,
+        expires_at: i64,
+    ) -> BoxFuture<'a, Result<PermissionExtension, String>> {
+        Box::pin(async move {
+            let token = self.access_token().await?;
+            let response = self
+                .http
+                .patch(self.permission_url(drive_file_id, permission_id))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "expirationTime": crate::rfc3339(expires_at),
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("the permission extension failed: {error}"))?;
+            self.note_status(&response).await;
+            match response.status() {
+                reqwest::StatusCode::NOT_FOUND => Ok(PermissionExtension::Gone),
+                status if status.is_success() => Ok(PermissionExtension::Moved),
+                status => Err(format!("the permission extension was refused: {status}")),
+            }
+        })
+    }
+
     fn revoke<'a>(
         &'a self,
         drive_file_id: &'a str,
@@ -743,12 +780,7 @@ impl DeliveryProvider for GoogleDelivery {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.delete(
-                format!(
-                    "{}/drive/v3/files/{}/permissions/{}?supportsAllDrives=true",
-                    self.google_api,
-                    percent_encode_component(drive_file_id),
-                    percent_encode_component(permission_id),
-                ),
+                self.permission_url(drive_file_id, permission_id),
                 "the revoke",
             )
             .await

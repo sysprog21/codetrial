@@ -13,7 +13,7 @@ use codetrial::recording::Recorder;
 
 use super::{Scripted, WITHDRAWAL, lost_creates, refused_creates, withdraw, withdraw_and_fail};
 use crate::Scratch;
-use crate::failure::{FakeDelivery, transferring};
+use crate::failure::{EXTENDED, FakeDelivery, transferring};
 use crate::lifecycle::{TestClock, harness, state_of};
 
 /// A transferring recording with its delivery queued, which is where most of
@@ -220,7 +220,7 @@ async fn a_named_file_is_retried_while_a_create_is_out() {
     let delivery = FakeDelivery::default();
     let pass = run_delivery_queue(&accounts, &recorder, &delivery).await;
     assert_eq!(pass.delivered, 1);
-    assert_eq!(delivery.calls(), ["transfer", "share"]);
+    assert_eq!(delivery.calls(), ["transfer", "share", EXTENDED]);
 }
 
 /// The retry's wait is counted from the create, and ends when its bound
