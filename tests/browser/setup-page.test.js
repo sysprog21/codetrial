@@ -433,6 +433,12 @@ it("setup reports an offered config it cannot use", async (t) => {
   assert.equal(await page.locator("#import-status").innerText(), "");
 });
 
+const inView = (page, selector) =>
+  page.locator(selector).evaluate((element) => {
+    const { top, bottom } = element.getBoundingClientRect();
+    return top >= 0 && bottom <= innerHeight;
+  });
+
 it("change keys keeps blank fields, asks for the code and says a restart is due", async (t) => {
   submissions = [];
   running = {
@@ -473,11 +479,22 @@ it("change keys keeps blank fields, asks for the code and says a restart is due"
   await page.locator("#submit").click();
   await page.locator("#status.error").waitFor();
   assert.equal(await page.locator("#submit").isEnabled(), true);
+  // Its reason is beside the button, so the page stays there.
+  assert.equal(await inView(page, "#status"), true);
 
   saved = { saved: true };
   await page.locator("#googleApiKey").fill("new-google");
   await page.locator("#submit").click();
   await page.locator("#restart-notice").waitFor();
+  assert.equal(
+    await inView(page, "#restart-notice"),
+    true,
+    "notice is off screen",
+  );
+  // Its first line is what counts when the notice is taller than the window, so
+  // it sits at the top, one `scroll-margin-top` down.
+  const notice = await page.locator("#restart-notice").boundingBox();
+  assert.equal(Math.round(notice.y), 16);
   assert.match(
     await page.locator("#restart-notice").innerText(),
     /Until then it keeps using the old ones, and so does every interview it starts\./,
@@ -494,4 +511,32 @@ it("change keys keeps blank fields, asks for the code and says a restart is due"
   await page.reload();
   await page.locator("#restart-notice").waitFor();
   assert.equal(await page.locator("#submit").isEnabled(), false);
+});
+
+it("a refused save keeps its reason in view when the restart notice appears late", async (t) => {
+  const page = await openPage(t, { viewport: { width: 320, height: 800 } });
+  // The form can be sent before the page learns that a restart is pending.
+  const held = {};
+  await page.route("**/api/setup", (route) => {
+    held[route.request().method()] = route;
+  });
+  await page.goto(`${base}/setup`);
+  await page.locator("#livekitUrl").fill("wss://example.livekit.cloud");
+  await page.locator("#livekitApiKey").fill("key");
+  await page.locator("#livekitApiSecret").fill("secret");
+  const sent = page.waitForRequest((request) => request.method() === "POST");
+  await page.locator("#submit").click();
+  await sent;
+  await held.GET.fulfill({
+    json: {
+      configured: true,
+      livekitEndpoint: "wss://example.livekit.cloud",
+      googleApiKey: false,
+      restartPending: true,
+    },
+  });
+  await page.locator("#restart-notice").waitFor();
+  await held.POST.fulfill({ status: 403, json: { error: "Enter the code." } });
+  await page.locator("#status.error").waitFor();
+  assert.equal(await inView(page, "#status"), true, "the reason is off screen");
 });

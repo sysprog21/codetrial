@@ -356,6 +356,7 @@ const SETUP_PAGE: &str = r#"<!doctype html>
   #status.ok { color: var(--good); }
   .notice {
     margin: 0 0 1.5rem;
+    scroll-margin-top: 1rem;
     padding: 1rem;
     border: 1px solid var(--practice-tint-edge);
     border-radius: 12px;
@@ -592,6 +593,8 @@ const SETUP_PAGE: &str = r#"<!doctype html>
       line.className = 'ok';
       line.textContent = 'Saved.';
       restartNotice.hidden = false;
+      // It is above the form, and the button that just saved is below it.
+      restartNotice.scrollIntoView({ block: 'start' });
     } else if (response.ok) {
       line.className = 'ok';
       line.textContent = 'Saved. Starting codetrial…';
