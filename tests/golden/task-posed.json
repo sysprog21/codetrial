@@ -38,7 +38,7 @@
   "find-first-and-last-position-of-element-in-sorted-array": "1fc3de6ac712dba60eec5869f71782556423cde78b2250eeec0e769a3c4f1a1e",
   "find-k-pairs-with-smallest-sums": "6b9441f2b3dd6e00a43ef9bbbc1021bac8700210f761b754821443d2b7149018",
   "find-median-from-data-stream": "b3051a4c95cab4ea060a6d2e8f321e43503a0a22e49bd1c48d55619451db4c97",
-  "find-minimum-in-rotated-sorted-array": "5519b8d53bf229ec9b0f5488f6e8125de60755c04c53453327caf8e4550428e4",
+  "find-minimum-in-rotated-sorted-array": "9834c6e63b545790485679ca31489851ee63e90ff689e8390c72b26c663bdbe5",
   "find-peak-element": "9807025a79a5e93ff1e4adb1301fd46ad9b1e0209d760163f606b1fd0caf1f38",
   "find-the-index-of-the-first-occurrence-in-a-string": "9c4790575970c88547db3f29d9206ff8861e30319db8aa6dd6c55b477b815f85",
   "fixed-capacity-ring-buffer": "1313b5a414502478e576d1987814fb8a9bad692d246ef689b4fb5133f529c915",
