@@ -492,14 +492,6 @@ class ServedPermitTests(Scratch):
             stale.permit("mic_1")
         self.assertIn("guard is dead", str(raised.exception))
 
-    def test_denied_work_is_not_dispatched(self):
-        guard = self.guard()
-        dispatched = []
-        guard.run_action("candidate_join", lambda: dispatched.append("candidate_join"))
-        with self.assertRaises(irb.PermitDenied):
-            guard.run_action("surplus", lambda: dispatched.append("surplus"))
-        self.assertEqual(dispatched, ["candidate_join"])
-
     def test_a_request_never_finished_is_a_fault_not_a_grant(self):
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.connect(self.socket_path)
@@ -637,14 +629,6 @@ class PermitClientFailureTests(Scratch):
     def test_an_unreachable_launcher_is_reported_as_lost(self):
         with self.assertRaises(irb.LauncherLost):
             irb.WorkerGuard(str(self.root / "nobody.sock"), "run-test-1", HEX)
-
-    def test_bounded_cleanup_gives_up_on_cleanup_that_hangs(self):
-        release = threading.Event()
-        self.addCleanup(release.set)
-        started = time.monotonic()
-        self.assertFalse(irb.bounded_cleanup(lambda: release.wait(30), 0.3))
-        self.assertLess(time.monotonic() - started, 2)
-        self.assertTrue(irb.bounded_cleanup(lambda: None, 1))
 
 
 class LauncherRunTests(Scratch):

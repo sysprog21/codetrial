@@ -302,8 +302,11 @@ async fn github_callback_sets_session_and_clears_oauth_state() {
     assert_eq!(session["user"]["login"], "octocat");
     assert_eq!(session["githubSignedIn"], true);
 
+    // A repeated pair that does not decode is dropped, not read as the state.
     let task_return = client
-        .get(format!("{base}/api/callback?code=ok&state=task-state"))
+        .get(format!(
+            "{base}/api/callback?code=ok&state=task-state&state=%FF&state=%zz"
+        ))
         .header(
             "cookie",
             format!(

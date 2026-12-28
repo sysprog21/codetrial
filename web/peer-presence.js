@@ -5,7 +5,6 @@ export function mountPeerPresence({
   sdk,
   onMatch,
   onAvailabilityChanged,
-  onError,
 }) {
   let waitingRoom = null;
   // The listing the page shows, whichever tab made it.
@@ -19,7 +18,7 @@ export function mountPeerPresence({
   let stopped = false;
   let pending = false;
   let loading = false;
-  let selectedConsent = new Set();
+  const selectedConsent = new Set();
   let timer;
   let heartbeat;
   let lastMatch = null;
@@ -29,7 +28,6 @@ export function mountPeerPresence({
   let reconnectWaiting = false;
   const fail = (error) => {
     nodes.status.textContent = error.message;
-    onError?.(error);
   };
   function preferenceText(settings, host = "Host") {
     const first = settings.interviewerFirst === 1 ? "Joining partner" : host;
@@ -173,9 +171,7 @@ export function mountPeerPresence({
                 `/api/peer/pairing-requests/${encodeURIComponent(request.requestId)}/decline`,
                 {},
               );
-              selectedConsent = new Set(
-                [...selectedConsent].filter((key) => key !== request.requestId),
-              );
+              selectedConsent.delete(request.requestId);
             }),
         );
         item.append(decline);
@@ -300,7 +296,8 @@ export function mountPeerPresence({
           if (!joined || waitingRoom !== room || stopped) return;
           void (async () => {
             await refresh();
-            if (mine) await enter(settings);
+            // Another listing made meanwhile has settings and a room of its own.
+            if (mine === answer.availabilityId) await enter(settings);
           })().catch(fail);
         });
       await room.connect(answer.url, answer.token);

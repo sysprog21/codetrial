@@ -184,10 +184,8 @@ fn livekit_origins_for_csp_origin(origin: &str) -> Vec<String> {
 fn csp_origin(url: &str) -> Option<String> {
     let origin = url_origin(url)?;
     crate::config::livekit_scheme(&origin)?;
-    let (scheme, authority) = origin.split_once("://")?;
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    let (scheme, _) = origin.split_once("://")?;
+    let host = crate::config::livekit_authority(&origin);
     crate::config::livekit_host_is_csp_safe(host).then(|| format!("{scheme}://{host}"))
 }
 
@@ -221,10 +219,7 @@ pub(crate) const LIVEKIT_CLOUD_DOMAINS: [&str; 2] = ["livekit.cloud", "livekit.r
 /// reads as a connection that dies for no stated reason.
 pub(crate) fn livekit_cloud_domain(url: &str) -> Option<&'static str> {
     let origin = url_origin(url)?;
-    let (_, authority) = origin.split_once("://")?;
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    let host = crate::config::livekit_authority(&origin);
     let host = host
         .split_once(':')
         .map_or(host, |(host, _)| host)

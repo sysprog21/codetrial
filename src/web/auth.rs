@@ -57,6 +57,20 @@ pub(crate) fn github_oauth_scope(recording: bool) -> &'static str {
     }
 }
 
+pub(super) const DEFAULT_API_BASE: &str = "https://api.github.com";
+
+/// The OAuth app, which takes both halves of the credential.
+pub(super) fn github_oauth(config: &WebServerConfig) -> Option<GitHubOauth> {
+    let credential = |value: &Option<String>| {
+        let value = value.as_deref()?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    };
+    Some(GitHubOauth {
+        client_id: credential(&config.github_client_id)?,
+        client_secret: credential(&config.github_client_secret)?,
+    })
+}
+
 pub fn login_config(config: &WebServerConfig) -> Option<GitHubLoginConfig> {
     let (Some(session_secret), Some(db_path)) = (
         config
@@ -71,20 +85,8 @@ pub fn login_config(config: &WebServerConfig) -> Option<GitHubLoginConfig> {
     ) else {
         return None;
     };
-    let credential = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    };
     Some(GitHubLoginConfig {
-        oauth: credential(&config.github_client_id)
-            .zip(credential(&config.github_client_secret))
-            .map(|(client_id, client_secret)| GitHubOauth {
-                client_id,
-                client_secret,
-            }),
+        oauth: github_oauth(config),
         session_secret: session_secret.to_string(),
         db_path: db_path.clone(),
         oauth_base_url: config
@@ -94,7 +96,7 @@ pub fn login_config(config: &WebServerConfig) -> Option<GitHubLoginConfig> {
         api_base_url: config
             .github_api_base_url
             .clone()
-            .unwrap_or_else(|| "https://api.github.com".to_string()),
+            .unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
     })
 }
 
@@ -243,12 +245,12 @@ pub(crate) async fn record_login_handler(
 
     // Through `json_response` so the no-store policy it documents stays in one
     // place; this route only adds the cookie on top.
-    let mut response = json_response(StatusCode::OK, json!({ "ok": true }));
     let cookie = session_cookie(&session_id, &github.session_secret, state.config.production);
-    if let Ok(cookie) = HeaderValue::from_str(&cookie) {
-        response.headers_mut().insert(header::SET_COOKIE, cookie);
-    }
-    response
+    (
+        [(header::SET_COOKIE, cookie)],
+        json_response(StatusCode::OK, json!({ "ok": true })),
+    )
+        .into_response()
 }
 
 /// The reason goes to the log and not to the page: it can be a GitHub error
@@ -539,14 +541,16 @@ pub(crate) async fn device_start_handler(
         state.config.production,
     );
     (
-        StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
-        axum::Json(json!({
-            "userCode": user_code,
-            "verificationUri": uri,
-            "interval": body["interval"].as_u64().unwrap_or(5).max(5),
-            "expiresIn": expires_in,
-        })),
+        json_response(
+            StatusCode::OK,
+            json!({
+                "userCode": user_code,
+                "verificationUri": uri,
+                "interval": body["interval"].as_u64().unwrap_or(5).max(5),
+                "expiresIn": expires_in,
+            }),
+        ),
     )
         .into_response()
 }
@@ -605,7 +609,6 @@ pub(crate) async fn device_poll_handler(
         Err((status, message)) => return error_response(status, message),
     };
     (
-        StatusCode::OK,
         AppendHeaders([
             (header::SET_COOKIE, session),
             (
@@ -613,7 +616,7 @@ pub(crate) async fn device_poll_handler(
                 clear_cookie(DEVICE_COOKIE, state.config.production),
             ),
         ]),
-        axum::Json(json!({ "signedIn": true })),
+        json_response(StatusCode::OK, json!({ "signedIn": true })),
     )
         .into_response()
 }

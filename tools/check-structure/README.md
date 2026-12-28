@@ -81,7 +81,9 @@ The index is cached under `target/check-structure/`, one directory per
 workspace and configuration, and rebuilt only when a source file of a package
 cargo resolves from a path (the members, path dependencies, `[patch]` targets),
 the lock file, rust-analyzer executable or its settings change. The analyzer
-launches from the workspace root and uses that directory's rustup selection. A
+launches from the workspace root and uses that directory's rustup selection; one
+older than `rust-toolchain.toml` names is refused, since its symbols do not say
+which target (library, binary, test) an item is compiled in. A
 directory with a manifest of its own that is none of those (`desktop/`, a
 checkout under `externals/`, this tool) is not read, so editing it does not
 reindex. A cold run on CodeTrial takes about a quarter of an hour (the

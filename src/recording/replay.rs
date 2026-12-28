@@ -279,10 +279,9 @@ pub fn parse_replay_event(value: &Value) -> Result<ReplayEvent, ReplayRejection>
     // Trimming first, because cutting an overlong string is a transformation
     // the contract promises: a code snapshot at the limit is a prefix, and the
     // event is kept. Measuring next, because that is the size of what a
-    // producer is allowed to send. Stripping secret keys last and measuring
-    // again, because removal is not something a producer may rely on to get
-    // under the limit: a megabyte arriving under a key that happens to be
-    // redacted is a megabyte.
+    // producer is allowed to send. Stripping secret keys last, because removal
+    // is not something a producer may rely on to get under the limit: a
+    // megabyte arriving under a key that happens to be redacted is a megabyte.
     let mut trimmed = trim_replay_payload(payload);
 
     // Board labels are painted as text, never loaded as media URLs. Keep this
@@ -300,15 +299,15 @@ pub fn parse_replay_event(value: &Value) -> Result<ReplayEvent, ReplayRejection>
             }
         }
     }
-    let payload = trimmed;
-    if payload_bytes(&payload) > MAX_REPLAY_EVENT_BYTES {
+    if payload_bytes(&trimmed) > MAX_REPLAY_EVENT_BYTES {
         return Err(ReplayRejection::Oversize);
     }
-    let payload = strip_secret_keys(&payload);
-    if payload_bytes(&payload) > MAX_REPLAY_EVENT_BYTES {
-        return Err(ReplayRejection::Oversize);
-    }
-    Ok(ReplayEvent { kind, at, payload })
+    strip_secret_keys(&mut trimmed);
+    Ok(ReplayEvent {
+        kind,
+        at,
+        payload: trimmed,
+    })
 }
 
 /// Keys whose value is never worth keeping, whatever a producer thinks.
@@ -358,24 +357,21 @@ fn trim_replay_payload(payload: &Value) -> Value {
 }
 
 /// Keys whose value is never kept, at any depth.
-fn strip_secret_keys(payload: &Value) -> Value {
+fn strip_secret_keys(payload: &mut Value) {
     match payload {
-        Value::Object(fields) => Value::Object(
-            fields
-                .iter()
-                .filter(|(key, _)| {
-                    let key: String = key
-                        .to_ascii_lowercase()
-                        .chars()
-                        .filter(|character| *character != '-' && *character != '_')
-                        .collect();
-                    !REDACTED_KEYS.iter().any(|marker| key.contains(marker))
-                })
-                .map(|(key, value)| (key.clone(), strip_secret_keys(value)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(strip_secret_keys).collect()),
-        other => other.clone(),
+        Value::Object(fields) => {
+            fields.retain(|key, _| {
+                let key: String = key
+                    .to_ascii_lowercase()
+                    .chars()
+                    .filter(|character| *character != '-' && *character != '_')
+                    .collect();
+                !REDACTED_KEYS.iter().any(|marker| key.contains(marker))
+            });
+            fields.values_mut().for_each(strip_secret_keys);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_secret_keys),
+        _ => {}
     }
 }
 
@@ -549,6 +545,15 @@ pub fn append_replay_events(
             return Ok(Ingest::QuotaExceeded);
         }
 
+        let mut insert = transaction.prepare(
+            "
+        INSERT INTO replay_events (interview_id, seq, kind, at, payload, bytes, received_at)
+        SELECT ?1,
+               COALESCE((SELECT MAX(seq) FROM replay_events WHERE interview_id = ?1), -1) + 1,
+               ?2, ?3, ?4, ?5, ?6
+        RETURNING seq
+        ",
+        )?;
         let mut first = None;
         let mut last = 0;
         for (event, payload) in events.iter().zip(&payloads) {
@@ -558,14 +563,7 @@ pub fn append_replay_events(
             // SELECT-then-INSERT has a gap two writers land in, and a MAX(seq)
             // read after the insert can return the other writer's row rather
             // than this one's.
-            let seq: i64 = transaction.query_row(
-                "
-        INSERT INTO replay_events (interview_id, seq, kind, at, payload, bytes, received_at)
-        SELECT ?1,
-               COALESCE((SELECT MAX(seq) FROM replay_events WHERE interview_id = ?1), -1) + 1,
-               ?2, ?3, ?4, ?5, ?6
-        RETURNING seq
-        ",
+            let seq: i64 = insert.query_row(
                 (
                     interview_id,
                     event.kind.as_str(),

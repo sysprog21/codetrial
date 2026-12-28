@@ -239,7 +239,7 @@ note_status()
 cleanup()
 {
     cleanup_status=$?
-    trap - EXIT INT TERM
+    trap - EXIT HUP INT TERM
 
     # Everything that can fail after the worker is stopped before the judgment,
     # so that the judgment knows.
@@ -268,6 +268,7 @@ cleanup()
     exit "$cleanup_status"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 

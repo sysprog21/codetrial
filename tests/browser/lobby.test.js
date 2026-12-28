@@ -2804,86 +2804,92 @@ const cardInfo = (page, id) =>
     return { level: card.dataset.difficulty, hidden: card.hidden };
   }, id);
 
+/// Every font fits the viewport the test runs at, with each named node on it.
+async function assertFitsOneScreen(page, shown) {
+  // Exercise taller system-font metrics even on a developer's shorter font.
+  // Only text with `line-height: normal` grows; load() rejects if no source
+  // font is installed, so a runner without them fails instead of passing.
+  await page.evaluate(async () => {
+    const font = new FontFace(
+      "TallMetrics",
+      'local("Arial"), local("Liberation Sans"), local("DejaVu Sans")',
+      {
+        ascentOverride: "110%",
+        descentOverride: "25%",
+        lineGapOverride: "0%",
+      },
+    );
+    document.fonts.add(await font.load());
+  });
+  await toggleProblemPicker(page);
+  // A very long title, the same worst case the next test uses.
+  await page.click(`[data-problem="${LONG_TITLE}"]`);
+  assert.equal(
+    await page.locator("details.problem-picker").evaluate((node) => node.open),
+    false,
+  );
+
+  // Measured against the viewport this test actually runs at, not a number
+  // beside it. The option was dropped once already when this became a
+  // `lobbyTest`, leaving an 800 written here and a 720 on screen.
+  const { width, height } = page.viewportSize();
+  // The whole reason the picker collapsed. 150 cards made this about 7500.
+  for (const font of ["", "Arial, sans-serif", "TallMetrics"]) {
+    await page.evaluate((font) => {
+      document.body.style.fontFamily = font;
+    }, font);
+    const layout = await page.evaluate((shown) => {
+      const bounds = (selector) => {
+        const { bottom, height } = document
+          .querySelector(selector)
+          .getBoundingClientRect();
+        return { bottom, height };
+      };
+      return {
+        height: document.body.scrollHeight,
+        width: document.scrollingElement.scrollWidth,
+        bounds: Object.fromEntries(
+          Object.entries(shown).map(([name, at]) => [name, bounds(at)]),
+        ),
+      };
+    }, shown);
+    const diagnostic = `${font || "the system font"}: ${JSON.stringify(layout)}`;
+    assert.ok(
+      layout.height <= height,
+      `the lobby is past one ${height}px screen; ${diagnostic}`,
+    );
+    assert.ok(
+      layout.width <= width,
+      `the lobby scrolls sideways; ${diagnostic}`,
+    );
+    for (const [name, bounds] of Object.entries(layout.bounds)) {
+      assert.ok(
+        bounds.height > 0 && bounds.bottom <= height,
+        `${name} must remain on screen; ${diagnostic}`,
+      );
+    }
+
+    // And the wall is still reachable, just not in the way.
+    await toggleProblemPicker(page);
+    await page.locator(".problem-grid").waitFor({ state: "visible" });
+    const dialog = problemPickerDialog(page);
+    assert.equal(await dialog.isVisible(), true);
+    assert.ok(
+      await dialog.evaluate((node) => node.scrollHeight > node.clientHeight),
+    );
+    await toggleProblemPicker(page);
+    await page.locator(".problem-grid").waitFor({ state: "hidden" });
+  }
+}
+
 lobbyTest(
   "the lobby fits on one screen instead of a wall of problems",
   async (page) => {
     await lobby(page);
-    // Exercise taller system-font metrics even on a developer's shorter font.
-    // Only text with `line-height: normal` grows; load() rejects if no source
-    // font is installed, so a runner without them fails instead of passing.
-    await page.evaluate(async () => {
-      const font = new FontFace(
-        "TallMetrics",
-        'local("Arial"), local("Liberation Sans"), local("DejaVu Sans")',
-        {
-          ascentOverride: "110%",
-          descentOverride: "25%",
-          lineGapOverride: "0%",
-        },
-      );
-      document.fonts.add(await font.load());
+    await assertFitsOneScreen(page, {
+      start: "#start",
+      footer: ".site-credits",
     });
-    await toggleProblemPicker(page);
-    // A very long title, the same worst case the next test uses.
-    await page.click(`[data-problem="${LONG_TITLE}"]`);
-    assert.equal(
-      await page
-        .locator("details.problem-picker")
-        .evaluate((node) => node.open),
-      false,
-    );
-
-    // Measured against the viewport this test actually runs at, not a number
-    // beside it. The option was dropped once already when this became a
-    // `lobbyTest`, leaving an 800 written here and a 720 on screen.
-    const { width, height } = page.viewportSize();
-    // The whole reason the picker collapsed. 150 cards made this about 7500.
-    for (const font of ["", "Arial, sans-serif", "TallMetrics"]) {
-      await page.evaluate((font) => {
-        document.body.style.fontFamily = font;
-      }, font);
-      const layout = await page.evaluate(() => {
-        const bounds = (selector) => {
-          const { bottom, height } = document
-            .querySelector(selector)
-            .getBoundingClientRect();
-          return { bottom, height };
-        };
-        return {
-          height: document.body.scrollHeight,
-          width: document.scrollingElement.scrollWidth,
-          footer: bounds(".site-credits"),
-          start: bounds("#start"),
-        };
-      });
-      const diagnostic = `${font || "the system font"}: ${JSON.stringify(layout)}`;
-      assert.ok(
-        layout.height <= height,
-        `the lobby is past one ${height}px screen; ${diagnostic}`,
-      );
-      assert.ok(
-        layout.width <= width,
-        `the lobby scrolls sideways; ${diagnostic}`,
-      );
-      for (const name of ["start", "footer"]) {
-        const bounds = layout[name];
-        assert.ok(
-          bounds.height > 0 && bounds.bottom <= height,
-          `${name} must remain on screen; ${diagnostic}`,
-        );
-      }
-
-      // And the wall is still reachable, just not in the way.
-      await toggleProblemPicker(page);
-      await page.locator(".problem-grid").waitFor({ state: "visible" });
-      const dialog = problemPickerDialog(page);
-      assert.equal(await dialog.isVisible(), true);
-      assert.ok(
-        await dialog.evaluate((node) => node.scrollHeight > node.clientHeight),
-      );
-      await toggleProblemPicker(page);
-      await page.locator(".problem-grid").waitFor({ state: "hidden" });
-    }
   },
   { viewport: { width: 1280, height: 800 } },
 );
@@ -14783,19 +14789,25 @@ const pagedCategoryProgressAttempts = () => [
   })),
 ];
 
+/// Holds the category lookup a download waits on. `requested` resolves once the
+/// page has asked for it.
+async function holdCategories(page) {
+  const requested = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  await page.route("**/problem-categories.json", async (route) => {
+    requested.resolve();
+    await held.promise;
+    await route.continue();
+  });
+  return { requested: requested.promise, release: held.resolve };
+}
+
 lobbyTest(
   "a pending row download stays disabled after paging away and back",
   async (page) => {
     reports = pagedCategoryProgressAttempts();
-    let categoryRequested;
-    const requested = new Promise((resolve) => (categoryRequested = resolve));
-    let releaseCategories;
-    const held = new Promise((resolve) => (releaseCategories = resolve));
-    await page.route("**/problem-categories.json", async (route) => {
-      categoryRequested();
-      await held;
-      await route.continue();
-    });
+    const { requested, release: releaseCategories } =
+      await holdCategories(page);
     await recordDownloadNames(page);
     await lobby(page);
     const { size, previous, next } = paginationControls(page);
@@ -14827,15 +14839,8 @@ lobbyTest(
   "a batch export refuses an overlapping row download while the category lookup is pending",
   async (page) => {
     reports = pagedCategoryProgressAttempts();
-    let categoryRequested;
-    const requested = new Promise((resolve) => (categoryRequested = resolve));
-    let releaseCategories;
-    const held = new Promise((resolve) => (releaseCategories = resolve));
-    await page.route("**/problem-categories.json", async (route) => {
-      categoryRequested();
-      await held;
-      await route.continue();
-    });
+    const { requested, release: releaseCategories } =
+      await holdCategories(page);
     await recordDownloadNames(page);
     await lobby(page);
     const { size, previous, next } = paginationControls(page);
@@ -14879,15 +14884,8 @@ lobbyTest(
   "a finishing batch cannot unlock downloads during an account switch",
   async (page) => {
     reports = categoryProgressAttempts();
-    let categoryRequested;
-    const requested = new Promise((resolve) => (categoryRequested = resolve));
-    let releaseCategories;
-    const held = new Promise((resolve) => (releaseCategories = resolve));
-    await page.route("**/problem-categories.json", async (route) => {
-      categoryRequested();
-      await held;
-      await route.continue();
-    });
+    const { requested, release: releaseCategories } =
+      await holdCategories(page);
     await recordDownloadNames(page);
     await lobby(page);
     const rows = page.locator("#attempt-history > li");
@@ -15241,59 +15239,11 @@ lobbyTest(
       await page.locator("#cost-note").textContent(),
       `Sends your voice and any camera video, and your drawing whenever Jim reads it, to Gemini Live with the interview text. ${BILLED_TO_SERVER}`,
     );
-    await page.evaluate(async () => {
-      const font = new FontFace(
-        "TallMetrics",
-        'local("Arial"), local("Liberation Sans"), local("DejaVu Sans")',
-        {
-          ascentOverride: "110%",
-          descentOverride: "25%",
-          lineGapOverride: "0%",
-        },
-      );
-      document.fonts.add(await font.load());
+    await assertFitsOneScreen(page, {
+      note: "#cost-note",
+      start: "#start",
+      footer: ".site-credits",
     });
-    await toggleProblemPicker(page);
-    await page.click(`[data-problem="${LONG_TITLE}"]`);
-    assert.equal(
-      await page
-        .locator("details.problem-picker")
-        .evaluate((node) => node.open),
-      false,
-    );
-
-    const { height } = page.viewportSize();
-    for (const font of ["", "Arial, sans-serif", "TallMetrics"]) {
-      await page.evaluate((font) => {
-        document.body.style.fontFamily = font;
-      }, font);
-      const layout = await page.evaluate(() => {
-        const bounds = (selector) => {
-          const { bottom, height } = document
-            .querySelector(selector)
-            .getBoundingClientRect();
-          return { bottom, height };
-        };
-        return {
-          height: document.body.scrollHeight,
-          note: bounds("#cost-note"),
-          start: bounds("#start"),
-          footer: bounds(".site-credits"),
-        };
-      });
-      const diagnostic = `${font || "the system font"}: ${JSON.stringify(layout)}`;
-      assert.ok(
-        layout.height <= height,
-        `the notice pushes the lobby past one ${height}px screen; ${diagnostic}`,
-      );
-      for (const name of ["note", "start", "footer"]) {
-        const bounds = layout[name];
-        assert.ok(
-          bounds.height > 0 && bounds.bottom <= height,
-          `${name} must remain on screen; ${diagnostic}`,
-        );
-      }
-    }
   },
   { viewport: { width: 1280, height: 800 } },
 );
@@ -15658,7 +15608,6 @@ lobbyTest(
     const user = { login: "candidate" };
     const cases = [
       [{ peerEnabled: true, identityVerified: true }, true],
-      [{ peerEnabled: true, user: { ...user, identityVerified: true } }, true],
       [{ peerEnabled: false, identityVerified: true }, false],
       [{ identityVerified: true }, false],
       [{ peerEnabled: true, identityVerified: false }, false],

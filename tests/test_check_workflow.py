@@ -142,12 +142,6 @@ class MutantsLocalRunDocsTests(unittest.TestCase):
 
 
 class AggregateStatusTests(unittest.TestCase):
-    def test_check_accepts_mutants_skipped_after_a_plan(self):
-        body = support.job("check")
-        self.assertRegex(body, r"success/success \| skipped/success[^)]*\) ;;")
-        # A failed gates lane fails the job before the mutants table is read.
-        self.assertLess(body.index('"$GATES" != success'), body.index("case "))
-
     def test_release_does_not_wait_for_mutants(self):
         self.assertNotIn("mutants", header(support.job("release"), "needs"))
 

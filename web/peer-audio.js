@@ -1,5 +1,15 @@
 import { createRemoteAudio } from "./remote-audio.js";
 
+function microphoneTrack(room) {
+  return room?.localParticipant.getTrackPublication?.("microphone")?.track;
+}
+
+/// The input `room` is capturing from now.
+function liveInput(room) {
+  const input = microphoneTrack(room)?.mediaStreamTrack;
+  return input?.readyState === "live" ? input : undefined;
+}
+
 export function createPeerAudio({
   sdk,
   container,
@@ -13,8 +23,16 @@ export function createPeerAudio({
   // What a joining room starts from. An unmute changes it only once it has
   // worked, so no room opens the microphone behind a button that says muted.
   let joinMuted = false;
+  // What a joining room captures from: a new room knows no earlier choice.
+  let preferredDeviceId;
+  // The last input known to capture, to go back to when a chosen one does not.
+  let workingDeviceId;
   // The latest join, its microphone included.
   let joining = Promise.resolve();
+  let microphone = Promise.resolve();
+  // Settles when the room is left, which what still waits on it may never do.
+  let left;
+  let leave = () => {};
   const attached = createRemoteAudio();
   const attach = (track) => {
     if (track.kind !== "audio" || attached.has(track)) return;
@@ -47,11 +65,16 @@ export function createPeerAudio({
     }
   });
   async function join(url, token) {
-    await disconnect();
+    const closing = disconnect();
     const epoch = generation;
+    await closing;
+    if (generation !== epoch) return null;
     const next = new sdk.Room({
       disconnectOnPageLeave: false,
       stopLocalTrackOnUnpublish: true,
+      ...(preferredDeviceId && {
+        audioCaptureDefaults: { deviceId: preferredDeviceId },
+      }),
     });
     room = next;
     next.on(sdk.RoomEvent.TrackSubscribed, attach);
@@ -59,6 +82,7 @@ export function createPeerAudio({
     next.on(sdk.RoomEvent.Disconnected, () => {
       if (room === next) {
         room = null;
+        leave();
         attached.clear();
         onDisconnect();
       }
@@ -86,36 +110,125 @@ export function createPeerAudio({
     }
     return next;
   }
+  // Starting capture and switching inputs must use the same capture defaults.
+  function queueMicrophone(operation) {
+    const next = microphone.then(operation);
+    microphone = next.catch(() => {});
+    return next;
+  }
+  const untilLeft = (operation) => Promise.race([operation, left]);
+  /// Settles on the answer of the room it began in, but holds the queue only
+  /// while that room is the current one: a room that was left may never answer,
+  /// and a device choice for the next one would wait.
+  function unmute() {
+    const started = microphone.then(() => {
+      const opening = setMuted(false);
+      return { opening, released: untilLeft(opening.catch(() => {})) };
+    });
+    microphone = started.then(({ released }) => released);
+    return started.then(({ opening }) => opening);
+  }
+  function noteWorkingInput() {
+    const input = liveInput(room);
+    if (input) workingDeviceId = input.getSettings().deviceId;
+  }
+  async function switchDevice(id) {
+    let joined;
+    do {
+      joined = joining;
+      await untilLeft(joined.catch(() => {}));
+      if (joined !== joining) continue;
+      const current = room;
+      if (!current) break;
+      const switchTo = (deviceId) =>
+        untilLeft(current.switchActiveDevice("audioinput", deviceId));
+      const stopped = () => current === room && !liveInput(current);
+      noteWorkingInput();
+      try {
+        if ((await switchTo(id)) === false)
+          throw new Error("That microphone could not be opened.");
+      } catch (error) {
+        // LiveKit may stop the original track before the requested input opens.
+        if (workingDeviceId && stopped()) {
+          await switchTo(workingDeviceId).catch(() => {});
+          // Muted meanwhile, it opens nothing; the next unmute does.
+          if (stopped() && !microphoneTrack(current)?.isMuted)
+            throw new Error(
+              "The microphone stopped. Choose a microphone again.",
+            );
+        }
+        if (current === room) throw error;
+      }
+    } while (joined !== joining);
+    // With no room, or one that dropped meanwhile, the next one opens it.
+    preferredDeviceId = id;
+  }
+  /// Settles on the room that is current at the end. A join is waited for:
+  /// until it has published a track the SDK has nothing to mute.
+  async function setMuted(muted) {
+    const before = joinMuted;
+    joinMuted ||= muted;
+    let joined;
+    do {
+      joined = joining;
+      await untilLeft(joined.catch(() => {}));
+      if (joined !== joining) {
+        if (muted) continue;
+        return unmute();
+      }
+      const current = room;
+      noteWorkingInput();
+      try {
+        await current?.localParticipant.setMicrophoneEnabled(!muted);
+      } catch (error) {
+        // A room joined since then joined muted, whatever the old one said.
+        if (muted && joined !== joining) continue;
+        if (!muted) {
+          // An input chosen while muted is first opened here, and can be open
+          // though the call failed.
+          const input = liveInput(current);
+          if (input) input.enabled = false;
+          // Going back to the last one opens nothing: the track is still muted.
+          if (current === room && workingDeviceId) {
+            preferredDeviceId = workingDeviceId;
+            await current
+              .switchActiveDevice("audioinput", workingDeviceId)
+              .catch(() => {});
+          }
+        }
+        joinMuted = before;
+        throw error;
+      }
+      // The queue was let go with the old room, so the next one waits its turn.
+      if (!muted && joined !== joining) return unmute();
+    } while (joined !== joining);
+    joinMuted = muted;
+  }
   return {
     connect(url, token) {
+      leave();
+      left = new Promise((resolve) => (leave = resolve));
       joining = join(url, token);
       return joining;
     },
-    /// Settles on the room that is current at the end. A join is waited for:
-    /// until it has published a track the SDK has nothing to mute.
-    async mute(muted) {
-      const before = joinMuted;
-      joinMuted ||= muted;
-      let joined;
-      do {
-        joined = joining;
-        await joined.catch(() => {});
-        if (joined !== joining) continue;
-        try {
-          await room?.localParticipant.setMicrophoneEnabled(!muted);
-        } catch (error) {
-          // A room joined since then joined muted, whatever the old one said.
-          if (muted && joined !== joining) continue;
-          joinMuted = before;
-          throw error;
-        }
-      } while (joined !== joining);
-      joinMuted = muted;
+    mute(muted) {
+      // Closing the microphone can proceed even while a device picker waits.
+      return muted ? setMuted(true) : unmute();
     },
-    async device(id) {
-      await room?.switchActiveDevice("audioinput", id);
+    device(id) {
+      return queueMicrophone(() => switchDevice(id));
     },
-    disconnect,
+    get deviceId() {
+      const track = microphoneTrack(room);
+      if (track && !track.isMuted) {
+        return liveInput(room)?.getSettings().deviceId;
+      }
+      return room?.getActiveDevice?.("audioinput") ?? preferredDeviceId;
+    },
+    disconnect() {
+      leave();
+      return disconnect();
+    },
   };
 }
 

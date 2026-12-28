@@ -26,9 +26,13 @@ cleanup()
     fi
     rm -r "$TMP" 2> /dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 find_playwright "$ROOT" || exit 1
+"$ROOT/scripts/fetch-vendor.sh"
 
 # A cold build can take minutes. Keep it outside the server's readiness
 # deadline, and ahead of choosing a port that could be taken meanwhile, so

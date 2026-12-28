@@ -575,10 +575,9 @@ fn the_operator_chooses_which_provider_leads_the_rotation() {
         Some("primary"),
         "a segment-less room still belongs to the environment credentials"
     );
-    // And selection really does start where the operator said.
-    assert_eq!(pool.select(0).map(|e| e.id.as_str()), Some("charliechiou"));
-    assert_eq!(pool.select(1).map(|e| e.id.as_str()), Some("primary"));
-    assert_eq!(pool.select(2).map(|e| e.id.as_str()), Some("bochengC"));
+    // And the rotation really does start where the operator said.
+    let order: Vec<&str> = pool.providers.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(order, ["charliechiou", "primary", "bochengC"]);
 }
 
 /// A rotation that visits one project twice is buying less than its length
@@ -833,7 +832,7 @@ fn a_livekit_error_never_quotes_the_url() {
 fn a_room_name_names_the_provider_that_signed_its_token() {
     use codetrial::config::{PRIMARY_PROVIDER_ID, provider_id_from_room};
 
-    // What `room_and_provider` mints for a secondary, and what the agent has to
+    // What `pool::fresh_room` mints for a secondary, and what the agent has to
     // read back out of it.
     assert_eq!(
         provider_id_from_room("interview-eu-a1b2c3d4", "interview"),
@@ -923,16 +922,14 @@ fn provider(id: &str, url: &str) -> codetrial::config::Provider {
 }
 
 #[test]
-fn an_empty_pool_selects_nothing() {
+fn an_empty_pool_finds_nothing() {
     let pool = codetrial::config::ProviderPool::default();
     assert!(pool.primary().is_none());
     assert!(pool.get("eu").is_none());
-    // Modulo against an empty vector would panic.
-    assert!(pool.select(7).is_none());
 }
 
 #[test]
-fn the_pool_round_robins_and_looks_up_by_id() {
+fn the_pool_keeps_its_order_and_looks_up_by_id() {
     let dir = provider_fixture(
         "selection",
         &[
@@ -958,10 +955,8 @@ fn the_pool_round_robins_and_looks_up_by_id() {
         .extend(codetrial::config::discover_providers(&dir, false).0);
 
     assert_eq!(pool.primary().unwrap().id, "primary");
-    assert_eq!(pool.select(0).unwrap().id, "primary");
-    assert_eq!(pool.select(1).unwrap().id, "eu");
-    assert_eq!(pool.select(2).unwrap().id, "us");
-    assert_eq!(pool.select(3).unwrap().id, "primary");
+    let order: Vec<&str> = pool.providers.iter().map(|it| it.id.as_str()).collect();
+    assert_eq!(order, ["primary", "eu", "us"]);
 
     assert_eq!(pool.get("us").unwrap().url, "wss://us.example");
     assert!(pool.get("nowhere").is_none());

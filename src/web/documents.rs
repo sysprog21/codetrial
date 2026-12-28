@@ -80,9 +80,7 @@ impl DocumentModels {
     reason = "the error is the response sent to the client"
 )]
 async fn admit(state: &AppState, headers: &axum::http::HeaderMap) -> Result<(), Response> {
-    let user = super::owner::current_user(state, headers)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    let user = super::owner::signed_in(state, headers).await?;
     let recording = state.config.recording.is_some();
     match user {
         Some(user) if recording && user.verified_email.is_none() => {

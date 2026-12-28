@@ -683,7 +683,12 @@ async fn a_testing_rating_cites_a_run_that_ran_tests() {
         validate(&session, &value, "").map_err(|error| error.0),
         Err("learning review dimension reasoningParticipation: numeric rating needs reliable evidence".to_owned())
     );
-    // A runner failure ran no test, so it is no evidence about testing.
+
+    // A runner failure ran no test, so it is no evidence about testing, and the
+    // reviewer is told so.
+    assert!(prompt(&session).contains(
+        "testingAndDiagnosis is null unless its evidence also cites a run with a total above 0"
+    ));
     assert_eq!(
         rated("broke"),
         Err(
@@ -711,11 +716,32 @@ async fn a_zero_cites_an_unresolved_check_and_a_two_names_its_support() {
         validate(session, &value, "").map_err(|error| error.0)
     };
     assert_eq!(rated(&session, 0, "none", "turn-2"), Ok(()));
+    // The reviewer is shown which turns a zero may cite.
+    assert!(prompt(&session).contains(r#""unresolvedTurnIds":["turn-2"]"#));
     // turn-1 covered its check, so it is no unresolved opportunity.
     assert_eq!(
         rated(&session, 0, "none", "turn-1"),
         Err("learning review dimension reasoningParticipation: zero needs an observed unresolved opportunity".to_owned())
     );
+
+    // Nor does it become one when a later turn leaves the same check
+    // unresolved.
+    session
+        .record_check("trace", "unresolved", "initial", "turn-2")
+        .unwrap();
+    assert!(rated(&session, 0, "none", "turn-1").is_err());
+
+    // A check answered since and then reopened was left open by the later turn
+    // alone.
+    for (state, turn) in [("covered", "turn-3"), ("unresolved", "turn-4")] {
+        session.observe_turn(turn, "The stack holds the open brackets.", 112);
+        session
+            .record_check("contract", state, "initial", turn)
+            .unwrap();
+    }
+    assert!(prompt(&session).contains(r#""unresolvedTurnIds":["turn-4"]"#));
+    assert_eq!(rated(&session, 0, "none", "turn-4"), Ok(()));
+
     // A two needs both the support named and the evidence bound to it.
     assert_eq!(
         rated(&session, 2, "conceptual_hint", "turn-1"),

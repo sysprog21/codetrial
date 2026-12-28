@@ -175,7 +175,7 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
 
     // A grant that never reached Jim is taken back: it neither counts nor caps,
     // and the same answer may earn it again.
-    session.withdraw_defense_hint(&granted);
+    session.withdraw_support(&granted);
     assert!(slot.hints().given.is_empty());
     assert!(!session.defense_hinted());
     let granted = session.defense_hint(&item, Some(opened_at + 1)).unwrap();
@@ -267,7 +267,9 @@ async fn a_hint_needs_an_answer_since_the_item_opened_and_the_last_hint() {
     validate(review(json!(2), "conceptual_hint", "turn-3")).unwrap();
     assert!(validate(review(json!(2), "conceptual_hint", "turn-1")).is_err());
     validate(review(json!(3), "none", "turn-3")).unwrap();
-    assert!(crate::tasks::report::prompt(&session).contains("Jim gave hints"));
+    let asked = crate::tasks::report::prompt(&session);
+    assert!(asked.contains("Jim gave hints"));
+    assert_eq!(asked.matches("unresolvedTurnIds of a check").count(), 1);
 
     // A row that marks the line must give its evidence, and cites a turn only
     // through a turn reference.

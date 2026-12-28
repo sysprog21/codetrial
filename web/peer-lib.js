@@ -3,6 +3,9 @@ import { requestDeadline } from "./request.js";
 export const PEER_PREVIEW_TOPIC = "peer.workspace.preview.v1";
 export const INVITE_STORAGE_KEY = "codetrial:peerInvite";
 
+export const sessionAddress = (id) =>
+  `/peer-lobby?session=${encodeURIComponent(id)}`;
+
 export function peerRole(state) {
   const role = state?.currentRound?.role;
   return role === "candidate" || role === "interviewer" ? role : null;

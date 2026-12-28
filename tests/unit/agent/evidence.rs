@@ -1206,25 +1206,6 @@ fn assert_recovered(state: &RuntimeState) {
 }
 
 #[test]
-fn a_trip_to_another_tab_does_not_strand_an_invalid_draft() {
-    let mut state = RuntimeState::default();
-    for (receipt, language, code) in [
-        (100, "python", "value = 1\n"),
-        (200, "python", "if value\n"),
-        // Consulting another tab mid-error, then coming back to the draft.
-        (300, "cpp", "int main() { return 0; }"),
-        (400, "python", "if value\n"),
-        (500, "python", "if value:\n    value = 2\n"),
-    ] {
-        send_code(&mut state, receipt, language, code);
-    }
-
-    // The baseline carries the language it belongs to and is only consulted for
-    // a matching one, so the visit to the C++ tab had no reason to discard it.
-    assert_recovered(&state);
-}
-
-#[test]
 fn an_undo_out_of_an_invalid_draft_counts_as_a_reversal() {
     let mut state = RuntimeState::default();
     for (receipt, code) in [

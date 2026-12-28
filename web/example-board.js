@@ -7,10 +7,11 @@ import {
   boardPoint,
   clamp,
   createBoard,
+  createBoardPainter,
   createPointerGate,
-  drawBoard,
 } from "./whiteboard.js";
 import { mountBoardText } from "./board-text.js";
+import { within } from "./request.js";
 
 const TOOL_ICONS = {
   line: '<path d="m4 20 16-16"/>',
@@ -110,6 +111,7 @@ export function mountExampleBoard(
     activity?.();
   }
 
+  const painter = createBoardPainter();
   let limitFrame = 0;
   function paint() {
     textDraft.refresh();
@@ -120,7 +122,7 @@ export function mountExampleBoard(
     }
     root.querySelector("[data-action=clear]").disabled = locked();
     const strokes = model.strokes();
-    drawBoard(context, strokes);
+    painter.paint(context, strokes, model.isDrawing());
     root.querySelector("[data-action=undo]").disabled =
       locked() || !model.canUndo();
   }
@@ -439,6 +441,15 @@ export function mountExampleBoard(
   canvas.width = BOARD_WIDTH;
   canvas.height = BOARD_HEIGHT;
   paint();
+
+  /// Resolves to the deadline it waited against, for the send that follows.
+  async function uploadSettled() {
+    const deadline = Date.now() + 2000;
+    while (uploading && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    return deadline;
+  }
+
   return {
     refresh: paint,
     // The page asks this before it runs the tests, whose results land in the
@@ -449,9 +460,7 @@ export function mountExampleBoard(
       return !root.hasAttribute("data-expanded");
     },
     async flush() {
-      const deadline = Date.now() + 2000;
-      while (uploading && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 25));
+      const deadline = await uploadSettled();
       if (uploading) return false;
       if (drag) {
         // Share the visible preview without ending the pointer's stroke.
@@ -459,12 +468,7 @@ export function mountExampleBoard(
         previewShared = true;
         dirty = true;
       }
-      return Promise.race([
-        send(true),
-        new Promise((resolve) =>
-          setTimeout(() => resolve(false), Math.max(0, deadline - Date.now())),
-        ),
-      ]);
+      return (await within(send(true), deadline - Date.now())) ?? false;
     },
     image() {
       if (!edited) return undefined;
@@ -478,13 +482,8 @@ export function mountExampleBoard(
       if (!edited) return true;
       dirty = true;
       if (stopped) {
-        const deadline = Date.now() + 2000;
-        while (uploading && Date.now() < deadline)
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        return Promise.race([
-          send(),
-          new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
-        ]);
+        await uploadSettled();
+        return (await within(send(), 2000)) ?? false;
       }
       schedule();
       return true;
@@ -495,15 +494,8 @@ export function mountExampleBoard(
       finish();
       clearTimeout(settle);
       // An upload that stalls must not hold the interview's End button.
-      const deadline = Date.now() + 2000;
-      while (uploading && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      await Promise.race([
-        send(),
-        new Promise((resolve) =>
-          setTimeout(resolve, Math.max(0, deadline - Date.now())),
-        ),
-      ]);
+      const deadline = await uploadSettled();
+      await within(send(), deadline - Date.now());
     },
   };
 }

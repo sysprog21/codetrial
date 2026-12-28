@@ -11,6 +11,7 @@ import {
   waitForWords,
   serveLiveKit,
 } from "./suite.js";
+import { until } from "./wait.js";
 import { readZip, sha256 } from "./zip-reader.js";
 import {
   apply,
@@ -874,6 +875,39 @@ it("a learner can leave the default task for their instructor's, through GitHub,
   assert.equal(await page.locator("#instructor-offer").isVisible(), false);
 });
 
+it("a PIN answered after the learner went back opens nothing", async (t) => {
+  const { page } = await pageFor(t);
+  const waiting = [];
+  await page.route("**/unlock", async (route) => {
+    await new Promise((resolve) => waiting.push(resolve));
+    await route.fulfill({
+      json: { tasks: [{ id: "late-task", title: "Late task" }] },
+    });
+  });
+  // Only once the page has settled on the PIN does it stop hiding the way back.
+  await page.locator("#pin-form").waitFor({ state: "visible" });
+  await page.evaluate(() => {
+    document.getElementById("unlock-back").hidden = false;
+  });
+  await page.fill("#pin", "123456");
+  await page.click("#pin-form button");
+  await until(() => waiting.length === 1, "the first unlock");
+  await page.click("#unlock-back");
+  await page.fill("#server-site", SITE);
+  await page.fill("#server-set", "evening");
+  await page.fill("#server-version", "2");
+  await page.click("#server-form button");
+  await page.locator("#unlock").waitFor({ state: "visible" });
+  const late = page.waitForResponse("**/classroom/unlock");
+  waiting[0]();
+  await (await late).finished();
+  // Outwaits the page reading the late answer, which should leave no trace.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
+  assert.equal(await page.locator("#unlock").isVisible(), true);
+  assert.match(await page.locator("#assignment").textContent(), /evening/);
+  assert.equal(new URL(page.url()).pathname.includes("evening"), false);
+});
+
 it("a learner already signed in goes straight to the server, and can come back to the default task", async (t) => {
   const { page } = await pageFor(t, {
     builtIn: BUILT_IN,
@@ -1005,6 +1039,49 @@ it("a defense set's PIN is remembered for its version and forgotten once refused
     assert.equal(ctx.unlocks.length, 1);
     assert.equal(await stored(ctx.page), null);
     assert.equal(await ctx.page.inputValue("#pin"), "");
+
+    // Refused after the learner went back, it is forgotten all the same.
+    const { page } = ctx;
+    const waiting = [];
+    await page.route("**/unlock", async (route) => {
+      await new Promise((resolve) => waiting.push(resolve));
+      await route.fallback();
+    });
+    await page.evaluate((k) => {
+      localStorage.setItem(k, "000000");
+      document.getElementById("unlock-back").hidden = false;
+    }, key);
+    await page.fill("#pin", "000000");
+    await page.click("#pin-form button");
+    await until(() => waiting.length === 1, "the unlock");
+    await page.click("#unlock-back");
+    waiting[0]();
+    await page.waitForFunction((k) => localStorage.getItem(k) === null, key);
+    assert.equal(await page.locator("#server").isVisible(), true);
+    // Nor does it wait in the field for the assignment opened again.
+    assert.equal(await page.inputValue("#pin"), "");
+
+    // The same digits typed for another assignment meanwhile are left alone.
+    await page.evaluate((k) => localStorage.setItem(k, "000000"), key);
+    const enter = async (set) => {
+      await page.fill("#server-site", SITE);
+      await page.fill("#server-set", set);
+      await page.fill("#server-version", "7");
+      await page.click("#server-form button");
+    };
+    await enter("classroom");
+    await page.fill("#pin", "000000");
+    await page.click("#pin-form button");
+    await until(() => waiting.length === 2, "the second unlock");
+    await page.evaluate(() => {
+      document.getElementById("unlock-back").hidden = false;
+    });
+    await page.click("#unlock-back");
+    await enter("evening");
+    await page.fill("#pin", "000000");
+    waiting[1]();
+    await page.waitForFunction((k) => localStorage.getItem(k) === null, key);
+    assert.equal(await page.inputValue("#pin"), "000000");
   } finally {
     await ctx.page.close();
   }

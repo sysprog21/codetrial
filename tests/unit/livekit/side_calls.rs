@@ -70,6 +70,32 @@ impl Rig {
     }
 }
 
+/// What a side call reads off is the provider's words, or nothing when the call
+/// fails, whichever kind it is.
+#[tokio::test]
+async fn a_side_call_answers_with_the_reply_or_with_nothing() {
+    use axum::http::StatusCode;
+    let reply = serde_json::json!({"candidates": [{"content": {"parts": [{"text": "a note"}]}}]});
+    for (status, expected) in [(StatusCode::OK, "a note"), (StatusCode::BAD_REQUEST, "")] {
+        let answer = (status, axum::Json(reply.clone()));
+        let app =
+            axum::Router::new().route("/", axum::routing::post(move || async move { answer }));
+        let (url, server) = crate::gemini::tests::serve(app).await;
+        for kind in [
+            SideCallKind::SideCall,
+            SideCallKind::PhaseJudge,
+            SideCallKind::HelpGrade,
+        ] {
+            let keys = GeminiKeys::single("side-call-reply-key");
+            assert_eq!(
+                side_call(kind, "prompt", &keys, &url, "room").await,
+                expected
+            );
+        }
+        server.abort();
+    }
+}
+
 /// The phase judge starts on a tick only once one is due and none is running.
 #[tokio::test]
 async fn a_tick_starts_the_phase_judge_only_when_one_is_due() {
@@ -281,4 +307,22 @@ async fn a_tick_writes_the_help_note_before_the_reask() {
     assert_eq!(state.pending_turn_note, None);
     assert_eq!(state.pending_reask, None);
     assert!(state.reasked, "the re-ask goes out on the same tick");
+}
+
+/// No later pause reads this stretch again, so an answer longer than the window
+/// keeps its end even when a short line follows it.
+#[test]
+fn a_pause_review_keeps_the_end_of_a_long_answer_before_a_short_one() {
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "google");
+    let boot = crate::runtime::bootstrap(&config, "interview-fixed", Some("two-sum"), 45);
+    let long = "and then ".repeat(crate::livekit::turn::INTERIM_WINDOW_BYTES / 9);
+    let mut state = RuntimeState {
+        transcript: vec![
+            format!("Candidate: {long}the invariant holds"),
+            "Candidate: that is all".to_string(),
+        ],
+        ..RuntimeState::default()
+    };
+    let window = take_interim_review_window(&mut state, &boot);
+    assert!(window.contains("the invariant holds\nCandidate: that is all"));
 }

@@ -241,7 +241,6 @@ impl TurnTiming {
             });
             return;
         }
-        self.audio_reported = false;
         self.completed = false;
 
         // The start signal can lag a short utterance's PCM. Keep levels that
@@ -359,6 +358,7 @@ impl TurnTiming {
         }
         let pending = self.pending();
         pending.model_started = true;
+        pending.first_tool.get_or_insert(started);
         pending.tool_calls += 1;
         pending.tool_exec += finished.checked_duration_since(started).unwrap_or_default();
         pending.tool_spans.push((started, finished));
@@ -374,14 +374,6 @@ impl TurnTiming {
             pending.tool_response += finished.checked_duration_since(started).unwrap_or_default();
             pending.tool_spans.push((started, finished));
             pending.tool_response_errors += u64::from(!sent);
-        }
-    }
-
-    pub(in crate::livekit) fn note_tool_request(&mut self, now: Instant) {
-        if !self.audio_reported {
-            let pending = self.pending();
-            pending.model_started = true;
-            pending.first_tool.get_or_insert(now);
         }
     }
 

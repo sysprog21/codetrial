@@ -514,30 +514,23 @@ pub(crate) fn lobby(accounts: &Accounts, user: i64, now: i64) -> rusqlite::Resul
     })
 }
 
+/// Claims the expired listings whose rooms are due for deletion, each as its
+/// id, room and provider. The settings are not read: a row no build can decode
+/// would otherwise stop every room's cleanup, not only its own.
 pub(crate) fn cleanup_candidates(
     accounts: &Accounts,
     now: i64,
-) -> rusqlite::Result<Vec<Availability>> {
+) -> rusqlite::Result<Vec<(String, String, String)>> {
     accounts.transaction(|c| {
         settle(c, now)?;
-        let ids = c
-            .prepare(
-                "SELECT availability_id FROM peer_availability WHERE status='expired' AND
-             room_deleted_at IS NULL AND next_delete_at<=?1 LIMIT 16",
-            )?
-            .query_map([now], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut rooms = vec![];
-        for id in ids {
-            if let Some(a) = availability(c, &id)? {
-                c.execute(
-                    "UPDATE peer_availability SET next_delete_at=?2 WHERE availability_id=?1",
-                    params![id, now + 30],
-                )?;
-                rooms.push(a);
-            }
-        }
-        Ok(rooms)
+        c.prepare(
+            "UPDATE peer_availability SET next_delete_at=?1+30 WHERE availability_id IN
+             (SELECT availability_id FROM peer_availability WHERE status='expired' AND
+             room_deleted_at IS NULL AND next_delete_at<=?1 LIMIT 16)
+             RETURNING availability_id, room_name, provider_id",
+        )?
+        .query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect()
     })
 }
 

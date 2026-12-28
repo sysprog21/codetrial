@@ -536,8 +536,8 @@ def live_problem(run_id, result, telemetry):
 SOURCE_PATH = re.compile(r"\bsrc/[\w/.-]+\.rs\b")
 
 
-def reason_problem(reason, path=False):
-    """Why a reason is not a source explanation; `path` also wants a src/*.rs path."""
+def reason_problem(reason):
+    """Why a reason is not a source explanation that names a src/*.rs path."""
     if not isinstance(reason, str):
         return "reason must be a string"
     reason = reason.strip()
@@ -545,9 +545,7 @@ def reason_problem(reason, path=False):
         return (
             "reason needs a source explanation of at least %d characters" % MIN_REASON
         )
-    if not SOURCE_ANCHOR.search(reason):
-        return "reason names no source path or identifier"
-    if path and not SOURCE_PATH.search(reason):
+    if not SOURCE_PATH.search(reason):
         return "reason names no src/*.rs path"
     return None
 
@@ -558,7 +556,7 @@ def representative_problem(cause, claim, runs):
         return "fabricated_sdk", (
             "a representative claim has exactly status, run_id, action_id and reason"
         )
-    why = reason_problem(claim["reason"], path=True)
+    why = reason_problem(claim["reason"])
     if why:
         return "missing_reason", "representative claim: " + why
     table = REPRESENTATIVE.get(cause)
@@ -669,7 +667,7 @@ def check_shared_sdk(row, outcomes, report):
             "an N/A SDK column exists only for RoomEventsEof sharing RoomDisconnected",
         )
         return
-    why = reason_problem(claim["reason"], path=True)
+    why = reason_problem(claim["reason"])
     if why:
         report.lie(rid, "missing_reason", "SDK N/A: " + why)
         return

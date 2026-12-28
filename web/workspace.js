@@ -283,6 +283,8 @@ function mountControlledWorkspace(nodes, c) {
     });
   }
   nodes.editor.addEventListener("keydown", (event) => {
+    // The input method's own keys, its Tab included, until it commits.
+    if (event.isComposing || event.keyCode === 229) return;
     const key = shortcutKey(event);
     const historyKey =
       (c.mac
@@ -291,8 +293,6 @@ function mountControlledWorkspace(nodes, c) {
       !event.altKey &&
       (key === "z" || (!c.mac && key === "y" && !event.shiftKey));
     if (historyKey) {
-      // Let the input method handle its own candidate text until it commits.
-      if (event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       if (!nodes.editor.disabled && !nodes.editor.readOnly)
         c.restoreEditorHistory(key === "y" || event.shiftKey);

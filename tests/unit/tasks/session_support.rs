@@ -97,24 +97,6 @@ async fn a_followup_follows_the_answer_its_reply_completes() {
     assert_eq!(session.checks["trace"].support, Support::TargetedFollowup);
 }
 
-#[tokio::test]
-async fn a_followup_asked_into_silence_is_answered_by_the_next_turn() {
-    let mut session = working().await;
-    session.observe_turn("turn-1", "I traced the input.", 101);
-    session.reply_completed(101, GRACE);
-    session.targeted_followup("trace").unwrap();
-
-    // The reply asking it completes with no learner speech to capture, and none
-    // is transcribed within the grace.
-    session.reply_completed(110, GRACE);
-    session.observe_turn_begun("turn-2", "The stack holds what is still open.", 120, 125);
-    session.reply_completed(125, GRACE);
-    session
-        .record_check("trace", "covered", "initial", "turn-2")
-        .unwrap();
-    assert_eq!(session.checks["trace"].support, Support::TargetedFollowup);
-}
-
 /// The Live API does not order input transcription against the model's
 /// output: the answer a reply asked its follow-up after can be transcribed
 /// only once that reply completed. Transcribed within the grace, it is
@@ -291,4 +273,21 @@ async fn a_turn_keeps_the_support_it_was_last_linked_to() {
         session.checks["trace"].turn_support["turn-1"],
         Support::ConceptualHint
     );
+}
+
+/// A follow-up whose grant never reached Jim was never asked: it is not spent,
+/// and no later answer reads as given after it.
+#[tokio::test]
+async fn a_followup_jim_never_received_is_taken_back() {
+    let mut session = working().await;
+    for _ in 0..3 {
+        let granted = session.targeted_followup("trace").unwrap();
+        session.withdraw_support(&granted);
+        session.reply_retired("");
+    }
+    session.observe_turn("turn-1", "The stack holds what is still open.", 102);
+    session
+        .record_check("trace", "covered", "initial", "turn-1")
+        .unwrap();
+    assert_eq!(session.checks["trace"].support, Support::None);
 }

@@ -1865,15 +1865,15 @@ fn a_compile_error_withdraws_the_credit_an_earlier_run_gave() {
     assert!(state.tested_code.is_none());
     assert!(tested(&mut state).is_err());
 
-    // A failure in another language says nothing about this one's run.
+    // A failure in another language, or of an edit since undone, keeps it.
     let mut state = with_written_code(RuntimeState::default());
     receive_test_run(&mut state);
-    deliver(
-        &mut state,
-        TOPIC_TEST_RESULTS,
-        &json!({"total": 0, "setupError": "error: expected ';'",
-            "code": "int f() { return 1 }", "language": "cpp"}),
-    );
+    for (code, language) in [("int f() { return 1 }", "cpp"), (&*broken, "python")] {
+        let late = json!({"total": 0, "setupError": "error: expected ';'",
+            "code": code, "language": language});
+        deliver(&mut state, TOPIC_TEST_RESULTS, &late);
+        assert!(state.tested_code.is_some(), "{language}");
+    }
     tested(&mut state).unwrap();
 }
 

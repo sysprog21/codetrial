@@ -51,28 +51,34 @@ fn spawn_side_call(
     interview: InterviewContext<'_>,
 ) -> tokio::task::JoinHandle<String> {
     let keys = Arc::clone(interview.keys);
-    let model = interview.boot.report_model.to_string();
+    let url = gemini_generate_content_url(interview.boot.report_model);
     let room_name = interview.boot.room_name.to_string();
-    tokio::spawn(async move {
-        let (label, result) = match judge_of(kind) {
-            None => (
-                "interim review",
-                generate_interim_review_with_keys(&keys, &model, &prompt, &room_name).await,
-            ),
-            Some((label, system, surface)) => {
-                let judge = (system.as_str(), surface);
-                let result =
-                    generate_phase_judgment_with_keys(&keys, &model, judge, &prompt, &room_name);
-                (label, result.await)
-            }
-        };
-        result.unwrap_or_else(|error| {
-            eprintln!(
-                "{label} skipped room={room_name}: {}",
-                keys.redact(&error.to_string())
-            );
-            String::new()
-        })
+    tokio::spawn(async move { side_call(kind, &prompt, &keys, &url, &room_name).await })
+}
+
+async fn side_call(
+    kind: SideCallKind,
+    prompt: &str,
+    keys: &GeminiKeys,
+    url: &str,
+    room_name: &str,
+) -> String {
+    let (label, result) = match judge_of(kind) {
+        None => (
+            "interim review",
+            generate_interim_review_at(keys, url, prompt, room_name).await,
+        ),
+        Some((label, system, surface)) => {
+            let result = judgment_at(keys, url, &system, surface, prompt, room_name);
+            (label, result.await)
+        }
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!(
+            "{label} skipped room={room_name}: {}",
+            keys.redact(&error.to_string())
+        );
+        String::new()
     })
 }
 
@@ -294,7 +300,7 @@ pub(super) fn take_interim_review_window(
     // so a stretch that never offers a quiet moment banks lines indefinitely,
     // and the editor is unbounded on the way in -- either one would otherwise
     // hand a call that has twelve seconds an input too large to read.
-    let window = transcript_tail(
+    let window = crate::agent::spoken_tail(
         &crate::agent::mark_unrecognized_turns(
             &state.delivery_transcript()[unreviewed_from(state)..],
         ),

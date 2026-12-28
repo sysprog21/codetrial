@@ -9,7 +9,7 @@ use crate::accounts::{
 use axum::{
     Router,
     body::Body,
-    extract::{Path, State},
+    extract::State,
     http::{Method, Request, StatusCode},
     response::Response,
     routing::any,
@@ -76,8 +76,7 @@ fn error(code: &str) -> Response {
 
 async fn handle(
     State(state): State<AppState>,
-    VerifiedPeer(owner): VerifiedPeer,
-    Path(path): Path<String>,
+    VerifiedPeer(owner, path): VerifiedPeer,
     request: Request<Body>,
 ) -> Response {
     let method = request.method().clone();
@@ -102,8 +101,8 @@ async fn handle(
         json!({})
     } else {
         match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) => v,
-            Err(_) => return error("invalid_request"),
+            Ok(v) if v.is_object() || v.is_null() => v,
+            _ => return error("invalid_request"),
         }
     };
     let now = crate::current_epoch_seconds_i64();
@@ -203,7 +202,7 @@ async fn handle(
         }
         if action=="invite" && matches!(method,Method::POST|Method::DELETE){
             if s.creator_id!=user || s.members.len()!=1 || s.status!="pending"{return Ok(Err("invite_unavailable"));}
-            if body["expectedVersion"].as_u64()!=Some(s.version){return Ok(Err("version_conflict"));}
+            if let Err(conflict)=s.expects(&body){return Ok(Err(conflict));}
             s.version+=1;
             if method==Method::DELETE{c.execute("UPDATE peer_invites SET revoked_at=?2 WHERE session_id=?1 AND revoked_at IS NULL",params![s.id,now])?;return Ok(Ok(s.view(user,now)));}
             let token=peer::invite(c,s,now)?;let mut view=s.view(user,now);view["inviteToken"]=json!(token);return Ok(Ok(view));

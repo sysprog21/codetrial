@@ -178,6 +178,7 @@ fn purge(accounts: &Accounts, dir: &Path, now: i64, ids: Vec<String>) -> rusqlit
             if let Err(error) = std::fs::remove_file(file)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
+                eprintln!("could not delete peer audio {}: {error}", file.display());
                 removed = false;
             }
         }

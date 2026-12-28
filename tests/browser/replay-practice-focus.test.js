@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { storeReportPracticeFocus } from "../../web/problem-picker.js";
+import { reportsDeadline } from "../../web/request.js";
 import { functionBody, read } from "./source.js";
 
 test("replay Practice this stores the selected item with its problem and stays on failure", async () => {
@@ -71,12 +72,14 @@ test("replay Practice this stores the selected item with its problem and stays o
 
     const fakeWindow = { location: { href: "" } };
 
+    const selection = { reports: new AbortController() };
     const loadReport = new Function(
       "selected",
       "drawn",
       "nodes",
       "latest",
-      "fetch",
+      "read",
+      "reportsDeadline",
       "sanitizeReport",
       "reportMarkup",
       "unclearLinesOf",
@@ -87,7 +90,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       "loadOriginalProblem",
       `${body}\n}\nreturn loadReport;`,
     )(
-      "recording-1",
+      selection,
       false,
       nodes,
       { language: "javascript", code: "return 1;" },
@@ -109,6 +112,7 @@ test("replay Practice this stores the selected item with its problem and stays o
           };
         },
       }),
+      reportsDeadline,
       (value) => value,
       () => "<section></section>",
       () => [],
@@ -119,7 +123,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       () => Promise.resolve(),
     );
 
-    await loadReport("interview-1", "recording-1");
+    await loadReport("interview-1", selection, "(none)");
     click();
 
     assert.deepEqual(

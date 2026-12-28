@@ -1,6 +1,7 @@
 //! Which of its package's targets (library, binary, test...) each file is in.
-//! SCIP's symbols name a package, not a target, so this follows each target's
-//! module declarations from its root file.
+//! A symbol names one target that compiles its item, and a file can be in
+//! several, so this follows each target's module declarations from its root
+//! file.
 
 use std::collections::HashMap;
 

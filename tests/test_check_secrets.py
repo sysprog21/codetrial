@@ -1,5 +1,6 @@
 """Use real Git objects to verify offline secret checks and redacted failures."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -86,13 +87,48 @@ class SecretChecks(unittest.TestCase):
         self.assert_blocked(self.scan(), secret)
         self.assertFalse((self.root / "marker").exists())
 
+    def test_a_provider_files_secret_is_detected(self):
+        secret = "fixture-provider-credential-5193"
+        for name, value in (("acme", secret), ("example", "documented-value")):
+            self.write(
+                f"config/codetrial.env.{name}",
+                f"LIVEKIT_API_SECRET={value}\n",
+                stage=False,
+            )
+        self.write("data.txt", "documented-value")
+        self.assert_clean()
+        self.write("data.txt", secret)
+        self.assert_blocked(self.scan(), secret)
+
+    @unittest.skipIf(
+        getattr(os, "geteuid", lambda: 0)() == 0, "root lists every directory"
+    )
+    def test_a_config_directory_that_cannot_be_listed_fails_closed(self):
+        config = self.root / "config"
+        config.mkdir()
+        self.addCleanup(config.chmod, 0o700)
+        config.chmod(0o100)
+        self.assertEqual(self.scan().returncode, 2)
+
+    def test_a_directory_named_like_a_provider_file_holds_no_credentials(self):
+        (self.root / "config/codetrial.env.old").mkdir(parents=True)
+        self.assert_clean()
+
     def test_templates_are_allowed_but_live_env_paths_are_not(self):
         self.write("config/.env.example", "KEY=YOUR_KEY\n")
+        self.write("config/codetrial.env.example", "KEY=YOUR_KEY\n")
         self.assert_clean()
-        self.write("config/.env.production", "SAFE=1\n")
-        result = self.scan()
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("local environment file", result.stderr)
+        for name in (
+            "config/.env.production",
+            "config/codetrial.env.acme",
+            "config/codetrial.env.sample",
+        ):
+            with self.subTest(name=name):
+                self.write(name, "SAFE=1\n")
+                result = self.scan()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("local environment file", result.stderr)
+                self.git("rm", "-qf", name)
 
     def test_binary_and_odd_paths_are_not_exempt(self):
         name = "odd\nname.bin"

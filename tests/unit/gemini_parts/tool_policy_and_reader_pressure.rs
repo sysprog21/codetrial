@@ -1343,6 +1343,7 @@ async fn only_a_setup_complete_message_ends_the_setup_wait() {
     let complete = r#"{"setupComplete":{}}"#;
     for frames in [
         vec![text(other), text(complete)],
+        vec![text("not json"), text(complete)],
         vec![binary(other), binary(complete)],
     ] {
         let mut stream = stream::iter(frames);

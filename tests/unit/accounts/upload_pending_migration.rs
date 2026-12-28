@@ -38,7 +38,7 @@ fn an_existing_recording_keeps_its_file_and_owes_no_upload() {
     accounts
         .with(|connection| {
             let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            assert_eq!(version, 16);
+            assert_eq!(version, crate::accounts::ACCOUNT_SCHEMA_VERSION);
             let row: (String, String, Option<String>, i64, Option<i64>) = connection.query_row(
                 "SELECT state, drive_file_id, drive_permission_id, drive_upload_pending,
                         drive_create_sent_at

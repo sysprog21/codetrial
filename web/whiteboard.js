@@ -412,18 +412,13 @@ export function applyOp(board, op) {
 /// Paints a whole board, background included.
 ///
 /// For a board painted once, as the replay paints one, and for the layer
-/// below whenever it has to start over. A board being drawn on goes through
+/// below whenever it has to start over. A board painted as it grows goes through
 /// `createBoardPainter` instead: this costs every point on the board, and a
-/// pointer move repaints the board.
-export function drawBoard(
-  context,
-  strokes,
-  width = BOARD_WIDTH,
-  height = BOARD_HEIGHT,
-) {
+/// pointer move or a replayed event repaints the board.
+export function drawBoard(context, strokes) {
   context.save();
   context.fillStyle = BOARD_BACKGROUND;
-  context.fillRect(0, 0, width, height);
+  context.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
   context.lineCap = "round";
   context.lineJoin = "round";
   for (const stroke of strokes) drawStroke(context, stroke);
@@ -451,9 +446,12 @@ export function drawBoard(
 /// what it did, which is what keeps it a cache of the board rather than a
 /// second copy of it.
 ///
-/// `createLayer(width, height)` returns a canvas the size of the board; it is
-/// a parameter so this module stays free of the DOM.
-export function createBoardPainter(createLayer) {
+/// `createLayer(width, height)` returns a canvas the size of the board. Its
+/// default runs at the first paint, so this module still loads without a DOM.
+export function createBoardPainter(
+  createLayer = (width, height) =>
+    Object.assign(document.createElement("canvas"), { width, height }),
+) {
   let layer = null;
   let layerContext = null;
   /// The strokes on the layer, oldest first; null until it is first painted.

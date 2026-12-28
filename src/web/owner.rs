@@ -58,15 +58,6 @@ pub(crate) async fn signed_in(
     state: &AppState,
     headers: &header::HeaderMap,
 ) -> Result<Option<SignedInUser>, Response> {
-    current_user(state, headers)
-        .await
-        .map_err(|_| server_error("Could not read account session."))
-}
-
-pub(crate) async fn current_user(
-    state: &AppState,
-    headers: &header::HeaderMap,
-) -> rusqlite::Result<Option<SignedInUser>> {
     let Some((accounts, login)) = state.accounts_and_login() else {
         return Ok(None);
     };
@@ -79,7 +70,10 @@ pub(crate) async fn current_user(
     // signed-in traffic with nothing for the operator to read.
     blocking(move || session_user(&accounts, &session_id))
         .await
-        .inspect_err(|error| eprintln!("account session lookup failed: {error}"))
+        .map_err(|error| {
+            eprintln!("account session lookup failed: {error}");
+            server_error("Could not read account session.")
+        })
 }
 
 /// Whether the browser says the request came from this site or from no page at

@@ -789,7 +789,7 @@ Dimensions are exactly `reasoningParticipation`, `implementationOwnership`,
 `testingAndDiagnosis` and `revisionAndImprovement`, each with exactly:
 
 - `rating`: integer 0..3 or null. Zero requires an observed unresolved
-  opportunity; 1 emerging; 2 demonstrated with support; 3 independently.
+  opportunity and cites a turn that left a still unresolved check open since it was last covered; 1 emerging; 2 demonstrated with support; 3 independently.
 - `reason`: nonblank narrative, at most 1024 UTF-8 bytes.
 - `insufficientReason`: null for numeric ratings; for null ratings, one of
   `missing_turns | garbled_turns | timeout | telemetry_gap | capture_overflow`.
@@ -797,7 +797,10 @@ Dimensions are exactly `reasoningParticipation`, `implementationOwnership`,
 - `evidence`: at most eight closed `{kind, id}` objects with kind
   `revision | run | turn`, each resolving to captured session data. A numeric
   rating cites at least one turn the recognizer returned as English; 2 and 3
-  are judged against the support each cited turn was recorded with.
+  are judged against the support each cited turn was recorded with. One for
+  `testingAndDiagnosis` also cites a run that executed tests, unless a defense's
+  own record holds a run whose `matched` is not null: tests that ran or a failed
+  build, never a telemetry gap.
 
 A captured turn written mostly in a non-Latin script cannot support a check,
 and the review model reads the interview's "not recognized as English" marker
@@ -918,7 +921,9 @@ conversation and any reply still owed, including every platform request the
 learner has not heard an answer to begin, in the order they were made, and the
 old connection is closed. A reply answers the oldest request still owed; the
 instruction to wait for the wrap-up questions is owed none, and neither is a new
-target chosen with Hint once no rung is left. A connection that produces nothing
+target chosen with Hint once no rung is left. Either is held until nobody is
+speaking and no reply is due, a replacement's included, or goes ahead of the
+next request when one is sent first. A connection that produces nothing
 for 20 seconds while a reply is owed, counted from Jim's last audio, transcript
 or tool call, is replaced the same way, within the same recovery budget; ending
 a turn in silence is producing nothing. When it had finished a reply begun after

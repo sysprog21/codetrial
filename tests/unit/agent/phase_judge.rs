@@ -200,3 +200,66 @@ fn kept_in_order_keeps_a_longest_run_rather_than_the_first_match() {
     assert_eq!(kept("a b", "a"), [0]);
     assert_eq!(kept("a", "b"), [] as [usize; 0]);
 }
+
+/// One turn is one transcript line, so a long answer can outrun the window by
+/// itself; the judge reads its end, still marked as the candidate's, whether or
+/// not something short was said after it.
+#[test]
+fn a_turn_longer_than_the_window_is_judged_by_its_end() {
+    let answer = format!(
+        "Candidate: opening-words {}closing-words",
+        "word ".repeat(PHASE_JUDGE_WINDOW_BYTES / 4)
+    );
+    for after in [None, Some("Interviewer: Okay.")] {
+        let mut lines = vec![answer.clone()];
+        lines.extend(after.map(str::to_string));
+        let window = spoken_tail(&lines, PHASE_JUDGE_WINDOW_BYTES);
+        let shown = window.lines().collect::<Vec<_>>();
+        assert_eq!(shown[0], EARLIER_OMITTED);
+        assert!(shown[1].starts_with("Candidate: "), "{after:?}");
+        assert!(shown[1].ends_with(" word closing-words"), "{after:?}");
+        assert_eq!(shown.get(2).copied(), after);
+        assert_eq!(
+            window.len(),
+            EARLIER_OMITTED.len() + PHASE_JUDGE_WINDOW_BYTES
+        );
+
+        let mut state = RuntimeState {
+            transcript: lines,
+            ..RuntimeState::default()
+        };
+        let prompt = take_phase_judge_window(&mut state, get_problem(None));
+        assert!(prompt.contains(&window), "{after:?}");
+        assert!(!prompt.contains("opening-words"), "{after:?}");
+    }
+
+    // With no room for any of its speech, the line goes whole.
+    let lines = [
+        "Candidate: hello".to_string(),
+        "Interviewer: Hi.".to_string(),
+    ];
+    assert_eq!(
+        spoken_tail(&lines, 17 + 12),
+        format!("{EARLIER_OMITTED}\nInterviewer: Hi.")
+    );
+}
+
+/// A platform marker stands for a turn's words, so one that does not fit whole
+/// is left out: its end alone would read as something the speaker said.
+#[test]
+fn a_marker_that_does_not_fit_is_left_out_whole() {
+    for (speaker, marker) in [
+        (CANDIDATE_SPEAKER, UNRECOGNIZED_TURN),
+        (INTERVIEWER_SPEAKER, CANCELLED_INTERVIEWER_OUTPUT),
+    ] {
+        let line = format!("{speaker}: {marker}");
+        let after = "Candidate: I use a map.".to_string();
+        let lines = [line.clone(), after.clone()];
+        let whole = line.len() + 1 + after.len() + 1;
+        assert_eq!(spoken_tail(&lines, whole), lines.join("\n"));
+        assert_eq!(
+            spoken_tail(&lines, whole - 1),
+            format!("{EARLIER_OMITTED}\n{after}")
+        );
+    }
+}

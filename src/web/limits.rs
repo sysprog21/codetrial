@@ -25,12 +25,6 @@ pub(crate) const TOKEN_BODY_READ_LIMIT: Duration = Duration::from_secs(10);
 /// What a stalled client is told on a route with nothing more to say.
 pub(crate) const BODY_TIMED_OUT: &str = "Request body timed out.";
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TokenBodyReadError {
-    TimedOut,
-    Rejected,
-}
-
 /// The body of a request nothing has authenticated yet, or a refusal to send
 /// as the answer: a stalled client is told it timed out and an oversized one
 /// that it sent too much, so neither holds the connection open.
@@ -58,22 +52,9 @@ pub(crate) async fn read_body_with(
     timed_out: &str,
     too_large: impl FnOnce() -> Response,
 ) -> Result<Bytes, Response> {
-    read_token_body(body, TOKEN_BODY_READ_LIMIT, max_bytes)
-        .await
-        .map_err(|error| match error {
-            TokenBodyReadError::TimedOut => error_response(StatusCode::REQUEST_TIMEOUT, timed_out),
-            TokenBodyReadError::Rejected => too_large(),
-        })
-}
-
-pub(crate) async fn read_token_body(
-    body: Body,
-    limit: Duration,
-    max_bytes: usize,
-) -> Result<Bytes, TokenBodyReadError> {
-    match tokio::time::timeout(limit, to_bytes(body, max_bytes)).await {
-        Err(_) => Err(TokenBodyReadError::TimedOut),
-        Ok(Err(_)) => Err(TokenBodyReadError::Rejected),
+    match tokio::time::timeout(TOKEN_BODY_READ_LIMIT, to_bytes(body, max_bytes)).await {
+        Err(_) => Err(error_response(StatusCode::REQUEST_TIMEOUT, timed_out)),
+        Ok(Err(_)) => Err(too_large()),
         Ok(Ok(body)) => Ok(body),
     }
 }
@@ -81,7 +62,7 @@ pub(crate) async fn read_token_body(
 /// The key is what the route can name a caller by. `/api/token` and
 /// `/api/login` are reachable without a credential, so they key on the address;
 /// replay ingestion runs behind `Owner` and keys on the account. The window is
-/// shared because all three buckets want the same minute.
+/// shared because every bucket wants the same minute.
 #[derive(Clone)]
 pub(crate) struct TokenRateLimit<K = IpAddr> {
     state: Arc<Mutex<RateLimitState<K>>>,

@@ -1318,21 +1318,17 @@ fn run_stopped(
     // this test instead of hanging the suite.
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = done.send(super::serve_with(
-            listener,
-            config,
-            setup,
-            Some(serving),
-            async {},
-            super::Bounds {
-                drain: None,
-                settle,
-            },
-        ));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let bounds = super::Bounds {
+            drain: None,
+            settle,
+        };
+        let served = super::run(listener, config, setup, Some(serving), async {}, bounds);
+        let _ = done.send(runtime.block_on(served));
     });
     let result = finished
         .recv_timeout(std::time::Duration::from_secs(30))
-        .expect("serve_with returned within its bounds");
+        .expect("the server returned within its bounds");
     let elapsed = began.elapsed();
     let _ = std::fs::remove_dir_all(&dir);
     let closed = dispatcher.closed.load(std::sync::atomic::Ordering::SeqCst);

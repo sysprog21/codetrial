@@ -153,6 +153,9 @@ fn mostly_non_latin(speech: &str) -> bool {
 /// what stops either reader from taking the opening as missing rather than
 /// dropped. Empty in, empty out: naming that case is the caller's, because a
 /// report says nothing about it and a restart has to.
+///
+/// A reader that then marks these lines read uses `spoken_tail` instead: a line
+/// dropped here would never be read.
 pub fn transcript_tail(lines: &[String], budget: usize) -> String {
     let start = tail_start(lines, budget);
     let mut kept = lines[start..]
@@ -168,6 +171,33 @@ pub fn transcript_tail(lines: &[String], budget: usize) -> String {
         }
         kept.insert(0, EARLIER_OMITTED);
     }
+    kept.join("\n")
+}
+
+/// `transcript_tail` for a reader that quotes a speaker: the newest line that
+/// does not fit whole gives its end to the room left, under its speaker's name,
+/// so a long answer is not lost to the short reply after it. A platform marker
+/// is left out instead: its end alone would read as the speaker's words.
+///
+/// A reader that marks what it was given as read uses this one.
+pub(crate) fn spoken_tail(lines: &[String], budget: usize) -> String {
+    let start = tail_start(lines, budget);
+    let Some(cut) = start.checked_sub(1).map(|at| &lines[at]) else {
+        return lines.join("\n");
+    };
+    let whole = &lines[start..];
+    let used = whole.iter().map(|line| line.len() + 1).sum::<usize>();
+    let speaker = cut.find(": ").map_or(0, |colon| colon + 2);
+    let room = (budget - used).saturating_sub(speaker + 1);
+    let ending = match &cut[speaker..] {
+        UNRECOGNIZED_TURN | CANCELLED_INTERVIEWER_OUTPUT => "",
+        speech => tail_within(speech, room),
+    };
+    let mut kept = vec![EARLIER_OMITTED.to_string()];
+    if !ending.is_empty() {
+        kept.push(format!("{}{ending}", &cut[..speaker]));
+    }
+    kept.extend_from_slice(whole);
     kept.join("\n")
 }
 

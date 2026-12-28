@@ -31,6 +31,15 @@ fn test_voice_is_served_as_wave_audio() {
     assert_eq!(&sample.data[8..12], b"WAVE");
 }
 
+/// None ships, but a `--web-dir` may hold a model of its own.
+#[test]
+fn a_model_in_the_web_directory_is_typed() {
+    for name in ["model.vrm", "model.glb"] {
+        let served = super::content_type(std::path::Path::new(name)).unwrap();
+        assert_eq!(served, "model/gltf-binary", "{name}");
+    }
+}
+
 /// Normalization is tested here rather than through a served request
 /// because a served request cannot see it. `embedded_file` matches keys
 /// exactly only in release; a debug or test build reads the same names off

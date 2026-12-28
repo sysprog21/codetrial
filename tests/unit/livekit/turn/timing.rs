@@ -350,10 +350,8 @@ fn tool_phase_includes_the_model_continuation_without_calling_it_execution() {
     let start = Instant::now();
     let mut timing = TurnTiming::default();
     timing.note_transcript(start);
-    timing.note_tool_request(start + ms(1_000));
     timing.note_tool_execution(start + ms(1_000), start + ms(1_400));
     timing.note_tool_response(start + ms(1_400), start + ms(1_420), true);
-    timing.note_tool_request(start + ms(1_500));
     timing.note_tool_execution(start + ms(1_500), start + ms(1_600));
     let summary = timing.note_audio(start + ms(2_000), true).unwrap();
     assert_eq!(summary.pre_tool, Some(ms(1_000)));
@@ -368,7 +366,7 @@ fn frozen_wait_survives_pcm_after_the_first_tool() {
     let mut timing = TurnTiming::default();
     timing.note_voice(start);
     timing.note_transcript(start + ms(10));
-    timing.note_tool_request(start + ms(100));
+    timing.note_tool_execution(start + ms(100), start + ms(100));
     timing.note_voice(start + ms(1_097));
     let summary = timing.note_audio(start + ms(1_100), true).unwrap();
     assert_eq!(summary.wait, Some(ms(1_100)));
@@ -408,11 +406,9 @@ fn wait_split_counts_only_tool_work_after_close_without_double_counting() {
     let mut timing = TurnTiming::default();
     timing.note_voice(start);
     timing.note_transcript(start + ms(100));
-    timing.note_tool_request(start + ms(1_400));
     timing.note_tool_execution(start + ms(1_400), start + ms(1_700));
     timing.note_activity_end(start + ms(1_500), None);
     timing.note_tool_response(start + ms(1_700), start + ms(1_800), true);
-    timing.note_tool_request(start + ms(2_250));
     timing.note_tool_execution(start + ms(2_250), start + ms(2_450));
     let summary = timing.note_audio(start + ms(3_000), true).unwrap();
     assert_eq!(summary.wait, Some(ms(3_000)));
@@ -433,7 +429,6 @@ fn wait_split_counts_only_tool_work_after_close_without_double_counting() {
 fn tool_intervals_are_clipped_to_the_wait_even_with_a_late_transcript() {
     let start = Instant::now();
     let mut timing = TurnTiming::default();
-    timing.note_tool_request(start + ms(100));
     timing.note_tool_execution(start + ms(100), start + ms(900));
     timing.note_transcript(start + ms(500));
     timing.note_activity_end(start + ms(800), None);
@@ -452,7 +447,6 @@ fn overlapping_tool_intervals_do_not_make_the_split_exceed_the_wait() {
     let start = Instant::now();
     let mut timing = TurnTiming::default();
     timing.note_transcript(start);
-    timing.note_tool_request(start + ms(100));
     timing.note_tool_execution(start + ms(100), start + ms(500));
     timing.note_tool_execution(start + ms(400), start + ms(700));
     timing.note_activity_end(start + ms(250), None);
@@ -497,7 +491,6 @@ fn native_interruption_starts_a_fresh_wait_after_frozen_tool_work() {
     timing.note_voice(start);
     timing.note_transcript(start + ms(10));
     timing.note_activity_end(start + ms(100), Some(ms(40)));
-    timing.note_tool_request(start + ms(200));
     timing.note_tool_execution(start + ms(200), start + ms(300));
     timing.note_activity_start(start + ms(350));
     timing.note_voice(start + ms(400));

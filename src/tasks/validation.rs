@@ -187,12 +187,9 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
         let names = names
             .as_array()
             .ok_or_else(|| invalid("invalid parameter names"))?;
-        let mut seen = HashSet::new();
-        for item in names {
-            let item = name(item)?;
-            if !seen.insert(item) {
-                return Err(invalid("duplicate parameter names"));
-            }
+        let names = names.iter().map(name).collect::<Result<Vec<_>, _>>()?;
+        if repeats(names) {
+            return Err(invalid("duplicate parameter names"));
         }
     }
     for key in ["paramTypes", "argTypes", "constructorArgTypes"] {

@@ -11,7 +11,7 @@ use super::turn_taking::{thinking_owes_context, thinking_resume, with_thinking_d
 use super::{
     DataEventResult, INTERVIEWER_SPEAKER, InterviewLoop, LanguageChoiceContext,
     LifecycleTransition, MAX_INTEGRITY_EVENTS, ROUND_TRANSITION_SKEW, RuntimeState, SincePrevious,
-    TIME_WARNING_S, TestSource, analyze_code, behavioral_time_warning, changed_excerpt,
+    TIME_WARNING_S, TestRecord, TestSource, analyze_code, behavioral_time_warning, changed_excerpt,
     early_follow_up_due, format_test_run_for_reaction, integrity_hash, language_choice,
     observe_code, python_truthy, round_skipped, round_started, sanitize_integrity_event,
     sanitize_test_run, spoken_language, test_reaction_due, test_results_reaction,
@@ -610,10 +610,13 @@ fn apply_test_results(
     // A setup error the candidate can fix, a compile error above all, says the
     // code on screen does not run, whatever an earlier run of nearly the same
     // code showed: one deleted brace is under the change bound. An outage says
-    // nothing about the code, so it keeps the credit.
-    if let Some((_, language)) = submitted
-        && setup_error
-        && !outage
+    // nothing about the code, so it keeps the credit, and so does a late
+    // failure of code since taken back, when what is on screen is what ran.
+    let broken = submitted.filter(|_| setup_error && !outage);
+    let undone = broken.is_some_and(|ran| ran != (&*state.code, &*state.language))
+        && super::tested_code_is_exact(state);
+    if let Some((_, language)) = broken
+        && !undone
         && state
             .tested_code
             .as_ref()
@@ -637,7 +640,6 @@ fn apply_test_results(
     // The cooldown keeps back-to-back runs from being narrated twice, but a run
     // that makes Test recordable is the one reaction that has to be heard: the
     // checklist must advance even when the interviewer says nothing.
-    let record = super::test_record_after_run(state, credited);
     let was_complete = super::coding_round_complete(state);
     let recorded = super::reconcile_received_test(state, receipt_timestamp_ms);
 
@@ -686,15 +688,16 @@ fn apply_test_results(
     // screen, and inviting a trace there invites a record the gate refuses.
     // Past the gate of a coding-only session an outage is still not the
     // candidate's to diagnose, so it continues from the credited run instead; a
-    // compile error keeps the setup-error reaction. Anywhere else an outage in
-    // the language on screen is named as the platform's, without the trace that
-    // only an open Test may stand on.
+    // compile error keeps the setup-error reaction, unless the code it is about
+    // has been taken back. Anywhere else an outage in the language on screen is
+    // named as the platform's, without the trace that only an open Test may
+    // stand on.
     let uncredited = || {
         uncredited_test_results_reaction(&summary, excerpt.as_deref(), state, recorded.is_some())
     };
     let mut reply = if trace_open {
         test_runner_unavailable_reaction(&summary, excerpt.as_deref())
-    } else if outage && super::coding_continues_past_gate(state) {
+    } else if undone || outage && super::coding_continues_past_gate(state) {
         uncredited()
     } else if outage && super::runner_unavailable_on_screen(state) {
         test_runner_outage_reaction(&summary, excerpt.as_deref())
@@ -707,6 +710,17 @@ fn apply_test_results(
         // "every one passed, move to Optimizations".
         uncredited()
     } else {
+        // Credited but neither recorded now nor before: the candidate has typed
+        // past the code that ran.
+        let record = if recorded.is_some() {
+            TestRecord::Record
+        } else if !super::phases_evidenced(state, &[super::FrameworkPhase::Test])
+            && super::code_written(state)
+        {
+            TestRecord::RunAgain
+        } else {
+            TestRecord::Settled
+        };
         test_results_reaction(
             &summary,
             all_passed,

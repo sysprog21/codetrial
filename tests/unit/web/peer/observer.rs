@@ -818,7 +818,7 @@ async fn observation_with_provider()
         config,
         session,
         audio: Arc::new(Mutex::new(None)),
-        origin_epoch: 1000,
+        origin_millis: 1_000_000,
         maximum_ms: u64::MAX,
         segments: vec![],
         bytes: 0,

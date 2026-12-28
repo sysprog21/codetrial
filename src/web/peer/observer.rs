@@ -461,7 +461,7 @@ struct Observation {
     config: PeerObserverConfig,
     session: Session,
     audio: AudioSlot,
-    origin_epoch: i64,
+    origin_millis: u64,
     maximum_ms: u64,
     segments: Vec<record::Segment>,
     bytes: usize,
@@ -519,11 +519,18 @@ impl Observation {
         }
         let config = self.config.clone();
         let id = self.session.id.clone();
-        let started =
-            self.origin_epoch + i64::try_from(chunk.elapsed_ms / 1000).unwrap_or(i64::MAX);
-        let ended =
-            started + i64::try_from(chunk.samples.len() / capture::SAMPLE_RATE).unwrap_or(i64::MAX);
-        let round = self.stored_round(started, ended).await;
+
+        // Seconds are cut last, so the fractions of the origin, the chunk's
+        // offset and its length carry between them.
+        let started_ms = self.origin_millis.saturating_add(chunk.elapsed_ms);
+        let length_ms = chunk.samples.len() * 1000 / capture::SAMPLE_RATE;
+        let started = epoch_seconds(started_ms);
+        let ended_ms = started_ms.saturating_add(length_ms as u64);
+        let ended = epoch_seconds(ended_ms);
+
+        // By its last instant, not its end: a round can start at the end.
+        let last = epoch_seconds(ended_ms.saturating_sub(1));
+        let round = self.stored_round(started, last).await;
         jobs.spawn(async move {
             let data=STANDARD.encode(capture::wav(&chunk.samples));
             let output=crate::gemini::generate_peer_content(&config,
@@ -808,7 +815,7 @@ async fn run(
         config,
         session,
         audio,
-        origin_epoch,
+        origin_millis,
         maximum_ms,
         segments: vec![],
         bytes: 0,

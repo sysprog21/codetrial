@@ -852,6 +852,7 @@ fn a_defense_is_admitted_with_its_attempt_and_examined_by_jim() {
     let asked = crate::tasks::report::prompt(&session);
     assert!(asked.contains(r#"{"kind": "turn", "id": "turn-3"}"#));
     assert!(asked.contains(&serde_json::to_string(&items).unwrap()));
+    assert_eq!(asked.matches("unresolvedTurnIds of a check").count(), 1);
     let validate = |value: Value| crate::tasks::report::validate(&session, &value, "");
     validate(review(json!(rows))).unwrap();
 

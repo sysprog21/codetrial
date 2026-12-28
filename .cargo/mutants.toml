@@ -1,7 +1,7 @@
 # Functions the mutation gate cannot judge, because `cargo test` cannot reach
 # them. Matched against the mutant names that `cargo mutants --list` prints.
 #
-# EXCLUSIONS: 106
+# EXCLUSIONS: 104
 #
 # That number is checked by `scripts/test.sh`, so adding an entry means editing
 # this line too. The point is not the count, it is that the list only ever grows
@@ -254,12 +254,6 @@
 # handed is `content_request` and the two generation configs, and what it reads
 # out is `gemini_text`; all three are tested in tests/unit/gemini.rs.
 #
-# `generate_interim_review` is that transport with the interim config and its
-# own deadline around it, so `Ok(String::new())` -- an empty note -- looks the
-# same from outside as a call nobody made. The same case as `generate_report`,
-# one layer down. What comes back is bounded and stored by
-# `record_interim_notes`, which is tested.
-#
 # `end_through_control` is the two lines the server deadline and the
 # interviewer's own ending share: it builds an `end_interview` packet and hands
 # it to `handle_data_packet`, which is already in this list for taking a
@@ -309,10 +303,7 @@
 # packets wait for it (`settles_phase_judge`, `defers_round_transition`,
 # `parked_transition_ready`), what the interviewer is told
 # (`phase_judgment_note`), and what the page is owed
-# (`framework_progress_unpublished`). `generate_phase_judgment_with_keys` only
-# builds the Google URL and hands the judge's system instruction to the request
-# `judgment_at` builds the same way, which is tested against a
-# local server; reaching the real one needs a live key.
+# (`framework_progress_unpublished`).
 #
 # `play_tool_ack` is the room's half of the tool-round acknowledgement: it
 # queues the clip on the live `GeminiEventContext` and stamps the trace, so
@@ -322,7 +313,7 @@
 # `ReplyLatency::tool_ack`; all three are tested, and the
 # browser check with `CODETRIAL_GEMINI_TOOL_ACK` set is what heard it.
 # `tool_ack_clip` only names the Google URL for `tool_ack_clip_at`, which is
-# tested against a local server, as `generate_phase_judgment_with_keys` does.
+# tested against a local server.
 #
 # `log` in the latency module and `log_first_frame` beside the output worker
 # only write a line to stderr; `()` leaves nothing a test can read. What the
@@ -453,7 +444,6 @@ exclude_re = [
     "leave_room",
     "publish_interviewer_state",
     "generate_content_once",
-    "generate_interim_review",
     "end_through_control",
     "spend_deferred_restart",
     "maybe_refresh_context",
@@ -474,7 +464,6 @@ exclude_re = [
     "finish_phase_judgment",
     "settle_phase_judge",
     "flush_framework_progress",
-    "generate_phase_judgment_with_keys",
     "play_tool_ack",
     "replace tool_ack_clip ->",
     "livekit/turn/latency\\.rs:.*replace log with \\(\\)$",

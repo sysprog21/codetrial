@@ -2,9 +2,9 @@
 //
 // The recording template is the one page in this repo nobody looks at while it
 // runs: Egress opens it in a headless Chrome and the first evidence a person
-// gets is an MP4 of whatever it rendered. Nothing here can execute it, so these
-// read the page and its script as text, the same tripwire bargain the other
-// browser tests make.
+// gets is an MP4 of whatever it rendered. These read the page and its script as
+// text, the same tripwire bargain the other browser tests make;
+// recording-page.test.js drives the script against a room.
 //
 // What actually proves the template works is the credentialed Egress run
 // against a real room (scripts/recording-integration.sh, phase media). These
@@ -204,66 +204,12 @@ test("recording-template readiness", () => {
     "the marker starts not ready, because the page starts empty",
   );
 
-  const body = withoutComments(functionBody(script, "markReady"));
-  assert.ok(
-    body.includes("if (started || !cameraAttached || !bootstrapped) return;"),
-    "the marker moves once, and only when there is something worth recording",
-  );
-  assert.ok(body.includes('nodes.ready.dataset.ready = "true";'));
-  // The console, not a callback. Egress watches Chrome's console output for
-  // these two exact strings, so a page that called an injected function would
-  // never start the recording it was loaded for.
-  assert.ok(
-    body.includes('console.log("START_RECORDING")'),
-    "the recorder is told, through the console, when the page is worth recording",
-  );
+  // The console, not a callback. Egress watches Chrome's console output, so a
+  // page that called an injected function would never start the recording it was
+  // loaded for.
   assert.ok(
     !/window\.START_RECORDING/.test(code),
     "there is no injected callback to wait for",
-  );
-
-  // The rule that matters: readiness follows the candidate's camera being
-  // attached, not merely the room being joined. A frame recorded before that is
-  // a frame of an empty layout, and nothing downstream can tell.
-  const attach = withoutComments(functionBody(script, "attachCandidate"));
-  assert.ok(attach.includes("track.attach(nodes.candidateVideo)"));
-  assert.ok(attach.includes("markReady()"));
-
-  // One way in. A subscription handler that attached whatever camera arrived
-  // would make "the candidate" mean "whoever published video first".
-  const subscribed = withoutComments(functionBody(script, "connect"));
-  assert.ok(
-    !/attachCandidate\(/.test(subscribed),
-    "the subscription handler goes through the selector, not straight to the element",
-  );
-  assert.ok(subscribed.includes("refreshCandidate(room)"));
-  assert.ok(
-    !/markReady\(\)/.test(withoutComments(functionBody(script, "connect"))),
-    "connecting is not readiness",
-  );
-
-  assert.ok(
-    code.includes('console.log("END_RECORDING")'),
-    "a room that ended must not leave the job running until the provider's timeout",
-  );
-  const gone = withoutComments(functionBody(script, "connect"));
-  assert.ok(
-    /track\.detach\(\)/.test(gone),
-    "a candidate who left must not be recorded as a frozen last frame",
-  );
-  assert.ok(
-    /element === nodes\.candidateVideo/.test(gone),
-    "the camera element is the layout's: removing it leaves a rejoining candidate nothing to attach to",
-  );
-  assert.ok(
-    /cameraAttached = false;/.test(gone),
-    "and a camera that left before readiness must not still count as one",
-  );
-  assert.ok(
-    /cameraAttached = false;\s*[\s\S]{0,400}?refreshCandidate\(room\);/.test(
-      gone,
-    ),
-    "then ask again: a republished camera is already on that element and the old track's detach clears it",
   );
 });
 
@@ -303,15 +249,6 @@ test("recording-bootstrap snapshot-first", () => {
 });
 
 test("recording-bootstrap late-join", () => {
-  // A recorder that starts after the interview began gets the state of the
-  // interview, not the keystrokes that produced it. That is what the snapshot
-  // is, and this page must not paint before it has one.
-  const ready = withoutComments(functionBody(script, "markReady"));
-  assert.ok(
-    ready.includes("!cameraAttached || !bootstrapped"),
-    "readiness waits for both the camera and the replay",
-  );
-
   const pump = withoutComments(functionBody(script, "pumpReplay"));
   assert.ok(
     /replayClosed = true;\s*bootstrapped = true;/.test(pump),
@@ -394,18 +331,12 @@ test("recording-bootstrap ordering", () => {
     "the candidate's own code is rendered as text; markup in it would be markup in the recording",
   );
   assert.ok(
-    apply.includes("nodes.code.textContent = payload.code"),
-    "and the editor panel is written as text",
-  );
-
-  // Whiteboards replace the editor; auxiliary examples keep it visible.
-  assert.ok(
-    apply.includes("nodes.board.hidden = false") &&
-      apply.includes('nodes.code.hidden = payload.surface !== "example"'),
-    "only the standalone whiteboard replaces the code panel",
-  );
-  assert.ok(
-    apply.includes("applyOp(board, op)") && apply.includes("drawBoard("),
+    apply.includes("applyOp(board, op)") &&
+      apply.includes("painter.paint(") &&
+      code.includes("const painter = createBoardPainter()") &&
+      /import \{[^}]*\bcreateBoardPainter\b[^}]*\} from "\/whiteboard\.js"/.test(
+        code,
+      ),
     "the drawing is rebuilt from the operations with the module the candidate drew on",
   );
 });
@@ -735,24 +666,6 @@ test("recording-template identity rules", () => {
     /import \{[^}]*\bisAgent\b[^}]*\} from "\/lib\.js"/.test(script),
     "the agent rule is imported, not restated",
   );
-
-  const candidate = withoutComments(functionBody(script, "findCandidate"));
-  assert.ok(candidate.includes("!isAgent(participant)"));
-  assert.ok(candidate.includes("!isRecorder(participant)"));
-  assert.ok(
-    candidate.includes("publishesCamera(participant)"),
-    "the candidate is the one publishing a camera, which is what makes this by elimination",
-  );
-
-  const camera = withoutComments(functionBody(script, "publishesCamera"));
-  assert.ok(
-    camera.includes("window.LivekitClient.Track.Source.Camera"),
-    "source, not kind: a screen share is video too, and it is not a face",
-  );
-
-  const recorder = withoutComments(functionBody(script, "isRecorder"));
-  assert.ok(recorder.includes("permissions?.hidden"));
-  assert.ok(recorder.includes('identity?.startsWith("EG_")'));
 
   // The credential comes from the query string and nothing here reasons about
   // its lifetime: Egress mints the join token, CodeTrial does not.

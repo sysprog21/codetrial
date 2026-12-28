@@ -1224,15 +1224,7 @@ fn report_with_integrity_events(
         // deadline was then recorded as having run out of time.
         object.insert("endReason".to_string(), serde_json::json!(reason));
         let star_complete = state.behavioral_round_started
-            && crate::agent::phases_evidenced(
-                state,
-                &[
-                    crate::agent::FrameworkPhase::Situation,
-                    crate::agent::FrameworkPhase::Task,
-                    crate::agent::FrameworkPhase::Action,
-                    crate::agent::FrameworkPhase::Result,
-                ],
-            );
+            && crate::agent::phases_evidenced(state, &crate::agent::FrameworkPhase::STAR);
         object.insert("rounds".to_string(), serde_json::json!([
             {"kind":"coding","budgetMin": state.coding_minutes, "status": if coding_gate { "complete" } else { "incomplete" }},
             {"kind":"behavioral","budgetMin": state.behavioral_minutes, "status": if state.interview_loop == crate::agent::InterviewLoop::CodingOnly { "not_configured" } else if star_complete { "complete" } else if state.behavioral_round_started { "started" } else { "skipped" }}

@@ -202,6 +202,22 @@ fn opt_out_expires_requests_and_room_cleanup_is_claimed_once() {
     assert!(cleanup_candidates(&a, 1000).unwrap().is_empty());
 }
 
+/// Settings no build can read any more do not keep a waiting room open, nor
+/// stop the sweep that would close every other one.
+#[test]
+fn a_listing_with_unreadable_settings_still_gives_up_its_room() {
+    let a = memory_accounts();
+    let host = available(&a, 1, 100);
+    available(&a, 2, 100);
+    a.wrote(
+        "UPDATE peer_availability SET settings_json='unreadable' WHERE availability_id=?1",
+        [&host.id],
+    )
+    .unwrap();
+    let rooms = cleanup_candidates(&a, 100 + AVAILABILITY_TTL_SECONDS).unwrap();
+    assert_eq!(rooms.len(), 2);
+}
+
 #[test]
 fn abandoned_confirmed_pair_releases_its_bound_room_after_ten_minutes() {
     let a = memory_accounts();
@@ -308,7 +324,7 @@ fn a_member_entering_a_private_session_disappears_from_discovery() {
         cleanup_candidates(&a, 102)
             .unwrap()
             .iter()
-            .any(|row| row.id == host.id)
+            .any(|(id, _, _)| *id == host.id)
     );
 }
 

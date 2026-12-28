@@ -1,5 +1,6 @@
 // Pure browser state: progress and deadlines come only from server snapshots.
 import { formatTime } from "./lib.js";
+import { DIMENSION_LABELS } from "./task-review.js";
 
 export function acceptTaskState(previous, incoming) {
   if (
@@ -184,12 +185,7 @@ export function taskReviewForDisplay(value) {
   // ratings to check.
   if (["invalid", "interrupted"].includes(assessment?.outcome?.outcome))
     return value;
-  const dimensions = [
-    "reasoningParticipation",
-    "implementationOwnership",
-    "testingAndDiagnosis",
-    "revisionAndImprovement",
-  ];
+  const dimensions = Object.keys(DIMENSION_LABELS);
   if (
     !assessment?.dimensions ||
     Object.keys(assessment.dimensions).length !== dimensions.length ||

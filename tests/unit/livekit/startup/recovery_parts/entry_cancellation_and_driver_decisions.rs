@@ -1183,6 +1183,7 @@ async fn a_replacement_reads_a_queued_return_before_judging_an_absence() {
             let judged = driver.wait(std::future::ready(())).await;
             assert_eq!(judged.is_ok(), survives, "{returned_after:?}");
             assert_eq!(driver.loops.presence.left_at.is_none(), survives);
+            assert_eq!(driver.loops.startup_sync_pending, survives);
             assert_eq!(
                 matches!(driver.terminal, Some(Terminal::Absent)),
                 !survives,
@@ -1192,6 +1193,36 @@ async fn a_replacement_reads_a_queued_return_before_judging_an_absence() {
         .await;
         rig.finish().await;
     }
+}
+
+/// No watch tick runs once the interview ends, so the report itself has to pick
+/// up a review of a pause that finished since the last one.
+#[tokio::test]
+async fn a_review_finished_since_the_last_tick_reaches_the_report() {
+    let mut rig = Rig::new("ws://127.0.0.1:9/".into()).await;
+    let mut paused = RuntimeState {
+        transcript: vec![
+            "Candidate: next step".into();
+            crate::livekit::turn::INTERIM_MIN_NEW_TURNS
+        ],
+        ..Default::default()
+    };
+    let idle = Instant::now()
+        + crate::livekit::turn::INTERIM_COOLDOWN
+        + crate::livekit::turn::INTERIM_IDLE;
+    rig.turn
+        .activity
+        .start_due_interim_review(&mut paused, idle, |_| {
+            tokio::spawn(async { "- stated the invariant".to_owned() })
+        });
+    tokio::task::yield_now().await;
+    let frozen = rig
+        .on_room(async |room, context, _, interview| {
+            crate::livekit::packets::finish_assessment(room, context, interview).await
+        })
+        .await;
+    assert!(frozen.prompt.contains("stated the invariant"));
+    rig.finish().await;
 }
 
 /// Only a checkpoint taken after the listening note reached Gemini holds it, so

@@ -20,7 +20,10 @@ cleanup()
     fi
     rm -r "$TMP" 2> /dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Anything that serves `web/` needs the fetched vendor binaries, and this script
 # launches its own server rather than going through the Makefile. Without this a

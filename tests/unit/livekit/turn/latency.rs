@@ -594,6 +594,7 @@ fn queued_end_restores_a_pending_prompt_over_trailing_microphone_frames() {
     let record = trace.audio(ms(start, 500)).unwrap();
     assert_eq!(record["origin"], "prompt");
     assert_eq!(record["elapsed_ms"], 300);
+    assert_eq!(record["provider_voice_end_ms"], 90);
 }
 
 #[test]
@@ -777,7 +778,7 @@ fn a_long_utterance_keeps_a_bounded_input_history() {
     for frame in 0..6_000 {
         latency.voice(start + Duration::from_millis(frame * 10));
     }
-    let held = latency.trace.as_ref().unwrap().inputs.len();
+    let held = latency.trace.as_ref().unwrap().asked.inputs.len();
     assert!(held <= INPUT_PRUNE_AT, "{held}");
     let last = start + Duration::from_millis(59_990);
     let record = latency.audio(last + Duration::from_millis(500)).unwrap();
@@ -841,7 +842,7 @@ fn consecutive_voiced_frames_save_no_milestone_snapshots() {
     for frame in 1..100 {
         trace.voice(ms(start, frame * 10));
     }
-    assert!(trace.trace.as_ref().unwrap().saved.is_empty());
+    assert!(trace.trace.as_ref().unwrap().asked.saved.is_empty());
 }
 
 /// Speech after a platform prompt saves what the prompt had seen, so output
@@ -1059,8 +1060,8 @@ fn an_end_at_the_origin_instant_is_not_also_given_to_the_superseded_utterance() 
     trace.voice(start);
     trace.voice_start();
     trace.voice_end(start);
-    let current = trace.trace.as_ref().unwrap();
-    assert_eq!(current.voice_end, Some(start));
+    let current = &trace.trace.as_ref().unwrap().asked;
+    assert_eq!(current.marks.voice_end, Some(start));
     assert!(
         current
             .saved
@@ -1095,7 +1096,7 @@ fn a_queued_end_at_the_pending_instant_is_not_given_to_the_superseded_utterance(
     trace.voice_start();
     trace.voice_end(ms(start, 100));
     let pending = trace.pending.as_ref().unwrap();
-    assert_eq!(pending.voice_end, Some(ms(start, 100)));
+    assert_eq!(pending.marks.voice_end, Some(ms(start, 100)));
     assert!(
         pending
             .saved
@@ -1459,6 +1460,7 @@ fn a_reply_already_answered_is_not_owed_to_a_later_episode() {
 }
 
 include!("latency_parts/mic_mapping_and_mic_gaps.rs");
+include!("latency_parts/queued_transcripts.rs");
 
 #[test]
 fn observation_clock_pairs_bound_sampling_and_rounding_on_one_anchor() {

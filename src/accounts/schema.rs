@@ -5,7 +5,7 @@ use std::path::Path;
 /// Bumped whenever a migration is added below. SQLite carries it in the file
 /// header, so an existing database announces which migrations it has already
 /// run instead of quietly keeping an old shape behind `IF NOT EXISTS`.
-pub const ACCOUNT_SCHEMA_VERSION: i64 = 16;
+pub const ACCOUNT_SCHEMA_VERSION: i64 = 17;
 
 /// Migrations in order, each one taking the database from index `n` to `n + 1`.
 /// Append, never edit: an entry that has already run somewhere will not run
@@ -31,6 +31,7 @@ const ACCOUNT_MIGRATIONS: &[&str] = &[
     ),
     INDEX_PEER_SESSIONS_BY_CREATOR,
     ADD_DRIVE_DELIVERY_COLUMNS,
+    INDEX_REPLAY_EVENTS_BY_SIZE,
 ];
 
 pub fn initialize_account_database(path: &Path) -> rusqlite::Result<()> {
@@ -532,6 +533,14 @@ const ALLOW_BOARD_REPLAY_EVENTS: &str = "
 
         CREATE INDEX IF NOT EXISTS replay_events_by_interview_and_kind
             ON replay_events(interview_id, kind, seq);
+";
+
+/// The replay ceiling adds up one interview's `bytes` on every batch. Without
+/// this the sum read every event's row, payload included, so each batch cost
+/// more than the one before it.
+const INDEX_REPLAY_EVENTS_BY_SIZE: &str = "
+        CREATE INDEX IF NOT EXISTS replay_events_by_interview_and_bytes
+            ON replay_events(interview_id, bytes);
 ";
 
 /// The work outstanding between a finished recording and a delivered one.

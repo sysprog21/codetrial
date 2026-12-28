@@ -26,7 +26,6 @@ use super::{AppState, json_response};
 pub(crate) const RELEASE_PAGE: &str = "https://github.com/sysprog21/codetrial/releases/tag/latest";
 
 const RELEASE_PATH: &str = "/repos/sysprog21/codetrial/releases/tags/latest";
-const DEFAULT_API_BASE: &str = "https://api.github.com";
 
 /// How long one answer serves every tab. The lobby asks when it loads and on
 /// the hour, so this is what bounds reloads and a row of open tabs: at most six
@@ -116,7 +115,7 @@ pub(crate) async fn update_handler(State(state): State<AppState>) -> Response {
         .config
         .github_api_base_url
         .as_deref()
-        .unwrap_or(DEFAULT_API_BASE);
+        .unwrap_or(super::auth::DEFAULT_API_BASE);
     let latest = state.latest_release.commit(api_base).await;
     json_response(StatusCode::OK, answer(current, latest.as_deref()))
 }

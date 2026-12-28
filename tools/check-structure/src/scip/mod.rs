@@ -6,7 +6,7 @@ mod protobuf;
 mod symbol;
 
 pub use protobuf::Malformed;
-pub use symbol::{Impl, Kind, Place, Symbol};
+pub use symbol::{Impl, Kind, Path, Place, Symbol};
 
 use std::borrow::Cow;
 

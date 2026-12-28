@@ -2266,11 +2266,6 @@ pub(super) fn cut_off_for_hold(
     probes.latency.close(Boundary::Held, now);
 }
 
-/// The decision and its effect, with no room in sight so a test can reach it.
-/// Returns how much queued speech was thrown away, which both decides whether
-/// the agent state attribute needs republishing and is the number worth
-/// logging: it is exactly the delay the candidate would otherwise have sat
-/// through before hearing an answer.
 /// Ends a turn that will not finish: drops what is queued and hands the floor
 /// back. Returns how much speech was thrown away.
 ///

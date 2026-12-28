@@ -114,7 +114,7 @@ pub(crate) async fn start_recording_handler(
 
     let begun = {
         let accounts = Arc::clone(&accounts);
-        let recorder = recorder.clone();
+        let recorder = Arc::clone(&recorder);
         let interview_id = interview_id.clone();
         let recording_id = recording_id.clone();
         blocking(move || {

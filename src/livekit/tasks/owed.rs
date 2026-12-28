@@ -7,8 +7,6 @@ use tokio::time::Instant;
 /// Where a request stands with the sockets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Standing {
-    /// Asks for no reply, so it is owed only until a socket has it.
-    Notice,
     /// No socket has been sent it.
     Queued,
     /// Sent, and no reply to it was heard.
@@ -33,6 +31,9 @@ struct Request {
 #[derive(Default)]
 pub(super) struct Owed {
     requests: VecDeque<Request>,
+    /// What Jim is only to be told, oldest first, until a socket has it. Kept
+    /// apart from the requests, as no reply is waited for.
+    notices: Vec<String>,
     /// Since when a reply has been owed, to a request or to a turn, with
     /// nothing back from the socket.
     since: Option<Instant>,
@@ -44,9 +45,28 @@ impl Owed {
         self.push(text, Standing::Queued);
     }
 
-    /// Keeps something Jim is only to be told until a socket is open.
+    /// Keeps something Jim is only to be told until it can be sent.
     pub(super) fn queue_notice(&mut self, text: String) {
-        self.push(text, Standing::Notice);
+        self.notices.push(text);
+    }
+
+    /// The notices still to be sent, as one text.
+    pub(super) fn notices(&self) -> Option<String> {
+        (!self.notices.is_empty()).then(|| self.notices.join("\n"))
+    }
+
+    /// `request` with the notices still to be sent ahead of it, so Jim never
+    /// hears a request before what came first.
+    pub(super) fn after_notices(&self, request: String) -> String {
+        match self.notices() {
+            Some(notices) => format!("{notices}\n{request}"),
+            None => request,
+        }
+    }
+
+    /// A socket has the notices, or a kept request carries them.
+    pub(super) fn notices_passed_on(&mut self) {
+        self.notices.clear();
     }
 
     /// Keeps a request the socket was just sent. One it already owed keeps its
@@ -79,14 +99,17 @@ impl Owed {
         self.mark(Standing::Covered);
     }
 
-    /// Moves every request to `standing`. A notice stays one: it asks for no
-    /// reply, whatever the socket does.
+    /// Moves every request to `standing`.
     fn mark(&mut self, standing: Standing) {
         for request in &mut self.requests {
-            if request.standing != Standing::Notice {
-                request.standing = standing;
-            }
+            request.standing = standing;
         }
+    }
+
+    /// The learner spoke over the reply, so it did not finish and answered
+    /// nothing but the request it began on.
+    pub(super) fn cut_short(&mut self) {
+        self.mark(Standing::Asked);
     }
 
     /// The socket produced something other than a turn's completion.
@@ -132,9 +155,7 @@ impl Owed {
     }
 
     pub(super) fn owes_reply(&self) -> bool {
-        self.requests
-            .iter()
-            .any(|request| request.standing != Standing::Notice)
+        !self.requests.is_empty()
     }
 
     /// What a replacement socket is sent, one turn each. A request an earlier
@@ -150,12 +171,13 @@ impl Owed {
         })
     }
 
-    /// A replacement socket has been sent every one of `turns`, and owes a
-    /// reply to those that ask for one and to any `speech` it was told of.
-    pub(super) fn sent_all(&mut self, speech: bool) {
-        self.requests
-            .retain(|request| request.standing != Standing::Notice);
+    /// A replacement socket has been sent every one of `turns`. With no
+    /// `reply_due`, to those or to speech, it was sent the notices instead.
+    pub(super) fn sent_all(&mut self, reply_due: bool) {
+        if !reply_due {
+            self.notices_passed_on();
+        }
         self.mark(Standing::Asked);
-        self.since = (speech || self.owes_reply()).then(Instant::now);
+        self.since = reply_due.then(Instant::now);
     }
 }

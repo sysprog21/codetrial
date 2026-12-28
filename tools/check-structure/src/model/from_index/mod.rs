@@ -14,7 +14,7 @@ use crate::Error;
 use crate::model::{
     File, FileId, Item, ItemId, ItemKind, Model, NodeId, NodeKind, Reference, Tree, Wrapper,
 };
-use crate::scip::{Document, Impl, Index, Kind, Occurrence, Place, Range, Symbol};
+use crate::scip::{Document, Impl, Index, Kind, Occurrence, Path, Place, Range, Symbol};
 use crate::source::{Access, ImplBlock, Plain, Source};
 use crate::workspace::{Package, Workspace};
 use blocks::Blocks;
@@ -44,6 +44,8 @@ struct Builder<'a> {
     /// The package of each target's root file.
     target_roots: HashMap<&'a str, NodeId>,
     symbols: HashMap<&'a str, Named>,
+    /// What `symbols` names, once for all the targets that compile it.
+    paths: HashMap<Path<'a>, ItemId>,
     /// Where each item that is not a module is written, as its symbol says.
     places: HashMap<ItemId, Place<'a>>,
     functions: HashSet<ItemId>,
@@ -93,6 +95,7 @@ impl<'a> Builder<'a> {
             packages: HashMap::new(),
             target_roots: HashMap::new(),
             symbols: HashMap::new(),
+            paths: HashMap::new(),
             places: HashMap::new(),
             functions: HashSet::new(),
             definitions: HashMap::new(),
@@ -394,9 +397,17 @@ impl<'a> Builder<'a> {
             return Ok(known);
         }
         let named = match parse(text)? {
-            Some(symbol) => self
-                .new_item(&symbol)
-                .map_or(Named::Outside(symbol.kind()), Named::Item),
+            Some(symbol) => {
+                let path = symbol.path();
+                let known = self.paths.get(&path).copied();
+                match known.or_else(|| self.new_item(&symbol)) {
+                    Some(item) => {
+                        self.paths.insert(path, item);
+                        Named::Item(item)
+                    }
+                    None => Named::Outside(symbol.kind()),
+                }
+            }
             None => Named::Local,
         };
         self.symbols.insert(text, named);
@@ -549,8 +560,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The modules declared `#[cfg(test)] mod name;` or the like, whatever
-    /// their names, and declared no other way outside test targets. SCIP's
-    /// symbols name a package, not a target, so a module one target builds
+    /// their names, and declared no other way outside test targets. The model's
+    /// modules belong to a package, not a target, so a module one target builds
     /// only for tests and another builds for itself is not test code.
     fn built_for_tests(&self) -> HashSet<NodeId> {
         let mut for_tests = HashSet::new();
@@ -706,7 +717,7 @@ mod tests {
     fn a_definition_is_the_files_module_and_a_reference_only_over_its_text_at_a_root() {
         let module = |range, definition| Occurrence {
             range,
-            symbol: "rust-analyzer cargo p 0.1.0 crate/",
+            symbol: "rust-analyzer cargo p 0.1.0 lib/",
             definition,
             enclosing: definition.then_some(range),
         };

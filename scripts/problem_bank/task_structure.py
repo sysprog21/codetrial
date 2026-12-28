@@ -7,7 +7,7 @@ and CodeTrial never does."""
 import re
 import sys
 
-from .bank import STARTER_LANGS
+from .bank import DEFAULT_ORIGIN, STARTER_LANGS, origin_of
 
 CHECKERS = {
     "exact",
@@ -165,11 +165,11 @@ def structural(problem, judge, variant):
     if len(set(topics)) != len(topics):
         raise ValueError("duplicate topic")
     texts(problem.get("constraints"), 0, 16)
-    origin = problem.get("origin", "leetcode")
+    origin = origin_of(problem)
     if origin == "original":
         if "title" in problem or "examples" in problem:
             raise ValueError("original record has imported fields")
-    elif origin == "leetcode":
+    elif origin == DEFAULT_ORIGIN:
         text(problem.get("title"))
         if not isinstance(problem.get("examples"), list):
             raise ValueError("missing imported examples")

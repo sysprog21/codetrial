@@ -165,6 +165,9 @@ pub struct Check {
     /// the evidence that used it, not the whole check: an independent turn
     /// stays independent when a later turn on the same check follows a hint.
     pub turn_support: BTreeMap<String, Support>,
+    /// The turns that left the check unresolved since it was last covered, the
+    /// only ones a zero may cite.
+    pub unresolved_turn_ids: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -432,6 +435,7 @@ impl TaskSession {
                         revision_ids: Vec::new(),
                         turn_ids: Vec::new(),
                         turn_support: BTreeMap::new(),
+                        unresolved_turn_ids: BTreeSet::new(),
                     },
                 )
             })
@@ -941,20 +945,23 @@ impl TaskSession {
         self.record_check_with_support(id, state, revision_id, turn_id, None)
     }
 
-    /// Takes back a hint `granted` whose answer never reached Jim, as when
-    /// sending it failed: it neither counts nor caps its item's marks, and
-    /// the answer it was for may earn one again.
-    pub fn withdraw_defense_hint(&mut self, granted: &Value) {
-        let (Some(id), Some(item)) = (
-            granted["supportRequestId"].as_str(),
-            granted["item"].as_str(),
-        ) else {
+    /// Takes back a hint or follow-up `granted` whose answer never reached Jim,
+    /// as when sending it failed: a hint neither counts nor caps its item's
+    /// marks, and the answer it was for may earn one again; a follow-up is not
+    /// spent. An answer that granted neither is left alone.
+    pub fn withdraw_support(&mut self, granted: &Value) {
+        let Some(withdrawn) = granted["supportRequestId"]
+            .as_str()
+            .and_then(|id| self.support_opportunities.remove(id))
+        else {
             return;
         };
-        if self.support_opportunities.remove(id).is_none() {
+        if withdrawn.kind == Support::TargetedFollowup {
+            self.targeted_followups -= 1;
             return;
         }
-        if let Some(slot) = &self.task.preparation.defense {
+        if let (Some(slot), Some(item)) = (&self.task.preparation.defense, granted["item"].as_str())
+        {
             slot.take_back_hint(item);
         }
         self.answers_at_last_hint = None;
@@ -1157,6 +1164,11 @@ impl TaskSession {
         }
         let check = self.checks.get_mut(id).expect("checked above");
         check.state = state.expect("checked above");
+        if check.state == CheckState::Unresolved {
+            check.unresolved_turn_ids.insert(turn_id.to_owned());
+        } else {
+            check.unresolved_turn_ids.clear();
+        }
         if check.support == Support::None || support == Support::TargetedFollowup {
             check.support = support;
             check.support_request_id = support_request_id;

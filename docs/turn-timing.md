@@ -238,7 +238,8 @@ session with only disputed records likewise shows `unknown` for each flag
 A rejected floor line is counted under `floor` `rejected`, never as a rejected
 latency record. The recorder's
 `codetrial capture_incomplete family=floor` note is counted as `incomplete`,
-so totals beside it are only what was observed. The summary adds
+so totals beside it are only what was observed; a `family=latency` note is a
+rejected latency record, which fails `--strict`. The summary adds
 `floor_sessions=`, `floor_not_captured=`, one `floor_<flag>=` line per flag,
 and `floor_capture_incomplete=`, `floor_conflicts=`, `floor_rejected=` or
 `floor_truncated=` when the reading lost or disputed something.

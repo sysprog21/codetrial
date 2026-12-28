@@ -181,7 +181,7 @@ pub struct Claim {
     pub exercise_matches: Option<bool>,
 }
 
-/// What the page is shown of a line item: never the bug's mutant or rule.
+/// What the page is shown of the bug item: never the bug's mutant or rule.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BugBrief {

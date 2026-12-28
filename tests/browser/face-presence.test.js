@@ -321,7 +321,7 @@ test("face geometry is whole or absent, never shifted", async () => {
 // The preflight camera gate. It is mandatory, it has no bypass, and the two
 // ways it can be wrong are opposite: pass someone who is not there, or trap
 // someone who is. The second already happened once.
-test("a gap in sampling is not an absence", () => {
+test("an unavailable sample does not block the preflight", () => {
   // An unavailable sample carries count 0. Reading that as "no face" left the
   // Start button disabled while the candidate sat in front of a working camera,
   // reading "stay in front of the camera", with nothing they could do about it.
@@ -368,7 +368,7 @@ test("the files the detector asks for are exactly the vendored ones", () => {
   assert.deepEqual([...FACE_ASSET_FILES].sort(), loaded.sort());
 });
 
-test("the model download names a 404, tolerates an offline request and reports progress", async () => {
+test("the model download names a 404, tolerates an offline or failing server and reports progress", async () => {
   const body = (size) => {
     let sent = false;
     return {
@@ -383,7 +383,10 @@ test("the model download names a 404, tolerates an offline request and reports p
   const fetchFn = async (url) => {
     if (url.endsWith(".tflite")) return { status: 404 };
     if (url.endsWith(".binarypb")) throw new TypeError("offline");
+    if (url.endsWith("face_detection.js"))
+      return { ok: false, status: 503, body: body(99) };
     return {
+      ok: true,
       status: 200,
       headers: { get: () => "10" },
       body: body(10),
@@ -397,13 +400,20 @@ test("the model download names a 404, tolerates an offline request and reports p
   assert.deepEqual(result.missing, [
     { file: "face_detection_short_range.tflite", status: 404 },
   ]);
-  assert.deepEqual(result.unreachable, ["face_detection_short.binarypb"]);
-  assert.deepEqual(seen.at(-1), { loaded: 50, total: 50 });
+  assert.deepEqual(result.unreachable, [
+    "face_detection.js",
+    "face_detection_short.binarypb",
+  ]);
+  assert.deepEqual(seen.at(-1), { loaded: 40, total: 40 });
 });
 
 test("a complete, reachable model reports nothing wrong", async () => {
   const result = await loadFaceAssets({
-    fetchFn: async () => ({ status: 200, headers: { get: () => null } }),
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+    }),
   });
   assert.deepEqual(result, { missing: [], unreachable: [] });
 });

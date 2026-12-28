@@ -17,9 +17,10 @@ use super::{
 
 /// Revokes, deletes, and tombstones, in that order.
 ///
-/// A failure anywhere is `cleanup_failed`, which is terminal for the pipeline
-/// and an alert for a person: the media outlived the attempt to delete it, and
-/// nothing automatic is going to fix that.
+/// A failure anywhere is `cleanup_failed`, an alert for a person: the media
+/// outlived the attempt to delete it, or is gone and the row could not say so.
+/// The sweeper tries again each pass, which mends a provider's bad hour and not
+/// a lost permission.
 pub async fn delete_recording(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,

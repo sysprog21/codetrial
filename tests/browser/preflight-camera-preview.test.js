@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { MEET_PRESENTATION_KEY } from "../../web/audio-output.js";
 import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
 import {
   FAKE_MEDIA,
@@ -316,7 +317,7 @@ it("preflight help preserves preferences and keeps the complete time budget visi
     ],
     [
       "#recorder-consequence",
-      "If you record the screen, your camera appears below Jim unless you present in Meet or choose Continue without camera. Leave the screen recorder's own camera off.",
+      "If you record the screen, your camera appears below Jim while CodeTrial has it. Leave the screen recorder's own camera off.",
     ],
   ])
     assert.equal(
@@ -611,4 +612,60 @@ it("short preflight keeps Back reachable with enlarged text and unavailable micr
   }
   await back.click();
   await page.waitForURL(`${base}/`);
+});
+
+it("the preflight status is written only when its words change", async (t) => {
+  const page = await openPage(t);
+  await provideMicrophoneSignal(page);
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
+  await previewShown(page);
+  // The meter refreshes the page every frame, and a screen reader may read a
+  // live region again whenever its text is replaced, the same words included.
+  const rewritten = await page.evaluate(async () => {
+    const repeated = [];
+    const observer = new MutationObserver((records) => {
+      for (const { target, addedNodes, removedNodes } of records)
+        if (addedNodes[0]?.data === removedNodes[0]?.data)
+          repeated.push(target.id);
+    });
+    for (const id of [
+      "audio-check-status",
+      "audio-output-state",
+      "camera-state",
+      "camera-skip",
+    ])
+      observer.observe(document.getElementById(id), { childList: true });
+    for (let frame = 0; frame < 20; frame += 1)
+      await new Promise(requestAnimationFrame);
+    observer.disconnect();
+    return repeated;
+  });
+  assert.deepEqual(rewritten, []);
+});
+
+it("a recorded interview does not offer to hand the camera to Meet", async (t) => {
+  const page = await openPage(t);
+  await page.route("**/runtime-config.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `${DEFAULT_RUNTIME_CONFIG}\nglobalThis.CODETRIAL_RECORDING_ENABLED = true;`,
+    }),
+  );
+  // Chosen in an earlier interview, on a server that records nothing.
+  await page.addInitScript(
+    (key) => localStorage.setItem(key, "1"),
+    MEET_PRESENTATION_KEY,
+  );
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
+  await previewShown(page);
+  assert.equal(await page.locator("#audio-step-meet").isVisible(), false);
+  assert.equal(await page.locator("#meet-presentation").isChecked(), false);
+  assert.equal(
+    await page.evaluate(
+      (key) => localStorage.getItem(key),
+      MEET_PRESENTATION_KEY,
+    ),
+    "1",
+    "the choice is kept for an interview that can honor it",
+  );
 });

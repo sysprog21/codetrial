@@ -175,12 +175,14 @@ fn numbered_span(code: &str, from: usize, through: Option<usize>, max_bytes: usi
 }
 
 pub(crate) fn numbered_bounded_line(number: usize, line: &str) -> String {
-    let kept = line
-        .chars()
-        .take(MAX_NUMBERED_LINE_CHARS)
-        .collect::<String>();
-    let cut = if kept.len() < line.len() { " ..." } else { "" };
-    numbered_line(number, &format!("{kept}{cut}"))
+    numbered_cut_line(number, line, MAX_NUMBERED_LINE_CHARS)
+}
+
+fn numbered_cut_line(number: usize, line: &str, max_chars: usize) -> String {
+    match line.char_indices().nth(max_chars) {
+        Some((end, _)) => numbered_line(number, &format!("{} ...", &line[..end])),
+        None => numbered_line(number, line),
+    }
 }
 
 /// Whether a numbered view of `code` leaves out the end of one of its lines,
@@ -267,12 +269,7 @@ pub fn changed_excerpt(language: &str, previous: &str, current: &str) -> Option<
             if whole {
                 return numbered_line(first + offset + 1, line);
             }
-            let kept = line
-                .chars()
-                .take(MAX_EXCERPT_LINE_CHARS)
-                .collect::<String>();
-            let cut = if kept.len() < line.len() { " ..." } else { "" };
-            numbered_line(first + offset + 1, &format!("{kept}{cut}"))
+            numbered_cut_line(first + offset + 1, line, MAX_EXCERPT_LINE_CHARS)
         })
         .collect::<Vec<_>>()
         .join("\n");

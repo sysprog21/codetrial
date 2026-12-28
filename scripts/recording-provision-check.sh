@@ -684,7 +684,7 @@ if unnamed:
     )
 
 # The retention the contract promises, which is `RETENTION_SECONDS` in
-# `src/recording/queue.rs` said again here because a shell audit cannot read a
+# `src/recording/transfer.rs` said again here because a shell audit cannot read a
 # Rust constant. `tests/test_recording_provision_check.py` pins this line to
 # that one, so the copy cannot drift without a test saying so.
 retention = timedelta(hours=24)

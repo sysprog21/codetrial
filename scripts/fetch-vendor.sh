@@ -66,7 +66,10 @@ fi
 # the declaration. Suppressing both spellings is a note that goes stale on the
 # next release. Having no function to misread does not.
 tmp=
-trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT INT TERM HUP
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fetch_manifest()
 {

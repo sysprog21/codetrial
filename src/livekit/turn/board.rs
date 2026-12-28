@@ -309,23 +309,25 @@ fn first_taken(checkpoints: &[(&'static str, Option<u32>, Vec<u8>)], taken: Opti
             == 1
 }
 
+/// What `take` gives for a stream on the board topic. A stream on any other is
+/// not this module's, and `take` is not called for it.
+fn claim_reader<R>(topic: &str, take: impl FnOnce() -> Option<R>) -> Option<Option<R>> {
+    (topic == TOPIC_BOARD_IMAGE).then(take)
+}
+
 /// Whether a stream that just opened is a board this interview wants.
 ///
 /// Coding interviews use the same bounded stream for auxiliary example
-/// drawings. Identity, topic and byte limits apply to both surfaces.
+/// drawings. Identity and byte limits apply to both surfaces.
 pub(in crate::livekit) fn board_stream_refusal(
     mode: crate::agent::InterviewMode,
     enabled: bool,
-    topic: &str,
     sender: &str,
     candidate_identity: &str,
     declared_length: Option<u64>,
 ) -> Option<&'static str> {
     if !mode.is_whiteboard() && !enabled {
         return Some("example drawing is disabled");
-    }
-    if topic != TOPIC_BOARD_IMAGE {
-        return Some("not the board topic");
     }
     if sender != candidate_identity {
         return Some("not the candidate");
@@ -565,22 +567,21 @@ impl Board {
         else {
             return false;
         };
-        if topic != TOPIC_BOARD_IMAGE {
-            return false;
-        }
 
         // Taken before the stream is judged, and exactly once: a reader taken
         // twice is `None` the second time, and the refusal path used to consume
         // the one the accepted path then went looking for. Dropping it is what
         // closes the stream, so a refusal below ends the sender's wait rather
         // than leaving it writing into a reader nobody owns.
-        let Some(reader) = reader.take() else {
+        let Some(claimed) = claim_reader(topic, || reader.take()) else {
+            return false;
+        };
+        let Some(reader) = claimed else {
             return true;
         };
         if let Some(refusal) = board_stream_refusal(
             mode,
             enabled,
-            topic,
             &participant_identity.0,
             candidate_identity,
             reader.info().total_length,

@@ -535,7 +535,14 @@ fn an_existing_database_gains_the_room_lookup_index() {
     initialize_account_database(&path).unwrap();
 
     assert_eq!(user_version(&path), ACCOUNT_SCHEMA_VERSION);
-    let plan = query_plan(&path);
+    // The query `recording_for_room` issues.
+    let plan = query_plan(
+        &path,
+        "SELECT id FROM recordings WHERE room_name = ?1
+         ORDER BY state IN ('starting', 'recording', 'finalizing', 'transferring') DESC,
+                  created_at DESC, rowid DESC
+         LIMIT 1",
+    );
     assert!(
         plan.contains("USING INDEX recordings_by_room"),
         "the room lookup still does not use the index: {plan}"
@@ -589,18 +596,34 @@ fn an_existing_database_accepts_board_replay_events_on_upgrade() {
     assert!(index_names(&path).contains(&"replay_events_by_interview_and_kind".to_string()));
 }
 
-/// How SQLite says it will answer the query `recording_for_room` issues.
-fn query_plan(path: &Path) -> String {
+/// A database from before the index gets it on upgrade, and the replay
+/// ceiling's sum is then answered from it without reading a payload.
+#[test]
+fn the_replay_ceiling_is_summed_from_an_index_an_upgrade_adds() {
+    let path = Scratch::new("replay-size-index");
+    initialize_account_database(&path).unwrap();
+    rewind_to(&path, 16);
+    let index = "replay_events_by_interview_and_bytes".to_string();
+    assert!(!index_names(&path).contains(&index));
+
+    initialize_account_database(&path).unwrap();
+
+    assert_eq!(user_version(&path), ACCOUNT_SCHEMA_VERSION);
+    let plan = query_plan(
+        &path,
+        "SELECT COUNT(*), COALESCE(SUM(bytes), 0)
+         FROM replay_events WHERE interview_id = ?1",
+    );
+    assert!(plan.contains(&format!("COVERING INDEX {index}")), "{plan}");
+}
+
+/// How SQLite says it will answer `query`, which takes one text parameter.
+fn query_plan(path: &Path, query: &str) -> String {
     rusqlite::Connection::open(path)
         .unwrap()
-        .query_row(
-            "EXPLAIN QUERY PLAN SELECT id FROM recordings WHERE room_name = ?1
-             ORDER BY state IN ('starting', 'recording', 'finalizing', 'transferring') DESC,
-                      created_at DESC, rowid DESC
-             LIMIT 1",
-            ["interview-anything"],
-            |row| row.get::<_, String>(3),
-        )
+        .query_row(&format!("EXPLAIN QUERY PLAN {query}"), ["any"], |row| {
+            row.get(3)
+        })
         .unwrap()
 }
 

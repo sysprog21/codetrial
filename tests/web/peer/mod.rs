@@ -520,6 +520,19 @@ async fn peer_rounds_lock_guides_and_enforce_snapshot_writer_lease() {
                 reqwest::Method::POST,
                 &format!("{path}/rounds/0/finish"),
                 0,
+                json!([1]),
+            )
+            .await,
+        400,
+        "invalid_request",
+    )
+    .await;
+    error(
+        fixture
+            .request(
+                reqwest::Method::POST,
+                &format!("{path}/rounds/0/finish"),
+                0,
                 json!({"expectedVersion":999_999}),
             )
             .await,

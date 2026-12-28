@@ -116,7 +116,7 @@ private_intra_doc_links = "deny"
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "original-uri", "query", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 # reqwest's proxy matcher and connectors, so the Gemini Live socket follows

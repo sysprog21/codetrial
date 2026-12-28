@@ -3,11 +3,10 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(mktemp -d)
-cleanup()
-{
-    rm -r "$TMP" 2> /dev/null || true
-}
-trap cleanup EXIT INT TERM
+trap 'rm -rf "$TMP" || true' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ "${REPORT_PARITY_CHECK_VALIDATE_FIXTURES_ONLY:-}" ]; then
     PY_CAPTURE="$ROOT/tests/golden/report-python.json" CASE_COUNTS_MODULE="$ROOT/scripts/judge-case-counts.cjs" node << 'NODE'
@@ -35,11 +34,16 @@ run_capture()
     output=$1
     attempt=1
     while [ "$attempt" -le 2 ]; do
+        status=0
+        BROWSER_CHECK_AGENT=rust BROWSER_CHECK_FLOW=report BROWSER_CHECK_CAPTURE="$output" "$ROOT/scripts/browser-check.sh" || status=$?
+
+        # A check stopped by a signal is not one to pay for again.
+        [ "$status" -le 128 ] || exit "$status"
 
         # The `${...}` inside the single quotes is a JavaScript template literal
         # that node expands, not a shell expansion this script wants back.
         # shellcheck disable=SC2016
-        if BROWSER_CHECK_AGENT=rust BROWSER_CHECK_FLOW=report BROWSER_CHECK_CAPTURE="$output" "$ROOT/scripts/browser-check.sh" \
+        if [ "$status" = 0 ] \
             && CAPTURE="$output" node -e 'const c=JSON.parse(require("fs").readFileSync(process.env.CAPTURE,"utf8")); if (c.report?.error === true) { console.error(`rust report fallback: ${String(c.report.summary || "").slice(0, 240)}`); process.exit(1); }'; then
             return 0
         fi

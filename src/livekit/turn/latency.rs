@@ -81,25 +81,8 @@ impl Boundary {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Milestones {
-    voice_end: Option<Instant>,
-    first_transcript: Option<Instant>,
-    transcript: Option<Instant>,
-    yielded: Option<Instant>,
-    transcripts_allowed: bool,
-}
-
-struct Trace {
-    turn: u64,
-    origin: Origin,
-    start: Instant,
-    origin_socket: u64,
-
-    // Until output starts, receipt timestamps can precede the last consumed
-    // microphone frame. Keep earlier inputs to recover the matching origin.
-    inputs: Vec<(Origin, Instant, u64)>,
-    saved: Vec<(Instant, Milestones)>,
     voice_end: Option<Instant>,
     /// The first input transcript fragment, which shows whether the words
     /// arrive early enough to judge a finished sentence before END.
@@ -108,6 +91,112 @@ struct Trace {
     /// The candidate's explicit "my turn is done", which ends the wait for
     /// the silence window.
     yielded: Option<Instant>,
+    /// Read only while the input waits behind a reply.
+    transcripts_allowed: bool,
+}
+
+impl Milestones {
+    fn note_transcript(&mut self, now: Instant) {
+        self.first_transcript.get_or_insert(now);
+        self.transcript = Some(now);
+    }
+
+    fn retain(&mut self, keep: impl Fn(Instant) -> bool) {
+        for mark in [
+            &mut self.voice_end,
+            &mut self.first_transcript,
+            &mut self.transcript,
+            &mut self.yielded,
+        ] {
+            *mark = mark.filter(|at| keep(*at));
+        }
+    }
+}
+
+/// An input's origin, when it was received, and on which socket.
+type Input = (Origin, Instant, u64);
+
+/// The input a reply answers and what was observed of it since.
+struct Asked {
+    origin: Origin,
+    at: Instant,
+    socket: u64,
+
+    // Until output starts, receipt timestamps can precede the last consumed
+    // microphone frame. Keep earlier inputs to recover the matching origin.
+    inputs: Vec<Input>,
+    saved: Vec<(Instant, Milestones)>,
+    marks: Milestones,
+}
+
+impl Asked {
+    fn new(input: Input) -> Self {
+        let (origin, at, socket) = input;
+        Self {
+            origin,
+            at,
+            socket,
+            inputs: vec![input],
+            saved: Vec::new(),
+            marks: Milestones::default(),
+        }
+    }
+
+    fn start_from(&mut self, (origin, at, socket): Input) {
+        self.origin = origin;
+        self.at = at;
+        self.socket = socket;
+    }
+
+    fn append(&mut self, input: Input) {
+        push_input(&mut self.inputs, input);
+        self.start_from(input);
+    }
+
+    /// Keeps a copy of the milestones with the input they belong to.
+    fn save(&mut self, transcripts_allowed: bool) {
+        let marks = Milestones {
+            transcripts_allowed,
+            ..self.marks
+        };
+        self.saved.push((self.at, marks));
+    }
+
+    /// Takes back the milestones saved for the input it now starts from.
+    fn restore_saved(&mut self) {
+        if let Some(index) = nearest_saved(&self.saved, self.at) {
+            self.marks = self.saved[index].1;
+        }
+    }
+
+    /// Goes back to the latest input received by `now`, or to a later prompt.
+    /// Whether there was one.
+    fn rewind(&mut self, now: Instant) -> bool {
+        self.inputs
+            .retain(|(origin, at, _)| *at <= now || *origin == Origin::Prompt);
+        let Some(&input) = self.inputs.last() else {
+            return false;
+        };
+        self.start_from(input);
+        self.restore_saved();
+        true
+    }
+
+    /// The milestones saved for the input `now` belongs to, when that is
+    /// earlier than the one it starts from.
+    fn historical(&mut self, now: Instant) -> Option<&mut Milestones> {
+        if now >= self.at {
+            return None;
+        }
+        let (_, input_at, _) = self.inputs.iter().rev().find(|(_, at, _)| *at <= now)?;
+        let index = nearest_saved(&self.saved, *input_at)?;
+        Some(&mut self.saved[index].1)
+    }
+}
+
+struct Trace {
+    turn: u64,
+    asked: Asked,
     first_output: Option<Instant>,
     first_tool_call: Option<Instant>,
     /// A local acknowledgement queued while a tool round held the reply.
@@ -147,21 +236,6 @@ impl Outcome {
             Self::Ended => "ended",
         }
     }
-}
-
-/// Input for the next reply, held while the current one is still under way.
-#[derive(Clone)]
-struct Pending {
-    first_transcript: Option<Instant>,
-    transcript: Option<Instant>,
-    transcripts_allowed: bool,
-    inputs: Vec<(Origin, Instant, u64)>,
-    saved: Vec<(Instant, Milestones)>,
-    socket: u64,
-    origin: Origin,
-    at: Instant,
-    voice_end: Option<Instant>,
-    yielded: Option<Instant>,
 }
 
 /// The gap between consecutive microphone-frame dequeues in one interview: the
@@ -251,7 +325,9 @@ pub(in crate::livekit) struct ReplyLatency {
     voice_ended: bool,
     voice_started: bool,
     trace: Option<Trace>,
-    pending: Option<Pending>,
+    /// Input for the next reply, held while the current one is still under
+    /// way.
+    pending: Option<Asked>,
     /// The prompt size of the last single-generation turn: the context a reply
     /// starts from, to see whether replies slow as a session grows.
     context_tokens: Option<u64>,
@@ -286,12 +362,11 @@ const INPUT_PRUNE_AT: usize = 2048;
 
 /// Records an input, dropping voiced frames older than `INPUT_HORIZON` but the
 /// newest of them, which still answers an event older than every kept frame.
-fn push_input(inputs: &mut Vec<(Origin, Instant, u64)>, input: (Origin, Instant, u64)) {
+fn push_input(inputs: &mut Vec<Input>, input: Input) {
     if inputs.len() >= INPUT_PRUNE_AT
         && let Some(cut) = input.1.checked_sub(INPUT_HORIZON)
     {
-        let stale =
-            |(origin, at, _): &(Origin, Instant, u64)| *origin == Origin::Voice && *at < cut;
+        let stale = |(origin, at, _): &Input| *origin == Origin::Voice && *at < cut;
         if let Some(keep) = inputs.iter().rposition(stale) {
             let mut index = 0;
             inputs.retain(|entry| {
@@ -313,29 +388,6 @@ fn nearest_saved(saved: &[(Instant, Milestones)], at: Instant) -> Option<usize> 
         .filter(|(_, (saved_at, _))| *saved_at >= at)
         .min_by_key(|(_, (saved_at, _))| *saved_at)
         .map(|(index, _)| index)
-}
-
-fn historical_milestones<'a>(
-    inputs: &[(Origin, Instant, u64)],
-    saved: &'a mut [(Instant, Milestones)],
-    now: Instant,
-) -> Option<&'a mut Milestones> {
-    let (_, input_at, _) = inputs.iter().rev().find(|(_, at, _)| *at <= now)?;
-    let index = nearest_saved(saved, *input_at)?;
-    Some(&mut saved[index].1)
-}
-
-impl Trace {
-    /// Takes back the milestones saved for the input it now starts from.
-    fn restore_saved(&mut self) {
-        if let Some(index) = nearest_saved(&self.saved, self.start) {
-            let saved = self.saved[index].1;
-            self.voice_end = saved.voice_end;
-            self.first_transcript = saved.first_transcript;
-            self.transcript = saved.transcript;
-            self.yielded = saved.yielded;
-        }
-    }
 }
 
 pub(in crate::livekit) fn log(record: &Value) {
@@ -458,7 +510,7 @@ impl ReplyLatency {
         let obligation = self.trace.as_mut().and_then(|trace| {
             // Audio already accepted means the debt is paid: the swap that
             // follows ends an answered reply and owes it nothing.
-            if trace.origin == Origin::ProviderEvent || trace.audio_accepted {
+            if trace.asked.origin == Origin::ProviderEvent || trace.audio_accepted {
                 return None;
             }
             trace.episode_count += 1;
@@ -565,8 +617,8 @@ impl ReplyLatency {
     pub(in crate::livekit) fn owed_origin(&self) -> Option<&'static str> {
         self.trace
             .as_ref()
-            .filter(|trace| trace.origin != Origin::ProviderEvent && !trace.audio_accepted)
-            .map(|trace| trace.origin.label())
+            .filter(|trace| trace.asked.origin != Origin::ProviderEvent && !trace.audio_accepted)
+            .map(|trace| trace.asked.origin.label())
     }
 
     /// A usage report. One that includes tool rounds sums several
@@ -584,19 +636,15 @@ impl ReplyLatency {
     }
 
     fn open(&mut self, origin: Origin, start: Instant) -> &mut Trace {
-        self.clock.get_or_insert(start);
+        self.open_asked(Asked::new((origin, start, self.socket)))
+    }
+
+    fn open_asked(&mut self, asked: Asked) -> &mut Trace {
+        self.clock.get_or_insert(asked.at);
         self.sequence += 1;
         self.trace.insert(Trace {
             turn: self.sequence,
-            origin,
-            start,
-            origin_socket: self.socket,
-            inputs: vec![(origin, start, self.socket)],
-            saved: Vec::new(),
-            voice_end: None,
-            first_transcript: None,
-            transcript: None,
-            yielded: None,
+            asked,
             first_output: None,
             first_tool_call: None,
             tool_ack: None,
@@ -620,88 +668,41 @@ impl ReplyLatency {
     /// Input that asks for a reply. Until the reply starts, the latest input is
     /// what it answers; after, the input belongs to the next reply.
     fn input(&mut self, origin: Origin, now: Instant) {
-        match self.trace.as_mut() {
+        let input = (origin, now, self.socket);
+        let Some(trace) = self.trace.as_mut() else {
+            self.open(origin, now);
+            return;
+        };
+        if trace.first_output.is_none() {
+            let asked = &mut trace.asked;
+            if origin == Origin::Prompt || origin != asked.origin {
+                asked.save(self.voice_started);
+            }
+            if origin == Origin::Prompt {
+                asked.marks = Milestones::default();
+            }
+            asked.append(input);
+            return;
+        }
+        let marks = Milestones {
+            transcripts_allowed: self.voice_started && origin == Origin::Voice,
+            ..Milestones::default()
+        };
+        match self.pending.as_mut() {
+            Some(pending) if origin == Origin::Voice && pending.origin == Origin::Voice => {
+                pending.marks.voice_end = None;
+                pending.append(input);
+            }
+            Some(pending) => {
+                pending.save(pending.marks.transcripts_allowed);
+                pending.marks = marks;
+                pending.append(input);
+            }
             None => {
-                self.open(origin, now);
-            }
-            Some(trace) if trace.first_output.is_some() => {
-                let mut previous = self.pending.take();
-                let same_voice = origin == Origin::Voice
-                    && previous.as_ref().is_some_and(|p| p.origin == Origin::Voice);
-                let transcripts_allowed = if same_voice {
-                    previous.as_ref().is_some_and(|p| p.transcripts_allowed)
-                } else {
-                    self.voice_started && origin == Origin::Voice
-                };
-                let mut saved = previous
-                    .as_mut()
-                    .map(|p| std::mem::take(&mut p.saved))
-                    .unwrap_or_default();
-                if let Some(p) = previous.as_ref()
-                    && !same_voice
-                {
-                    saved.push((
-                        p.at,
-                        Milestones {
-                            voice_end: p.voice_end,
-                            first_transcript: p.first_transcript,
-                            transcript: p.transcript,
-                            yielded: p.yielded,
-                            transcripts_allowed: p.transcripts_allowed,
-                        },
-                    ));
-                }
-                let yielded = previous
-                    .as_ref()
-                    .filter(|_| same_voice)
-                    .and_then(|p| p.yielded);
-                let first_transcript = previous
-                    .as_ref()
-                    .filter(|_| same_voice)
-                    .and_then(|p| p.first_transcript);
-                let transcript = previous
-                    .as_ref()
-                    .filter(|_| same_voice)
-                    .and_then(|p| p.transcript);
-                let mut inputs = previous.map(|p| p.inputs).unwrap_or_default();
-                push_input(&mut inputs, (origin, now, self.socket));
-                self.pending = Some(Pending {
-                    first_transcript,
-                    transcript,
-                    transcripts_allowed,
-                    saved,
-                    inputs,
-                    socket: self.socket,
-                    origin,
-                    at: now,
-                    voice_end: None,
-                    yielded,
+                self.pending = Some(Asked {
+                    marks,
+                    ..Asked::new(input)
                 });
-            }
-
-            Some(trace) => {
-                if origin == Origin::Prompt || origin != trace.origin {
-                    trace.saved.push((
-                        trace.start,
-                        Milestones {
-                            voice_end: trace.voice_end,
-                            first_transcript: trace.first_transcript,
-                            transcript: trace.transcript,
-                            yielded: trace.yielded,
-                            transcripts_allowed: self.voice_started,
-                        },
-                    ));
-                }
-                push_input(&mut trace.inputs, (origin, now, self.socket));
-                trace.origin = origin;
-                trace.start = now;
-                trace.origin_socket = self.socket;
-                if origin == Origin::Prompt {
-                    trace.voice_end = None;
-                    trace.first_transcript = None;
-                    trace.transcript = None;
-                    trace.yielded = None;
-                }
             }
         }
     }
@@ -734,38 +735,16 @@ impl ReplyLatency {
             // own words arrive. A yield from before this utterance did not end
             // it.
             Some(trace) if trace.first_output.is_none() => {
-                trace.saved.push((
-                    trace.start,
-                    Milestones {
-                        voice_end: trace.voice_end,
-                        first_transcript: trace.first_transcript,
-                        transcript: trace.transcript,
-                        yielded: trace.yielded,
-                        transcripts_allowed: true,
-                    },
-                ));
-                trace.voice_end = None;
-                trace.first_transcript = None;
-                trace.transcript = None;
-                trace.yielded = None;
+                trace.asked.save(true);
+                trace.asked.marks = Milestones::default();
             }
             _ => {
                 if let Some(pending) = self.pending.as_mut() {
-                    pending.saved.push((
-                        pending.at,
-                        Milestones {
-                            voice_end: pending.voice_end,
-                            first_transcript: pending.first_transcript,
-                            transcript: pending.transcript,
-                            yielded: pending.yielded,
-                            transcripts_allowed: pending.transcripts_allowed,
-                        },
-                    ));
-                    pending.voice_end = None;
-                    pending.yielded = None;
-                    pending.first_transcript = None;
-                    pending.transcript = None;
-                    pending.transcripts_allowed = pending.origin == Origin::Voice;
+                    pending.save(pending.marks.transcripts_allowed);
+                    pending.marks = Milestones {
+                        transcripts_allowed: pending.origin == Origin::Voice,
+                        ..Milestones::default()
+                    };
                 }
             }
         }
@@ -775,52 +754,38 @@ impl ReplyLatency {
         let Some(trace) = self.trace.as_mut() else {
             return;
         };
-        if trace.first_output.is_some() || trace.start <= now {
+        let asked = &mut trace.asked;
+        if trace.first_output.is_some() || asked.at <= now {
             return;
         }
-        let index = trace
-            .inputs
-            .iter()
-            .rposition(|(_, at, _)| received_by(*at, now));
         if !output {
-            trace
-                .inputs
-                .retain(|(origin, at, _)| *at <= now || *origin == Origin::Prompt);
-            if let Some(&(origin, at, socket)) = trace.inputs.last() {
-                trace.origin = origin;
-                trace.start = at;
-                trace.origin_socket = socket;
-                trace.restore_saved();
-            } else {
+            if !asked.rewind(now) {
                 self.open(Origin::VoiceEnd, now);
             }
             return;
         }
-        let later = trace.inputs.split_off(index.map_or(0, |i| i + 1));
+        let received = asked
+            .inputs
+            .iter()
+            .rposition(|(_, at, _)| received_by(*at, now));
+        let later = asked.inputs.split_off(received.map_or(0, |i| i + 1));
         if let Some(&(origin, at, socket)) = later.last() {
-            self.pending = Some(Pending {
-                saved: trace.saved.clone(),
+            let mut marks = asked.marks;
+            marks.retain(|at| !received_by(at, now));
+            marks.transcripts_allowed = self.voice_started && origin == Origin::Voice;
+            self.pending = Some(Asked {
+                saved: asked.saved.clone(),
                 inputs: later,
+                marks,
                 origin,
                 at,
                 socket,
-                voice_end: trace.voice_end.filter(|at| !received_by(*at, now)),
-                yielded: trace.yielded.filter(|at| !received_by(*at, now)),
-                first_transcript: trace.first_transcript.filter(|at| !received_by(*at, now)),
-                transcript: trace.transcript.filter(|at| !received_by(*at, now)),
-                transcripts_allowed: self.voice_started && origin == Origin::Voice,
             });
         }
-        if let Some(index) = index {
-            let (origin, at, socket) = trace.inputs[index];
-            trace.origin = origin;
-            trace.start = at;
-            trace.origin_socket = socket;
-            trace.restore_saved();
-            trace.voice_end = trace.voice_end.filter(|at| received_by(*at, now));
-            trace.yielded = trace.yielded.filter(|at| received_by(*at, now));
-            trace.first_transcript = trace.first_transcript.filter(|at| received_by(*at, now));
-            trace.transcript = trace.transcript.filter(|at| received_by(*at, now));
+        if let Some(&input) = asked.inputs.last() {
+            asked.start_from(input);
+            asked.restore_saved();
+            asked.marks.retain(|at| received_by(at, now));
         } else {
             self.open(Origin::ProviderEvent, now);
         }
@@ -829,15 +794,11 @@ impl ReplyLatency {
     pub(in crate::livekit) fn voice_end(&mut self, now: Instant) {
         if let Some(trace) = self.trace.as_mut()
             && trace.first_output.is_none()
-            && now < trace.start
-            && let Some(saved) = historical_milestones(&trace.inputs, &mut trace.saved, now)
+            && let Some(saved) = trace.asked.historical(now)
         {
             saved.voice_end = Some(now);
         }
-        if let Some(pending) = self.pending.as_mut()
-            && now < pending.at
-            && let Some(saved) = historical_milestones(&pending.inputs, &mut pending.saved, now)
-        {
+        if let Some(saved) = self.pending.as_mut().and_then(|p| p.historical(now)) {
             saved.voice_end = Some(now);
         }
         self.align_input(now, false);
@@ -845,34 +806,15 @@ impl ReplyLatency {
         if let Some(pending) = self.pending.as_mut()
             && pending.at > now
         {
-            pending
-                .inputs
-                .retain(|(origin, at, _)| *at <= now || *origin == Origin::Prompt);
-            if let Some(&(origin, at, socket)) = pending.inputs.last() {
-                pending.origin = origin;
-                pending.at = at;
-                pending.socket = socket;
-                if let Some(index) = nearest_saved(&pending.saved, at) {
-                    let saved = pending.saved[index].1;
-                    pending.voice_end = saved.voice_end;
-                    pending.first_transcript = saved.first_transcript;
-                    pending.transcript = saved.transcript;
-                    pending.yielded = saved.yielded;
-                    pending.transcripts_allowed = saved.transcripts_allowed;
-                }
-                if origin == Origin::Prompt {
-                    pending.yielded = None;
-                    pending.first_transcript = None;
-                    pending.transcript = None;
-                }
+            if !pending.rewind(now) {
+                self.pending = None;
+            } else if pending.origin == Origin::Prompt {
+                pending.marks = Milestones {
+                    voice_end: pending.marks.voice_end,
+                    transcripts_allowed: pending.marks.transcripts_allowed,
+                    ..Milestones::default()
+                };
             }
-        }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.inputs.is_empty())
-        {
-            self.pending = None;
         }
         match self.trace.as_mut() {
             Some(trace) if trace.first_output.is_some() => {
@@ -880,34 +822,29 @@ impl ReplyLatency {
                     && pending.origin == Origin::Voice
                     && pending.at <= now
                 {
-                    pending.voice_end = Some(now);
+                    pending.marks.voice_end = Some(now);
                 } else {
-                    trace.voice_end.get_or_insert(now);
+                    trace.asked.marks.voice_end.get_or_insert(now);
                 }
             }
-            Some(trace) if trace.start <= now => trace.voice_end = Some(now),
+            Some(trace) if trace.asked.at <= now => trace.asked.marks.voice_end = Some(now),
             Some(_) => {}
-            None => self.open(Origin::VoiceEnd, now).voice_end = Some(now),
+            None => self.open(Origin::VoiceEnd, now).asked.marks.voice_end = Some(now),
         }
     }
 
     pub(in crate::livekit) fn transcript(&mut self, now: Instant) {
         if let Some(trace) = self.trace.as_mut()
             && trace.first_output.is_none()
-            && now < trace.start
-            && let Some(saved) = historical_milestones(&trace.inputs, &mut trace.saved, now)
+            && let Some(saved) = trace.asked.historical(now)
         {
-            saved.first_transcript.get_or_insert(now);
-            saved.transcript = Some(now);
+            saved.note_transcript(now);
             return;
         }
-        if let Some(pending) = self.pending.as_mut()
-            && now < pending.at
-            && let Some(saved) = historical_milestones(&pending.inputs, &mut pending.saved, now)
+        if let Some(saved) = self.pending.as_mut().and_then(|p| p.historical(now))
             && saved.transcripts_allowed
         {
-            saved.first_transcript.get_or_insert(now);
-            saved.transcript = Some(now);
+            saved.note_transcript(now);
             return;
         }
         match self.trace.as_mut() {
@@ -916,21 +853,17 @@ impl ReplyLatency {
             Some(trace) if trace.first_output.is_some() => {
                 if let Some(pending) = self.pending.as_mut()
                     && pending.origin == Origin::Voice
-                    && pending.transcripts_allowed
+                    && pending.marks.transcripts_allowed
                 {
-                    pending.first_transcript.get_or_insert(now);
-                    pending.transcript = Some(now);
+                    pending.marks.note_transcript(now);
                 }
             }
-            Some(trace) => {
-                trace.first_transcript.get_or_insert(now);
-                trace.transcript = Some(now);
-            }
-            None => {
-                let trace = self.open(Origin::Transcript, now);
-                trace.first_transcript = Some(now);
-                trace.transcript = Some(now);
-            }
+            Some(trace) => trace.asked.marks.note_transcript(now),
+            None => self
+                .open(Origin::Transcript, now)
+                .asked
+                .marks
+                .note_transcript(now),
         }
     }
 
@@ -941,11 +874,11 @@ impl ReplyLatency {
         if let Some(trace) = self.trace.as_mut()
             && trace.first_output.is_none()
         {
-            trace.yielded = Some(now);
+            trace.asked.marks.yielded = Some(now);
         } else if let Some(pending) = self.pending.as_mut()
             && pending.origin == Origin::Voice
         {
-            pending.yielded = Some(now);
+            pending.marks.yielded = Some(now);
         }
     }
 
@@ -961,7 +894,7 @@ impl ReplyLatency {
             self.voice_started = false;
         }
         let trace = self.trace_or_open(Origin::ProviderEvent, now);
-        trace.inputs.clear();
+        trace.asked.inputs.clear();
         trace.first_output.get_or_insert(now);
         if tool_call {
             trace.first_tool_call.get_or_insert(now);
@@ -1082,7 +1015,7 @@ impl ReplyLatency {
         let started = trace.first_output.is_some();
         let accepted = trace.audio_accepted;
         if !started
-            && now < trace.start
+            && now < trace.asked.at
             && matches!(boundary, Boundary::TurnComplete | Boundary::Interrupted)
         {
             return None;
@@ -1119,14 +1052,7 @@ impl ReplyLatency {
             self.voice_ended = false;
         }
         if let Some(pending) = pending {
-            let trace = self.open(pending.origin, pending.at);
-            trace.voice_end = pending.voice_end;
-            trace.yielded = pending.yielded;
-            trace.first_transcript = pending.first_transcript;
-            trace.transcript = pending.transcript;
-            trace.origin_socket = pending.socket;
-            trace.inputs = pending.inputs;
-            trace.saved = pending.saved;
+            self.open_asked(pending);
         }
         Some(record)
     }
@@ -1148,21 +1074,22 @@ impl ReplyLatency {
     /// Every caller has just made sure a trace exists.
     fn record(&self, stage: &str, now: Instant, outcome: Outcome) -> Value {
         let trace = self.trace.as_ref().expect("a trace to record");
-        let at = |milestone: Option<Instant>| milestone.map(|at| offset_ms(at, trace.start));
-        let owed = trace.origin != Origin::ProviderEvent;
+        let asked = &trace.asked;
+        let at = |milestone: Option<Instant>| milestone.map(|at| offset_ms(at, asked.at));
+        let owed = asked.origin != Origin::ProviderEvent;
         json!({
             "event": "reply_latency", "version": SCHEMA_VERSION,
             "pid": std::process::id(), "room": self.room,
             "session": self.session, "socket": self.socket,
-            "origin_socket": trace.origin_socket, "turn": trace.turn,
-            "stage": stage, "origin": trace.origin.label(),
+            "origin_socket": asked.socket, "turn": trace.turn,
+            "stage": stage, "origin": asked.origin.label(),
             "silence_window_ms": self.silence_window_ms,
-            "elapsed_ms": offset_ms(now, trace.start),
+            "elapsed_ms": offset_ms(now, asked.at),
             "observed_ms": offset_ms(now, self.clock.expect("clock opened with trace")),
-            "provider_voice_end_ms": at(trace.voice_end),
-            "first_transcript_ms": at(trace.first_transcript),
-            "latest_transcript_ms": at(trace.transcript),
-            "candidate_yield_ms": at(trace.yielded),
+            "provider_voice_end_ms": at(asked.marks.voice_end),
+            "first_transcript_ms": at(asked.marks.first_transcript),
+            "latest_transcript_ms": at(asked.marks.transcript),
+            "candidate_yield_ms": at(asked.marks.yielded),
             "first_provider_output_ms": at(trace.first_output),
             "first_tool_call_ms": at(trace.first_tool_call),
             "tool_ack_ms": at(trace.tool_ack),
@@ -1174,10 +1101,10 @@ impl ReplyLatency {
             "clock": self.observation_clock(),
             "obligation": owed.then_some(trace.turn),
             "obligation_outcome": owed.then(|| outcome.label()),
-            "owed_start_interview_ms": self.interview_ms(trace.start).filter(|_| owed),
+            "owed_start_interview_ms": self.interview_ms(asked.at).filter(|_| owed),
             "obligation_episodes": if owed { trace.episodes.clone() } else { Vec::new() },
             "obligation_episode_count": if owed { trace.episode_count } else { 0 },
-            "first_accept_ms": trace.first_accept.map(|(at, _)| offset_ms(at, trace.start)),
+            "first_accept_ms": trace.first_accept.map(|(at, _)| offset_ms(at, asked.at)),
             "first_accept_socket": trace.first_accept.map(|(_, socket)| socket),
         })
     }

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  FINAL_CODE_DELETED,
+  FINAL_CODE_NOT_LOADED,
   FINAL_CODE_NOT_SAVED,
   reportMarkup,
   reportMarkdown,
@@ -39,7 +41,15 @@ function controls() {
 
 test("copy controls appear only for available editor code", () => {
   assert.match(reportMarkup(session("print(1)")), /data-copy-code>Copy code/);
-  for (const code of ["", " \n\t", undefined, null, FINAL_CODE_NOT_SAVED]) {
+  for (const code of [
+    "",
+    " \n\t",
+    undefined,
+    null,
+    FINAL_CODE_DELETED,
+    FINAL_CODE_NOT_SAVED,
+    FINAL_CODE_NOT_LOADED,
+  ]) {
     assert.doesNotMatch(reportMarkup(session(code)), /data-copy-code/);
   }
   assert.doesNotMatch(

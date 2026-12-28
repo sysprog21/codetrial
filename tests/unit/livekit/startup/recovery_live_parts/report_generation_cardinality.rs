@@ -142,8 +142,8 @@ fn g2_seed_report_state(state: &mut crate::agent::RuntimeState) {
 
 impl super::Rig {
     async fn g2_repeat_deadline(&mut self) -> Result<std::ops::ControlFlow<()>, String> {
-        self.on_room(async |room, context, loops, interview| {
-            crate::livekit::packets::on_hard_deadline(room, context, loops, interview).await
+        self.on_room(async |room, context, _, interview| {
+            crate::livekit::packets::on_hard_deadline(room, context, interview).await
         })
         .await
         .map_err(|error| redact(&error.to_string()))

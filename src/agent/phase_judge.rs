@@ -202,13 +202,11 @@ pub fn phase_judge_due(state: &RuntimeState) -> bool {
 /// Moved when the call goes out, as the interim window is: a call that fails
 /// costs nothing, because the next one reads the same tail.
 pub fn take_phase_judge_window(state: &mut RuntimeState, problem: &Problem) -> String {
-    // Only the tail is marked, since only the tail is sent. A behavioral round
-    // is read from where it opened: an answer given before it was asked for
-    // counts for nothing, as the report reads it.
+    // A behavioral round is read from where it opened: an answer given before
+    // it was asked for counts for nothing, as the report reads it.
     let delivery = state.delivery_transcript();
-    let lines = &delivery[judged_from(state)..];
-    let tail = &lines[tail_start(lines, PHASE_JUDGE_WINDOW_BYTES)..];
-    let window = transcript_tail(&mark_unrecognized_turns(tail), PHASE_JUDGE_WINDOW_BYTES);
+    let lines = mark_unrecognized_turns(&delivery[judged_from(state)..]);
+    let window = spoken_tail(&lines, PHASE_JUDGE_WINDOW_BYTES);
     state.judged_for = phase_judge_need(state);
     state.judged_transcript_lines = state.transcript.len();
     state.judged_round_from = judged_from(state);

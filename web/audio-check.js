@@ -54,6 +54,7 @@ export function mediaReadiness({
   cameraReady = false,
   cameraError = null,
   cameraSkipped = false,
+  recordingEnabled = false,
   faceReady = true,
   faceError = null,
 } = {}) {
@@ -90,7 +91,7 @@ export function mediaReadiness({
       steps,
       ready: false,
       blocker: "camera-error",
-      message: `Camera unavailable: ${cameraError}. ${cameraErrorAdvice(cameraError)}`,
+      message: `Camera unavailable: ${cameraError}. ${cameraErrorAdvice(cameraError, recordingEnabled)}`,
     };
   }
   if (faceError && !cameraSkipped) {
@@ -183,9 +184,13 @@ function micErrorAdvice(micError) {
 /// own once the camera is free; there is no button to press. Ticking the
 /// presentation box hands the camera back to the other app after Start, but
 /// it also stops the camera being watched and recorded, so the advice says so.
-function cameraErrorAdvice(cameraError) {
+/// A server that records hides that box, so there the advice stops before it.
+function cameraErrorAdvice(cameraError, recordingEnabled) {
   if (deviceErrorKind(cameraError) === "busy") {
-    return 'The camera is allowed but will not start: another app (for example Zoom, OBS or Teams) may be using it, or it is covered or unplugged. Free it and this check picks it up again by itself. If that app needs the camera during the interview, pass this check first, then tick "I will present this interview in Google Meet", start the interview, and turn that app\'s video back on; CodeTrial then stops watching and recording the camera.';
+    const free =
+      "The camera is allowed but will not start: another app (for example Zoom, OBS or Teams) may be using it, or it is covered or unplugged. Free it and this check picks it up again by itself.";
+    if (recordingEnabled) return free;
+    return `${free} If that app needs the camera during the interview, pass this check first, then tick "I will present this interview in Google Meet", start the interview, and turn that app's video back on; CodeTrial then stops watching and recording the camera.`;
   }
   return "Grant access, then test again.";
 }
@@ -226,6 +231,7 @@ export function preflightReadiness({
   micPeak,
   faceCheck,
   cameraSkipped = false,
+  recordingEnabled = false,
 }) {
   // Keyed on the track, not on the pool's stream. The stream exists from the
   // moment the preflight asks for a device, so testing it here would overwrite
@@ -264,5 +270,6 @@ export function preflightReadiness({
     faceReady: faceCheck.ready,
     faceError: faceCheck.error,
     cameraSkipped,
+    recordingEnabled,
   });
 }

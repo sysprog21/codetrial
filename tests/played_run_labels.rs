@@ -1,14 +1,18 @@
 //! The played-candidate check's flags, labelled by hand:
 //! `tests/fixtures/played-run-labels.json` holds every turn the offline
-//! checkers in `codetrial::agent::turn_monitor` flagged in four paid played
-//! runs, with what the reply really was. A real fault stays caught; a misread
-//! is a checker fault, listed in `KNOWN_MISFIRES` with why. A listed misfire
-//! that stops firing fails the test, so a checker fix deletes its rows, and a
-//! misread that is not listed is never accepted.
+//! checkers in `codetrial::agent::turn_monitor` and `common/limits.rs` flagged
+//! in four paid played runs, with what the reply really was. A real fault stays
+//! caught; a misread is a checker fault, listed in `KNOWN_MISFIRES` with why. A
+//! listed misfire that stops firing fails the test, so a checker fix deletes
+//! its rows, and a misread that is not listed is never accepted.
 
 use codetrial::agent::find_problem;
-use codetrial::agent::turn_monitor::{count_asks, vague_bound, volunteers_limit};
+use codetrial::agent::turn_monitor::count_asks;
 use serde_json::Value;
+
+#[path = "common/limits.rs"]
+mod limits;
+use limits::{vague_bound, volunteers_limit};
 
 /// Misreads the checkers still make, by fixture id, each with why.
 const KNOWN_MISFIRES: &[(&str, &str)] = &[

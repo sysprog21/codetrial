@@ -1323,9 +1323,9 @@ mod failure {
 
     use codetrial::accounts::Accounts;
     use codetrial::recording::{
-        BoxFuture, Clock, DELIVERY_BACKOFF_SECONDS, DeliveryProvider, Failure, RETENTION_SECONDS,
-        Recorder, Recording, RecordingState, completed_with_output, delete_recording,
-        deliver_recording, run_delivery_queue, stale_after, sweep_recordings,
+        BoxFuture, Clock, DELIVERY_BACKOFF_SECONDS, DeliveryProvider, Failure, Recorder, Recording,
+        RecordingState, completed_with_output, delete_recording, deliver_recording,
+        run_delivery_queue, stale_after, sweep_recordings,
     };
     use serde_json::json;
 
@@ -1394,15 +1394,7 @@ mod failure {
         delivery: &impl DeliveryProvider,
         recording: &Recording,
     ) -> Result<RecordingState, Failure> {
-        deliver_recording(
-            accounts,
-            recorder,
-            delivery,
-            recording,
-            "one@example.test",
-            RETENTION_SECONDS,
-        )
-        .await
+        deliver_recording(accounts, recorder, delivery, recording, "one@example.test").await
     }
 
     /// Runs the queue until a delivery that keeps failing is out of attempts.
@@ -3204,14 +3196,21 @@ mod replay {
             MAX_REPLAY_STRING
         );
 
-        // Many of them together is not an event at all.
-        let fields: serde_json::Map<String, Value> = (0..8)
-            .map(|index| (format!("f{index}"), json!("z".repeat(MAX_REPLAY_STRING))))
-            .collect();
-        assert_eq!(
-            parse_replay_event(&envelope("editor", Value::Object(fields))),
-            Err(ReplayRejection::Oversize)
-        );
+        // Together they may fill the event limit, and one byte more is refused.
+        let sized = |bytes: usize| {
+            let mut fields = json!({"a": "", "b": "", "c": "", "d": "", "e": ""});
+            let mut left = bytes - fields.to_string().len();
+            for value in fields.as_object_mut().unwrap().values_mut() {
+                let take = left.min(MAX_REPLAY_STRING);
+                *value = json!("z".repeat(take));
+                left -= take;
+            }
+            assert_eq!(fields.to_string().len(), bytes);
+            parse_replay_event(&envelope("editor", fields))
+        };
+        assert!(sized(MAX_REPLAY_EVENT_BYTES).is_ok());
+        let over = sized(MAX_REPLAY_EVENT_BYTES + 1);
+        assert_eq!(over, Err(ReplayRejection::Oversize));
 
         // One overlong string is cut and the event kept, which is the promise
         // the contract makes about a code snapshot at the limit.

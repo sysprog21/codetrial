@@ -10,12 +10,12 @@
 use crate::livekit::{
     AGENT_STATE_LISTENING, CandidateMedia, ControlFlow, Duration, Floor, GeminiEventContext,
     GeminiLiveSession, Instant, InterviewContext, ModelInputKind, PHASE_JUDGE_SETTLE, RoomLink,
-    RoomLoop, RuntimeActivity, RuntimeState, SideCall, TOPIC_CONTROL, TRANSCRIPT_FLUSH_LIMIT,
-    TestRunLine, TurnCause, TurnProbes, apply_data_event_at, close_turns, defers_round_transition,
-    floor, freeze_assessment, generate_report_bounded, latency, log_clock, prompt_line,
-    publish_control, record_event_prompt, record_interim_notes, report, send_model_context,
-    send_model_text, send_wrap_up_and_wait, session, set_agent_state, settle_phase_judge,
-    settles_phase_judge, should_send_wrap_up, spawn_phase_judge, thinking_transcript_grace,
+    RuntimeActivity, RuntimeState, TOPIC_CONTROL, TRANSCRIPT_FLUSH_LIMIT, TestRunLine, TurnCause,
+    TurnProbes, apply_data_event_at, close_turns, defers_round_transition, floor,
+    freeze_assessment, generate_report_bounded, latency, log_clock, prompt_line, publish_control,
+    record_event_prompt, report, send_model_context, send_model_text, send_wrap_up_and_wait,
+    session, set_agent_state, settle_phase_judge, settles_phase_judge, should_send_wrap_up,
+    spawn_phase_judge, thinking_transcript_grace,
 };
 
 /// The candidate chose Thinking at `at`. Ending the audio stream makes Gemini
@@ -180,17 +180,7 @@ pub(in crate::livekit) async fn end_through_control(
     context: &mut GeminiEventContext<'_>,
     interview: InterviewContext<'_>,
     reason: &str,
-    review: &mut SideCall,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // A review that came back between two watch ticks is a pause already paid
-    // for, and the report is about to be written. Collected here rather than
-    // left to the tick that will not run, because the alternative is the drop
-    // below aborting a result that had already arrived.
-    if let Some(finished) = review.finished()
-        && let Ok(notes) = finished.await
-    {
-        record_interim_notes(context.state, &notes);
-    }
     let _ = handle_data_packet(
         room,
         context,
@@ -207,7 +197,6 @@ pub(in crate::livekit) async fn end_through_control(
 pub(in crate::livekit) async fn on_hard_deadline(
     room: &RoomLink,
     context: &mut GeminiEventContext<'_>,
-    loops: &mut RoomLoop,
     interview: InterviewContext<'_>,
 ) -> Result<ControlFlow<()>, Box<dyn std::error::Error + Send + Sync>> {
     eprintln!(
@@ -215,14 +204,7 @@ pub(in crate::livekit) async fn on_hard_deadline(
         interview.boot.room_name, interview.boot.duration_min
     );
 
-    end_through_control(
-        room,
-        context,
-        interview,
-        "time_up",
-        &mut loops.interim_review,
-    )
-    .await?;
+    end_through_control(room, context, interview, "time_up").await?;
     // `end_through_control` has already published the report and left the room.
     Ok(ControlFlow::Break(()))
 }
@@ -685,6 +667,10 @@ pub(in crate::livekit) async fn finish_assessment(
     // and a regeneration grades the same boards. Phase checkpoints preserve
     // work the candidate cleared before the final board.
     context.board.settle_for_report(context.state).await;
+
+    // A review that came back since the last watch tick is a pause already paid
+    // for, and no tick runs after this one.
+    context.activity.collect_interim_review(context.state).await;
     freeze_assessment(
         interview.boot,
         context.state,

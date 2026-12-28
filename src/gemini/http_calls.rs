@@ -76,8 +76,7 @@ pub(super) fn http_failure_diagnostic(
         "decode": request.is_some_and(reqwest::Error::is_decode),
         "builder": request.is_some_and(reqwest::Error::is_builder),
         "redirect": request.is_some_and(reqwest::Error::is_redirect),
-        "status": error.downcast_ref::<ApiFailure>().map(|failure| failure.status)
-            .or_else(|| request.and_then(reqwest::Error::status).map(|status| status.as_u16())),
+        "status": error.downcast_ref::<ApiFailure>().map(|failure| failure.status),
         "source_depth": depth,
         "io_kind": io_kind,
     })

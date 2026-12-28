@@ -32,6 +32,19 @@ pub(crate) fn memory_accounts() -> Accounts {
     accounts
 }
 
+/// Recording `rec-1` of alice's interview `interview`, made in the room
+/// `interview-aaa`.
+pub(crate) fn insert_recording(accounts: &Accounts, interview: &str, state: &str) {
+    accounts
+        .wrote(
+            "INSERT INTO recordings (id, account_id, interview_id, room_name, idempotency_key,
+                recipient_email, state, created_at, updated_at)
+             VALUES ('rec-1', 1, ?1, 'interview-aaa', 'k', 'one@example.test', ?2, 20, 20)",
+            [interview, state],
+        )
+        .unwrap();
+}
+
 /// Settings every peer server admits, saving neither transcript nor audio.
 pub(crate) fn easy_settings() -> Settings {
     Settings {

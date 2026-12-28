@@ -1,4 +1,5 @@
-//! The round transition held for the phase judge.
+//! The round transition held for the phase judge, and the interim review of a
+//! pause.
 
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,31 @@ impl RuntimeActivity {
             self.pending_round_transition.take()
         } else {
             None
+        }
+    }
+
+    /// Starts the review `spawn` makes when this pause is worth one and none is
+    /// still running.
+    pub(in crate::livekit) fn start_due_interim_review(
+        &mut self,
+        state: &mut RuntimeState,
+        now: Instant,
+        spawn: impl FnOnce(&mut RuntimeState) -> tokio::task::JoinHandle<String>,
+    ) {
+        if !self.interim_review.is_running() && self.claim_interim_review(state, now) {
+            self.interim_review.start(spawn(state));
+        }
+    }
+
+    /// Keeps the notes of a review that has finished, on the watch tick and
+    /// once more before the report is written. One that panicked did not
+    /// happen, and the next pause may take another.
+    pub(in crate::livekit) async fn collect_interim_review(&mut self, state: &mut RuntimeState) {
+        if let Some(review) = self.interim_review.finished() {
+            match review.await {
+                Ok(notes) => crate::agent::record_interim_notes(state, &notes),
+                Err(error) => eprintln!("interim review ended abnormally: {error}"),
+            }
         }
     }
 }

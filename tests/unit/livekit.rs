@@ -1655,7 +1655,7 @@ fn each_pause_reviews_the_speech_since_the_last_one() {
     assert!(first.contains("(nothing recorded yet)"));
     assert_eq!(state.interim_transcript_lines, 2);
 
-    record_interim_notes(&mut state, "- Candidate restated the problem.");
+    crate::agent::record_interim_notes(&mut state, "- Candidate restated the problem.");
     state
         .transcript
         .push("Candidate: now the duplicate case".to_string());
@@ -1688,7 +1688,7 @@ fn each_pause_reviews_the_speech_since_the_last_one() {
     // every review by every note before it, to prevent a repeat that
     // `record_interim_notes` drops on arrival anyway.
     for index in 0..(INTERIM_CONTEXT_NOTES * 2) {
-        record_interim_notes(&mut state, &format!("- note {index}"));
+        crate::agent::record_interim_notes(&mut state, &format!("- note {index}"));
     }
     let bounded = take_interim_review_window(&mut state, &boot);
     assert!(

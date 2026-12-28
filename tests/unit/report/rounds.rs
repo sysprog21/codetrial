@@ -175,9 +175,10 @@ fn a_phase_row_may_carry_its_evidence_and_the_report_drops_it() {
 
 /// The grader is told to leave a phase's score null when it can point to no
 /// evidence for it; a score it gave anyway, beside a null note, is refused
-/// rather than shown, while a null score beside a null note passes.
+/// rather than shown, as is one beside an empty or whitespace note, while a
+/// null score beside a null note passes.
 #[test]
-fn a_score_beside_null_evidence_is_refused() {
+fn a_score_without_evidence_is_refused() {
     let problem = crate::agent::get_problem(Some("two-sum"));
     let rounds = ReportRounds {
         behavioral_opened: true,
@@ -185,76 +186,35 @@ fn a_score_beside_null_evidence_is_refused() {
         communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
     };
     let mut raw = crate::gemini::tests::valid_report();
-    let row = raw["frameworkAssessment"]["phases"]
-        .as_array_mut()
+    let scored = raw["frameworkAssessment"]["phases"]
+        .as_array()
         .unwrap()
-        .iter_mut()
-        .find(|row| row["score"].is_number())
+        .iter()
+        .position(|row| row["score"].is_number())
         .expect("a scored phase");
-    row["evidence"] = serde_json::Value::Null;
-    let card = final_report(
-        Some(&raw),
-        0,
-        None,
-        problem,
-        rounds,
-        InterviewMode::Coding,
-        false,
-    );
-    assert_eq!(card["incomplete"], true, "a score without evidence: {card}");
-
-    let row = raw["frameworkAssessment"]["phases"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|row| row["evidence"].is_null())
-        .unwrap();
-    row["score"] = serde_json::Value::Null;
-    let card = final_report(
-        Some(&raw),
-        0,
-        None,
-        problem,
-        rounds,
-        InterviewMode::Coding,
-        false,
-    );
-    assert!(
-        card.get("incomplete").is_none(),
-        "null with null passes: {card}"
-    );
-}
-
-/// Blank evidence is no evidence: a score beside an empty or whitespace note
-/// goes back for repair as one beside null does.
-#[test]
-fn a_score_beside_blank_evidence_is_refused() {
-    let problem = crate::agent::get_problem(Some("two-sum"));
-    let rounds = ReportRounds {
-        behavioral_opened: true,
-        follow_up_release: crate::agent::FollowUpRelease::All,
-        communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
-    };
-    for blank in ["", "   "] {
-        let mut raw = crate::gemini::tests::valid_report();
-        let row = raw["frameworkAssessment"]["phases"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|row| row["score"].is_number())
-            .expect("a scored phase");
-        row["evidence"] = blank.into();
-        let card = final_report(
-            Some(&raw),
+    let card = |raw: &serde_json::Value| {
+        final_report(
+            Some(raw),
             0,
             None,
             problem,
             rounds,
             InterviewMode::Coding,
             false,
-        );
-        assert_eq!(card["incomplete"], true, "{blank:?}: {card}");
+        )
+    };
+    for none in ["".into(), "   ".into(), serde_json::Value::Null] {
+        raw["frameworkAssessment"]["phases"][scored]["evidence"] = none.clone();
+        let card = card(&raw);
+        assert_eq!(card["incomplete"], true, "{none:?}: {card}");
     }
+
+    raw["frameworkAssessment"]["phases"][scored]["score"] = serde_json::Value::Null;
+    let card = card(&raw);
+    assert!(
+        card.get("incomplete").is_none(),
+        "null with null passes: {card}"
+    );
 }
 
 /// A validation error names the field it refuses, and an unknown field's name

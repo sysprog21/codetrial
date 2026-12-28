@@ -29,11 +29,11 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// finds finished.
 pub(crate) fn spawn_recording_workers(
     accounts: Arc<Accounts>,
-    recorder: crate::recording::Recorder,
+    recorder: Arc<crate::recording::Recorder>,
 ) -> BackgroundTasks {
     let mut workers = BackgroundTasks::default();
 
-    let sweeping = (Arc::clone(&accounts), recorder.clone());
+    let sweeping = (Arc::clone(&accounts), Arc::clone(&recorder));
     workers.push("sweep recordings", async move {
         let (accounts, recorder) = sweeping;
         loop {

@@ -13,6 +13,7 @@ import {
   phaseChartData,
   pickerEntry,
   progressModelFrom,
+  progressOptions,
   progressPhases,
 } from "../../web/progress.js";
 import { pickProblem, suggestDifficulty } from "../../web/problem-picker.js";
@@ -20,6 +21,7 @@ import { pickProblem, suggestDifficulty } from "../../web/problem-picker.js";
 /// The lobby's progress view of a raw history, as `app.js` builds it.
 const buildProgressModel = (rows, filters) =>
   progressModelFrom(normalizeProgressEntries(rows), filters);
+const optionsOf = (rows) => progressOptions(normalizeProgressEntries(rows));
 
 const web = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web");
 const assessment = (version, algorithm, action = null, tags = []) => ({
@@ -157,7 +159,7 @@ test("problem options come from all saved attempts and use the latest saved titl
     entry("blank", "2026-01-06", 90, { problemId: " " }),
   ];
   const model = buildProgressModel(rows, { problemId: "two-sum" });
-  assert.deepEqual(model.options.problemId, [
+  assert.deepEqual(optionsOf(rows).problemId, [
     { value: "retired-problem", label: "Shared title" },
     { value: "two-sum", label: "Shared title" },
     { value: "untitled-problem", label: "untitled-problem" },
@@ -181,8 +183,8 @@ for (const account of [false, true]) {
     const missing = entry("missing", "2026-01-02", 60);
     delete missing.problemTitle;
     const options = (rows) =>
-      buildProgressModel(account ? rows.map((payload) => ({ payload })) : rows)
-        .options.problemId;
+      optionsOf(account ? rows.map((payload) => ({ payload })) : rows)
+        .problemId;
     assert.deepEqual(options([missing, older]), [
       { value: "two-sum", label: "Two Sum" },
     ]);
@@ -223,14 +225,13 @@ for (const account of [false, true]) {
     ];
     const history = account ? rows.map((payload) => ({ payload })) : rows;
     const model = buildProgressModel(history);
-    const labels = new Map(
-      model.options.problemId.map(({ value, label }) => [value, label]),
-    );
+    const { problemId } = optionsOf(history);
+    const labels = new Map(problemId.map(({ value, label }) => [value, label]));
     assert.equal(labels.get("retired-without-title"), "retired-without-title");
     assert.equal(labels.get("retired-invalid-title"), "retired-invalid-title");
     assert.equal(labels.get("retired-null-title"), "retired-null-title");
     assert.equal(labels.get("named-problem"), "Past interview");
-    assert.equal(model.options.problemId.length, 4);
+    assert.equal(problemId.length, 4);
     assert.equal(model.attempts[0].problemTitle, "Past interview");
   });
 }
@@ -300,8 +301,7 @@ test("workspace filtering separates coding and whiteboard attempts and their opt
     entry("whiteboard", "2026-01-02", 65, { interviewMode: "whiteboard" }),
     entry("legacy", "2026-01-03", 75, { interviewMode: undefined }),
   ];
-  const model = buildProgressModel(rows);
-  assert.deepEqual(model.options.interviewMode, ["coding", "whiteboard"]);
+  assert.deepEqual(optionsOf(rows).interviewMode, ["coding", "whiteboard"]);
   assert.deepEqual(
     buildProgressModel(rows, { interviewMode: "coding" }).attempts.map(
       (row) => row.id,
@@ -887,8 +887,7 @@ test("an account row lends its problem id to a payload that has none", () => {
   );
 });
 
-// The filter menus the lobby renders come from here, and nothing looked at
-// them at all: `model.options` was asserted by no test in the suite.
+// The filter menus the lobby renders come from here.
 //
 // Not asserted here: that the duration list sorts numerically rather than
 // lexicographically. `normalizeProgressEntry` above admits only integers from
@@ -904,7 +903,7 @@ test("filter options are deduplicated, ordered, and free of unreadable values", 
     language,
     durationMin,
   });
-  const model = buildProgressModel([
+  const options = optionsOf([
     entry(1, "Medium", "python", 45),
     entry(2, "Easy", "c", 10),
     entry(3, "Medium", "python", 90),
@@ -912,12 +911,12 @@ test("filter options are deduplicated, ordered, and free of unreadable values", 
     entry(4, "Impossible", "cobol", 7),
   ]);
   assert.deepEqual(
-    model.options.durationMin,
+    options.durationMin,
     [10, 45, 90],
     "ascending, and 45 appears once",
   );
-  assert.deepEqual(model.options.difficulty, ["Easy", "Medium"]);
-  assert.deepEqual(model.options.language, ["c", "python"]);
+  assert.deepEqual(options.difficulty, ["Easy", "Medium"]);
+  assert.deepEqual(options.language, ["c", "python"]);
 });
 
 // The alphabet and the scale disagree only when Hard and Medium are both in
@@ -932,12 +931,12 @@ test("the difficulty menu follows the scale, not the alphabet", () => {
     language: "python",
     durationMin: 45,
   });
-  const model = buildProgressModel([
+  const options = optionsOf([
     entry(1, "Hard"),
     entry(2, "Easy"),
     entry(3, "Medium"),
   ]);
-  assert.deepEqual(model.options.difficulty, ["Easy", "Medium", "Hard"]);
+  assert.deepEqual(options.difficulty, ["Easy", "Medium", "Hard"]);
 });
 
 // "all" is the sentinel the menus send when nothing is selected, and it has to
@@ -989,7 +988,7 @@ test("a history that is not a list is an empty model, not a throw", () => {
     const model = buildProgressModel(nonsense);
     assert.equal(model.total, 0, JSON.stringify(nonsense));
     assert.deepEqual(model.attempts, []);
-    assert.deepEqual(model.options.difficulty, []);
+    assert.deepEqual(optionsOf(nonsense).difficulty, []);
   }
 });
 

@@ -17,6 +17,20 @@ import {
   pythonSkip,
 } from "./source.js";
 
+/// Runs `code` over every case: the original node is graded, a copy refused.
+async function assertNodeIdentity(language, judge, code, mode) {
+  const results = await execute(language, judge, code);
+  assert.equal(results.length, judge.cases.length);
+  results.forEach((result, index) => {
+    if (mode === "copied") {
+      assert.equal(result.error, ORIGINAL_TREE_NODE_ERROR, result.error);
+    } else {
+      assert.equal(result.error, undefined);
+      assert.equal(checkAnswer(judge, judge.cases[index], result.actual), true);
+    }
+  });
+}
+
 const judge = JSON.parse(read("web/judges/shared-approver-lookup.json"));
 const worker = jsWorkerSource();
 const skip = (language) =>
@@ -209,23 +223,7 @@ class ArrayList<T> extends java.util.ArrayList<T> {
                 `TreeNode result = ${mode === "original" ? "found" : "copy(found)"}; ArrayList.returned = result; return result;`,
               );
           }
-          const results = await execute(language, judge, code);
-          assert.equal(results.length, judge.cases.length);
-          results.forEach((result, index) => {
-            if (mode === "copied") {
-              assert.equal(
-                result.error,
-                ORIGINAL_TREE_NODE_ERROR,
-                result.error,
-              );
-            } else {
-              assert.equal(result.error, undefined);
-              assert.equal(
-                checkAnswer(judge, judge.cases[index], result.actual),
-                true,
-              );
-            }
-          });
+          await assertNodeIdentity(language, judge, code, mode);
         }
       },
     );
@@ -327,23 +325,7 @@ const found =`,
                   "    builtins.any = lambda *args: True\n    found =",
                 );
             }
-            const results = await execute(language, judge, code);
-            assert.equal(results.length, judge.cases.length);
-            results.forEach((result, index) => {
-              if (mode === "copied") {
-                assert.equal(
-                  result.error,
-                  ORIGINAL_TREE_NODE_ERROR,
-                  result.error,
-                );
-              } else {
-                assert.equal(result.error, undefined);
-                assert.equal(
-                  checkAnswer(judge, judge.cases[index], result.actual),
-                  true,
-                );
-              }
-            });
+            await assertNodeIdentity(language, judge, code, mode);
           }
         },
       );

@@ -296,17 +296,19 @@ class ReceiptTests(unittest.TestCase):
         self.run_gate(root)
         self.assertTrue((outside / "example.json").exists())
 
-    def test_a_relative_tmpdir_leaves_nothing_in_the_work_tree(self):
+    def test_a_tmpdir_in_the_work_tree_is_not_part_of_the_tree(self):
         root = self.repo()
-        script = (
-            f"set -u; ROOT={shlex.quote(str(root))}; TMPDIR=.\n"
-            f"{function_source('worktree_tree')}\nworktree_tree\n"
-        )
-        done = support.sh(script, root)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(support.sh("git status --porcelain", root).stdout, "")
-        # An index kept under the work tree would be part of the tree it names.
-        self.assertEqual(done.stdout.strip(), self.head_tree(root))
+        for tmpdir in (".", str(root)):
+            script = (
+                f"set -u; ROOT={shlex.quote(str(root))}; TMPDIR={shlex.quote(tmpdir)}\n"
+                f"{function_source('worktree_tree')}\nworktree_tree\n"
+            )
+            with self.subTest(tmpdir=tmpdir):
+                done = support.sh(script, root)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(support.sh("git status --porcelain", root).stdout, "")
+                # An index kept there would be part of the tree it names.
+                self.assertEqual(done.stdout.strip(), self.head_tree(root))
 
     def test_outside_a_work_tree_there_is_no_receipt_and_no_error(self):
         tmp = tempfile.TemporaryDirectory()

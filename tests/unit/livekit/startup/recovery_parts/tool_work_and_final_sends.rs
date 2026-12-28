@@ -345,6 +345,8 @@ async fn a_failed_replacement_hands_room_work_back_through_replace() {
     rig.turn.state.judged_language = rig.turn.state.language.clone();
     assert!(!crate::agent::phase_judge_due(&rig.turn.state));
     rig.recorder.seed_evictions(&["duplicate-a", "duplicate-b"]);
+    rig.turn.activity.startup_ready_at = Some(1);
+    rig.loops.startup_sync_pending = true;
     control(
         &rig.tx,
         serde_json::json!({"type":"round_transition", "round":"behavioral"}),
@@ -371,6 +373,14 @@ async fn a_failed_replacement_hands_room_work_back_through_replace() {
         )),
         "no notice was published by the failed replacement"
     );
+    assert!(
+        !sent.iter().any(|sent| matches!(
+            sent,
+            room_link::Sent::Data { message, .. } if message["startup"] == "ready"
+        )),
+        "a room that was left is not told the interviewer is ready"
+    );
+    assert!(!rig.loops.startup_sync_pending);
     rig.finish().await;
     let (seen, _) = server.await.unwrap();
     assert_eq!(seen.len(), 1);

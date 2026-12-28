@@ -767,9 +767,8 @@ pub(super) fn unwritable(key: &str, value: &str) -> Option<String> {
 /// Everything a submission can be refused for before anything is sent or
 /// written.
 ///
-/// Read out of a `Value`, not a derived struct: this crate has no `serde`
-/// derive dependency, and a missing field reads as empty rather than a parse
-/// error.
+/// Read out of a `Value`, not a derived struct, so a missing field reads as
+/// empty rather than a parse error.
 ///
 /// One function because the three rules answer one question -- can this file
 /// hold this value and be read back as the same value -- and they are only

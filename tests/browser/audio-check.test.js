@@ -40,7 +40,11 @@ test("peak level reads deviation from the analyser midpoint", () => {
     1,
     "full negative swing",
   );
-  assert.equal(peakLevel(new Uint8Array([128, 256])), 1, "full positive swing");
+  assert.equal(
+    peakLevel(new Uint8Array([128, 255])),
+    127 / 128,
+    "full positive swing",
+  );
   assert.ok(
     peakLevel(speech()) > MIC_SILENT_PEAK,
     "ordinary speech clears the threshold",
@@ -122,7 +126,9 @@ test("the Sound step reads the same before and after the preflight paints it", (
         (target[key] ??= { textContent: "", classList: { toggle() {} } }),
     },
   );
-  const { paintPreflight } = loadInterview(["paintPreflight"], { nodes });
+  const { paintPreflight } = loadInterview(["setText", "paintPreflight"], {
+    nodes,
+  });
   paintPreflight(
     mediaReadiness({ ...passingMedia, outputConfirmed: false }),
     null,
@@ -334,6 +340,22 @@ test("a busy camera names the other app instead of asking for access", () => {
     assert.match(busy.message, /stops watching and recording/, cameraError);
     assert.doesNotMatch(busy.message, /Grant access/, cameraError);
   }
+
+  // A server that records hides the Meet checkbox, so nothing may name it.
+  const recorded = preflightReadiness({
+    pool: {
+      trackOf: () => null,
+      errorOf: (kind) => (kind === "video" ? "NotReadableError" : null),
+    },
+    browserSupported: true,
+    outputConfirmed: true,
+    micPeak: () => MIC_SILENT_PEAK,
+    faceCheck: { ready: false, error: null },
+    recordingEnabled: true,
+  });
+  assert.equal(recorded.blocker, "camera-error");
+  assert.match(recorded.message, /picks it up again by itself/);
+  assert.doesNotMatch(recorded.message, /Google Meet/);
 
   // A denied permission is still a permission problem.
   const denied = mediaReadiness({

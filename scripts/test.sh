@@ -62,10 +62,8 @@ worktree_tree()
     (
         cd "$ROOT" || exit 1
 
-        # A relative TMPDIR would resolve under ROOT, inside the tree being
-        # named.
-        tmp=${TMPDIR:-/tmp}
-        case $tmp in /*) ;; *) tmp=/tmp ;; esac
+        # Not under TMPDIR, which can be inside the tree being named.
+        tmp=$(git rev-parse --absolute-git-dir 2> /dev/null) || exit 1
         scratch=$(mktemp -d "$tmp/codetrial-index.XXXXXX") || exit 1
         trap 'rm -f "$scratch"/*; rmdir "$scratch"' EXIT
         trap 'exit 1' HUP INT TERM

@@ -312,7 +312,14 @@ async fn only_a_delete_withdraws_a_transcript_and_only_a_get_reads_audio_status(
 async fn snapshot_writes_have_their_own_rate_limit() {
     let f = PeerFixture::new("peer-rate-buckets").await;
     let snapshot = "/api/peer/sessions/unknown/rounds/0/snapshot";
-    for _ in 0..30 {
+
+    // Every spelling the route decodes to a snapshot spends the same budget.
+    for escaped in ["0/%73napshot", "0%2Fsnapshot"] {
+        let route = format!("/api/peer/sessions/unknown/rounds/{escaped}");
+        let response = f.request(reqwest::Method::PUT, &route, 0, json!({})).await;
+        assert_ne!(response.status(), 429);
+    }
+    for _ in 0..28 {
         let response = f
             .request(reqwest::Method::PUT, snapshot, 0, json!({}))
             .await;
@@ -322,6 +329,15 @@ async fn snapshot_writes_have_their_own_rate_limit() {
         .request(reqwest::Method::PUT, snapshot, 0, json!({}))
         .await;
     error(limited, 429, "rate_limited").await;
+
+    // A path no route can decode spends it too, however its ending is spelled.
+    for ending in ["snapshot", "%73napshot"] {
+        let undecodable = format!("/api/peer/sessions/%FF/rounds/0/{ending}");
+        let limited = f
+            .request(reqwest::Method::PUT, &undecodable, 0, json!({}))
+            .await;
+        error(limited, 429, "rate_limited").await;
+    }
     for (method, route) in [
         (reqwest::Method::GET, snapshot),
         (
@@ -329,6 +345,11 @@ async fn snapshot_writes_have_their_own_rate_limit() {
             "/api/peer/sessions/unknown/rounds/0/feedback",
         ),
         (reqwest::Method::GET, "/api/peer/sessions/unknown"),
+        (
+            reqwest::Method::PUT,
+            "/api/peer/sessions/unknown/rounds/0/snapshots",
+        ),
+        (reqwest::Method::PUT, "/api/peer/sessions/unknown/%zz"),
     ] {
         let response = f.request(method.clone(), route, 0, json!({})).await;
         assert_ne!(response.status(), 429, "{method} {route}");

@@ -326,11 +326,11 @@ impl Probe {
     fn counts(&self, live: usize, guests: usize, attempts: usize) -> Value {
         let state = self.dispatcher.state.lock().unwrap();
         assert_eq!(
-            state.live.len(),
+            state.starts.len(),
             live,
             "held handshake expired or admission count changed"
         );
-        assert_eq!(state.guest_live.len(), guests);
+        assert_eq!(state.guests(), guests);
         assert_eq!(self.gate.attempts.load(Ordering::SeqCst), attempts);
         assert_eq!(self.gate.overflow.load(Ordering::SeqCst), 0);
         json!({"reservations": live, "guest_reservations": guests,
@@ -342,7 +342,7 @@ impl Probe {
         loop {
             let matches = {
                 let state = self.dispatcher.state.lock().unwrap();
-                state.live.len() == live && state.guest_live.len() == guests
+                state.starts.len() == live && state.guests() == guests
             };
             if matches {
                 break;

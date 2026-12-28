@@ -3,13 +3,15 @@
 These rules decide, from text alone, whether one interviewer turn did something
 the live prompt forbids. They live in `src/agent/turn_monitor.rs`, and the
 behavior check (`tests/interview_behavior.rs`) calls them there, so anything
-else that reads a turn uses the same rule rather than a copy. They judge
-the interviewer, never the candidate: no rule here changes a score, a phase
-mark or a hiring decision.
+else that reads a turn uses the same rule rather than a copy. The rules about
+limits, which only the offline checks read, live in `tests/common/limits.rs`.
+They all judge the interviewer, never the candidate: no rule here changes a
+score, a phase mark or a hiring decision.
 
 Each rule is a floor, chosen to be simple enough to state and test, not a model
 of good interviewing. A turn that passes every rule can still be a poor turn.
-The tests in `tests/unit/agent/turn_monitor.rs` pin each threshold below.
+The tests in `tests/unit/agent/turn_monitor.rs` and
+`tests/interview_behavior/limit_rules.rs` pin each threshold below.
 
 ## Words
 

@@ -21,16 +21,7 @@ use super::*;
 /// transcript this was reading still reaches the final reviewer whole. A retry
 /// would only take a second pause to re-read a stretch the next call sees
 /// anyway.
-pub(crate) async fn generate_interim_review_with_keys(
-    keys: &GeminiKeys,
-    model: &str,
-    prompt: &str,
-    scope: &str,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    generate_interim_review_at(keys, &gemini_generate_content_url(model), prompt, scope).await
-}
-
-pub(super) async fn generate_interim_review_at(
+pub(crate) async fn generate_interim_review_at(
     keys: &GeminiKeys,
     url: &str,
     prompt: &str,
@@ -49,18 +40,7 @@ pub(super) async fn generate_interim_review_at(
 /// attempt, like the interim review and for the same reasons. A call that
 /// fails records nothing, and the next candidate turn asks again over the
 /// same transcript tail.
-pub(crate) async fn generate_phase_judgment_with_keys(
-    keys: &GeminiKeys,
-    model: &str,
-    (system, surface): (&str, &str),
-    prompt: &str,
-    scope: &str,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let url = gemini_generate_content_url(model);
-    judgment_at(keys, &url, system, surface, prompt, scope).await
-}
-
-pub(super) async fn judgment_at(
+pub(crate) async fn judgment_at(
     keys: &GeminiKeys,
     url: &str,
     system: &str,

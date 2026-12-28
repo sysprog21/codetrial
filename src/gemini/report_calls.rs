@@ -694,15 +694,9 @@ pub(super) fn is_retryable(error: &(dyn std::error::Error + 'static)) -> bool {
     // A connection lost while connecting, sending or reading the answer says
     // nothing about the request. Only an answer read whole that is not JSON
     // does.
-    if error.is_timeout()
+    error.is_timeout()
         || error.is_request()
         || (error.is_decode() && !super::http_calls::is_malformed_json(error))
-    {
-        return true;
-    }
-    error.status().is_some_and(|status| {
-        status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-    })
 }
 
 pub(super) fn report_attempt_failure(

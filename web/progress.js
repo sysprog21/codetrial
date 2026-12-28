@@ -333,7 +333,6 @@ export function progressModelFrom(normalized, filters = {}) {
     series,
     weaknesses,
     topics: topicProgress,
-    options: progressOptions(normalized),
   };
 }
 
@@ -352,7 +351,8 @@ function newestWordings(reports) {
   return [...seen.values()];
 }
 
-function progressOptions(entries) {
+/// What each history filter offers.
+export function progressOptions(entries) {
   const problems = new Map();
   for (const entry of entries) {
     if (entry.problemId.trim()) {

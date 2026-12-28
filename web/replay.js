@@ -10,7 +10,13 @@
 // `/api/reports` sync module the lobby uses, and repurposing it would break the
 // section it already serves.
 
-import { reportMarkup, mountFinalCodeCopy } from "/render.js";
+import {
+  FINAL_CODE_DELETED,
+  FINAL_CODE_NOT_LOADED,
+  FINAL_CODE_NOT_SAVED,
+  reportMarkup,
+  mountFinalCodeCopy,
+} from "/render.js";
 import { loadOriginalProblem } from "/report-original-problem.js";
 import {
   modeLabel,
@@ -21,15 +27,10 @@ import {
   unclearLinesOf,
   whiteboardPhaseLabel,
 } from "/lib.js";
-import {
-  BOARD_HEIGHT,
-  BOARD_WIDTH,
-  applyOp,
-  createBoard,
-  drawBoard,
-} from "/whiteboard.js";
+import { applyOp, createBoard, drawBoard } from "/whiteboard.js";
 import { storeReportPracticeFocus } from "/problem-picker.js";
 import { storageArea } from "/audio-output.js";
+import { reportsDeadline, requestDeadline } from "/request.js";
 
 const tabStorage = storageArea("sessionStorage");
 const nodes = {
@@ -75,7 +76,7 @@ let selected = null;
 /// as the candidate's code. Taken from the replay rather than stored a second
 /// time in the report: the replay already has every version of it, and a copy
 /// in two places is a copy that can disagree.
-let latest = { code: "", language: "" };
+let latest = { language: "" };
 /// Whether the recording contains a drawing, including coding examples.
 ///
 /// Read off the events rather than off the report: a replay is loaded before
@@ -146,6 +147,12 @@ export function momentTime(at) {
   return Number.isNaN(when.getTime()) ? "" : when.toLocaleTimeString();
 }
 
+/// The events of a long interview run to megabytes, body included in the bound,
+/// so a slow link needs longer for them than for a small request.
+const EVENTS_REQUEST_MS = 120_000;
+
+const read = (path, signal = requestDeadline()) => fetch(path, { signal });
+
 /// One page at a time: a second press while the first is on its way would ask
 /// for the same page again and list it twice.
 async function loadMore() {
@@ -162,7 +169,7 @@ async function loadMore() {
 
 async function loadList() {
   const query = cursor ? `?before=${encodeURIComponent(cursor)}` : "";
-  const response = await fetch(`/api/recordings${query}`);
+  const response = await read(`/api/recordings${query}`);
   if (!response.ok) {
     nodes.empty.hidden = false;
     nodes.empty.textContent =
@@ -190,7 +197,9 @@ async function loadList() {
 
 /// One recording: what happened to it, and what it recorded.
 async function select(recordingId) {
-  const selection = { recordingId };
+  const selection = { recordingId, reports: new AbortController() };
+  // Up to 75 MiB, for a recording no longer on screen.
+  selected?.reports.abort();
   selected = selection;
   nodes.title.textContent = "Recording";
   // The detail panels stay out of view until a recording is open, and the
@@ -211,7 +220,7 @@ async function select(recordingId) {
 }
 
 async function loadRecording(selection) {
-  const response = await fetch(
+  const response = await read(
     `/api/recordings/${encodeURIComponent(selection.recordingId)}`,
   );
   // A click while a fetch was in flight. Without this the older answer paints
@@ -247,13 +256,13 @@ async function loadRecording(selection) {
   }
   // Events first, then the report, because the report card shows the code and
   // the code comes from the last editor snapshot the events carried.
-  await loadEvents(selection);
+  const withoutCode = await loadEvents(selection);
   if (selected === selection)
-    await loadReport(recording.interviewId, selection);
+    await loadReport(recording.interviewId, selection, withoutCode);
 }
 
 function clearDetail() {
-  latest = { code: "", language: "" };
+  latest = { language: "" };
   drawn = false;
   nodes.board.hidden = true;
   nodes.code.hidden = false;
@@ -297,32 +306,31 @@ function clearDetail() {
 /// so the bound is `seq > -1` and the first event of the interview is in the
 /// answer; nothing here has to argue that the first event does not matter,
 /// because it is not missing.
+///
+/// Settles on what the report says of the code when no snapshot came.
 async function loadEvents(selection) {
-  const response = await fetch(
+  const response = await read(
     `/api/recordings/${encodeURIComponent(selection.recordingId)}/events?avatar=history`,
-  );
+    AbortSignal.timeout(EVENTS_REQUEST_MS),
+  ).catch(() => null);
   if (selected !== selection) return;
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    if (selected !== selection) return;
-    if (response.status === 410) {
-      nodes.media.textContent =
-        GONE_WORDS[body.code] || nodes.media.textContent;
-      return;
-    }
-    // Said rather than left blank. An empty transcript beside an interview that
-    // certainly had one reads as "nothing was recorded", which is a different
-    // and worse claim than "this did not load".
-    nodes.tests.textContent = "Could not load the replay for this interview.";
-    return;
-  }
-  const body = await response.json().catch(() => null);
+  const body = await response?.json().catch(() => null);
   if (selected !== selection) return;
-  if (!body) {
-    nodes.tests.textContent = "Could not load the replay for this interview.";
-    return;
+  if (response?.status === 410) {
+    nodes.status.textContent = "Deleted";
+    nodes.media.textContent =
+      GONE_WORDS[body?.code] || GONE_WORDS.recording_deleted;
+    return FINAL_CODE_DELETED;
   }
-  render(body.events || []);
+  // Said rather than left blank. An empty transcript beside an interview that
+  // certainly had one reads as "nothing was recorded", which is a different
+  // and worse claim than "this did not load".
+  if (!response?.ok || !Array.isArray(body?.events)) {
+    nodes.tests.textContent = "Could not load the replay for this interview.";
+    return FINAL_CODE_NOT_LOADED;
+  }
+  render(body.events);
+  return FINAL_CODE_NOT_SAVED;
 }
 
 /// The replay, as a page rather than a playback.
@@ -441,7 +449,7 @@ function markCurrent(index) {
 /// `tests` moment says nothing about the code and an `editor` moment says
 /// nothing about the tests: the state at a moment is the last of each up to it.
 function showMoment(moments, index) {
-  let code = "";
+  let code;
   let language = "";
   let tests = null;
   // Rebuilt from the start for each moment rather than carried between them:
@@ -474,18 +482,13 @@ function showMoment(moments, index) {
       : checkpoint
         ? `${checkpoint} board checkpoint`
         : "Whiteboard";
-    drawBoard(
-      nodes.board.getContext("2d"),
-      board.strokes(),
-      BOARD_WIDTH,
-      BOARD_HEIGHT,
-    );
+    drawBoard(nodes.board.getContext("2d"), board.strokes());
   } else {
     nodes.momentLabel.textContent = language ? `Code · ${language}` : "Code";
   }
   // `textContent`, never `innerHTML`: this is the candidate's own code coming
   // back from a server that stored it verbatim.
-  nodes.code.textContent = code;
+  nodes.code.textContent = code ?? "";
   nodes.tests.textContent = tests
     ? `${tests.passed ?? 0}/${tests.total ?? 0} passing`
     : "No test run before this point.";
@@ -493,7 +496,8 @@ function showMoment(moments, index) {
 }
 
 /// The report, which is `/api/reports` rather than anything recording owns.
-async function loadReport(interviewId, selection) {
+/// `withoutCode` stands in for the code when the events carried none.
+async function loadReport(interviewId, selection, withoutCode) {
   // The work as the events left it, read before the fetch: the timeline is
   // live while it is in flight, and a moment picked during it redraws the
   // panel and moves `latest`, so the card would call an earlier board or an
@@ -504,13 +508,18 @@ async function loadReport(interviewId, selection) {
         ? nodes.board.toDataURL("image/jpeg", 0.72)
         : undefined,
     language: latest.language,
-    code: latest.code,
+    code: latest.code ?? withoutCode,
     board:
       drawn && nodes.code.hidden
         ? nodes.board.toDataURL("image/jpeg", 0.72)
         : undefined,
   };
-  const response = await fetch("/api/reports").catch(() => null);
+  const deadline = reportsDeadline();
+  const response = await read(
+    "/api/reports",
+    // An older engine without `any` reads on after another selection.
+    AbortSignal.any?.([selection.reports.signal, deadline]) ?? deadline,
+  ).catch(() => null);
   if (selected !== selection) return;
   if (!response?.ok) {
     // Distinct from "no report was saved", which is a fact about the interview

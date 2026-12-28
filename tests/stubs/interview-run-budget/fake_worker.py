@@ -85,7 +85,8 @@ stop = os.environ["BROWSER_CHECK_BUDGET_STOP"]
 
 
 def run(action_id):
-    guard.run_action(action_id, lambda: dispatch(action_id))
+    guard.permit(action_id)
+    dispatch(action_id)
 
 
 try:
@@ -200,13 +201,9 @@ try:
             run(manifest_actions()[0])
         except irb.PermitDenied as error:
             note("denied_after_loss", type(error).__name__)
-
-        def cleanup():
-            sleeper.kill()
-            sleeper.wait()
-            note("cleanup_done", "1")
-
-        irb.bounded_cleanup(cleanup, 2.0)
+        sleeper.kill()
+        sleeper.wait()
+        note("cleanup_done", "1")
         sys.exit(7)
     else:
         raise SystemExit("unknown FAKE_MODE " + MODE)

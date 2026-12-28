@@ -19,7 +19,7 @@ import { runBrowserTests } from "./runners.js";
 import { initLocalRecording } from "./local-recorder.js";
 import { defenseSubmission, youtubeUrl } from "./submission.js";
 import { downloadText } from "./download.js";
-import { requestDeadline } from "./request.js";
+import { requestDeadline, within } from "./request.js";
 import { readStored, storageArea, writeStored } from "./audio-output.js";
 import {
   applyEditorEdit,
@@ -414,6 +414,7 @@ function openAssignment() {
 /// Where a learner who is signed in with GitHub says which server their
 /// instructor's tasks are on, before the PIN.
 function showServer() {
+  st.unlockGeneration += 1;
   show("server");
   $("server-message").textContent = "";
 }
@@ -484,11 +485,14 @@ $("unlock-back").onclick = () => showServer();
 $("pin-form").onsubmit = async (event) => {
   event.preventDefault();
   const pin = $("pin").value;
+  const generation = ++st.unlockGeneration;
+  const key = pinKey();
   try {
     const unlocked = await api(
       `/api/task-sets/${encodeURIComponent(st.setId)}/unlock`,
       { site: st.site, version: st.version, pin },
     );
+    if (generation !== st.unlockGeneration) return;
     $("pin").value = "";
     $("task-picker").replaceChildren(
       ...unlocked.tasks.map((row) => new Option(row.title, row.id)),
@@ -501,14 +505,18 @@ $("pin-form").onsubmit = async (event) => {
     showPrepare();
     await loadTask();
     // Only a defense set's PIN is kept; any other set asks every time.
-    if (st.task?.defense) writeStored(pinKey(), pin);
+    if (generation === st.unlockGeneration && st.task?.defense)
+      writeStored(key, pin);
   } catch (value) {
     // Only the remembered PIN is forgotten and cleared from the field; a
     // typed one stays for the learner to correct, as for every other set.
-    if (pin === readStored(pinKey())) {
-      if (value?.code === "invalid_pin") writeStored(pinKey(), "");
+    const remembered = pin === readStored(key);
+    if (remembered && value?.code === "invalid_pin") writeStored(key, "");
+    // Cleared after Back too, or it would wait there for the next visit; what
+    // was typed for another assignment since is not this one's.
+    if (remembered && pinKey() === key && $("pin").value === pin)
       $("pin").value = "";
-    }
+    if (generation !== st.unlockGeneration) return;
     error(value);
   }
 };
@@ -759,13 +767,10 @@ $("devices").onclick = async () => {
       };
     // The first detection starts the model, so it is taken now: the learner
     // is told when the detector is running, not only when it was fetched.
-    let timer;
-    const first = await Promise.race([
-      st.detector.detect($("preview")).catch(() => FACE_SAMPLE_UNAVAILABLE),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(null), DETECTOR_START_MS);
-      }),
-    ]).finally(() => clearTimeout(timer));
+    const first = await within(
+      st.detector.detect($("preview")),
+      DETECTOR_START_MS,
+    );
     if (!first?.available)
       throw {
         code: "calibration_required",

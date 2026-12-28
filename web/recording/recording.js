@@ -6,13 +6,9 @@
 // their lifetime: the token is minted by Egress, not by CodeTrial.
 
 import { formatTime, isAgent } from "/lib.js";
-import {
-  BOARD_HEIGHT,
-  BOARD_WIDTH,
-  applyOp,
-  createBoard,
-  drawBoard,
-} from "/whiteboard.js";
+import { peakLevel } from "/audio-check.js";
+import { createRemoteAudio } from "/remote-audio.js";
+import { applyOp, createBoard, createBoardPainter } from "/whiteboard.js";
 import {
   ANALYSER_FFT_SIZE,
   ANALYSER_WINDOW,
@@ -67,7 +63,7 @@ const layout = params.get("layout") || "default";
 /// recorder that did show up would publish no camera, but it would be the first
 /// participant with no camera yet, and the selector would have to be right for
 /// the wrong reason.
-export function isRecorder(participant) {
+function isRecorder(participant) {
   return Boolean(
     participant?.permissions?.hidden ||
     participant?.identity?.startsWith("EG_") ||
@@ -75,19 +71,16 @@ export function isRecorder(participant) {
   );
 }
 
-/// Whether this participant is publishing a live camera.
+/// The cameras this participant is publishing.
 ///
 /// Source, not kind: a candidate presenting their screen publishes a second
 /// video track, and a selector that took "any video" would put the screen share
 /// where the face belongs.
-export function publishesCamera(participant) {
-  const publications = participant?.videoTrackPublications;
-  if (!publications) return false;
-  for (const publication of publications.values()) {
-    if (publication.source === window.LivekitClient.Track.Source.Camera)
-      return true;
-  }
-  return false;
+function cameraPublications(participant) {
+  return [...(participant?.videoTrackPublications?.values() ?? [])].filter(
+    (publication) =>
+      publication.source === window.LivekitClient.Track.Source.Camera,
+  );
 }
 
 /// The candidate, by elimination.
@@ -96,17 +89,19 @@ export function publishesCamera(participant) {
 /// Identity strings are not a rule here: the agent is recognised by the same
 /// `isAgent` the interview page uses, and everyone else is told apart by what
 /// they publish rather than by what they called themselves.
-export function findCandidate(participants) {
+function findCandidate(participants) {
   return participants.find(
     (participant) =>
       !isAgent(participant) &&
       !isRecorder(participant) &&
-      publishesCamera(participant),
+      cameraPublications(participant).length > 0,
   );
 }
 
 let started = false;
-let cameraAttached = false;
+// The camera on screen, by identity: a republished one replaces it before the
+// old one is unsubscribed, and that departure is not this camera's.
+let cameraTrack = null;
 let bootstrapped = false;
 let avatar = null;
 let avatarSelectionMade = false;
@@ -150,7 +145,7 @@ function markReady() {
   // nobody in it. An empty snapshot is fine, and is what a recording that
   // started with the interview looks like; what matters is that the replay was
   // asked and answered.
-  if (started || !cameraAttached || !bootstrapped) return;
+  if (started || !cameraTrack || !bootstrapped) return;
   started = true;
   nodes.ready.dataset.ready = "true";
   nodes.ready.hidden = false;
@@ -163,7 +158,7 @@ function markReady() {
 
 function attachCandidate(track) {
   track.attach(nodes.candidateVideo);
-  cameraAttached = true;
+  cameraTrack = track;
   markReady();
 }
 
@@ -174,6 +169,7 @@ function attachCandidate(track) {
 /// with the same module the candidate drew on, so a stroke that was refused
 /// there is refused here.
 const board = createBoard();
+const painter = createBoardPainter();
 
 /// One replay event onto the page.
 ///
@@ -209,12 +205,7 @@ export function applyReplayEvent(event) {
       nodes.board.classList.toggle("example", payload.surface === "example");
       for (const op of Array.isArray(payload.ops) ? payload.ops : [])
         applyOp(board, op);
-      drawBoard(
-        nodes.board.getContext("2d"),
-        board.strokes(),
-        BOARD_WIDTH,
-        BOARD_HEIGHT,
-      );
+      painter.paint(nodes.board.getContext("2d"), board.strokes(), false);
       break;
     case "tests":
       nodes.tests.replaceChildren(testsLine(payload));
@@ -323,21 +314,9 @@ export async function pumpReplay() {
   markReady();
 }
 
-function candidateTrack(participant) {
-  const publications = participant?.videoTrackPublications;
-  if (!publications) return null;
-  for (const publication of publications.values()) {
-    if (publication.source !== window.LivekitClient.Track.Source.Camera)
-      continue;
-    if (publication.track) return publication.track;
-  }
-  return null;
-}
-
 function refreshCandidate(room) {
   const candidate = findCandidate([...room.remoteParticipants.values()]);
-  if (!candidate) return;
-  const track = candidateTrack(candidate);
+  const track = cameraPublications(candidate).find((each) => each.track)?.track;
   if (track) attachCandidate(track);
 }
 
@@ -357,6 +336,7 @@ async function connect() {
     dynacast: false,
   });
   const events = window.LivekitClient.RoomEvent;
+  const voices = createRemoteAudio();
 
   room.on(events.TrackSubscribed, (track, publication, participant) => {
     // Every voice in the room, not only the interviewer's. Egress records what
@@ -366,6 +346,7 @@ async function connect() {
     // element stays muted so their voice arrives once rather than twice.
     if (track.kind === "audio" && !isRecorder(participant)) {
       const audio = track.attach();
+      voices.keep(track, audio);
       audio.autoplay = true;
       document.body.append(audio);
       void audio.play().catch(() => {});
@@ -391,27 +372,17 @@ async function connect() {
     console.log("END_RECORDING");
   });
   room.on(events.TrackUnsubscribed, (track) => {
-    // Detaching clears the element, which is what keeps a candidate who left
-    // from being recorded as a frozen last frame for the rest of the
-    // interview. The elements `attach()` minted are removed with it, because a
-    // rejoin mints new ones and the old ones would sit in the page playing the
-    // same voice twice. The camera element is the layout's, not this handler's:
-    // removing it would leave a rejoining candidate with nothing to attach to.
-    for (const element of track.detach()) {
-      if (element === nodes.candidateVideo) {
-        // The camera is gone, so the page is no longer worth recording on its
-        // account. This matters before readiness: a camera that arrived and
-        // left while the replay was still loading would otherwise start the
-        // recording on an empty video panel.
-        cameraAttached = false;
-        // And then ask again, because the departing track may not be the one
-        // that was on screen: a candidate who republished has already attached
-        // a new camera to this element, and the old track's detach clears it.
-        refreshCandidate(room);
-        continue;
-      }
-      element.remove();
-    }
+    // A rejoin mints new audio elements, and the old ones would sit in the
+    // page playing the same voice twice.
+    voices.drop(track);
+    if (track !== cameraTrack) return;
+    // The page is no longer worth recording on this camera's account: one that
+    // arrived and left while the replay was still loading would otherwise start
+    // the recording on an empty video panel.
+    cameraTrack = null;
+    // Asked again once the SDK has finished this event. Until then the
+    // publication still names the departing track, and would put it back.
+    queueMicrotask(() => refreshCandidate(room));
   });
 
   await room.connect(serverUrl, token);
@@ -477,10 +448,7 @@ function pumpAvatar(at) {
   if (!avatar) return;
   if (analyser) {
     analyser.getByteTimeDomainData(samples);
-    let peak = 0;
-    for (const sample of samples)
-      peak = Math.max(peak, Math.abs(sample - 128) / 128);
-    amplitudes.push(peak);
+    amplitudes.push(peakLevel(samples));
     if (amplitudes.length > ANALYSER_WINDOW) amplitudes.shift();
     const average =
       amplitudes.reduce((total, each) => total + each, 0) / amplitudes.length;

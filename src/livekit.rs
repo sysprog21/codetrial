@@ -25,7 +25,7 @@ use ::livekit::{DisconnectReason, ParticipantKind};
 use crate::agent::{
     INTERIM_CONTEXT_NOTES, InterimReviewInput, ModelInputKind, RuntimeState, WATCH_TICK_S,
     apply_data_event_at, code_head, earlier_references, interim_review_prompt,
-    parse_participant_metadata, record_interim_notes, transcript_tail, unreviewed_from, with_timer,
+    parse_participant_metadata, transcript_tail, unreviewed_from, with_timer,
 };
 use crate::config::AgentConfig;
 pub(crate) use crate::gemini::GEMINI_RESTART_LIMIT;
@@ -98,8 +98,8 @@ fn interview_room_empty_timeout_secs() -> u32 {
 }
 
 use crate::gemini::{
-    GeminiEvent, GeminiKeys, GeminiLiveSession, generate_interim_review_with_keys,
-    generate_phase_judgment_with_keys, live_session_with_keys,
+    GeminiEvent, GeminiKeys, GeminiLiveSession, gemini_generate_content_url,
+    generate_interim_review_at, judgment_at, live_session_with_keys,
 };
 use crate::runtime::{AGENT_NAME, RuntimeBootstrap, agent_identity};
 use crate::token::{LivekitTokenInput, livekit_token};
@@ -400,11 +400,6 @@ struct RoomLoop {
     restarts: usize,
     deferred_restart: DeferredRestart,
     resume_recovery: ResumeRecovery,
-
-    /// At most one idle-window review at a time, collected on the watch tick.
-    /// A tick of latency on a note nobody is waiting for is not worth an arm
-    /// in the select.
-    interim_review: SideCall,
     /// The help grades, collected and started on the watch tick.
     help_grades: side_calls::help_grade::HelpGrades,
 
@@ -505,10 +500,7 @@ async fn on_watch_tick(
 
     if let Some(status) = loops.pending_round_notice {
         let packet = browser_packet(TOPIC_CONTROL, &packets::behavioral_round_notice(status));
-        if tokio::time::timeout(RECONNECT_NOTICE_LIMIT, room.publish_data(packet))
-            .await
-            .is_ok_and(|result| result.is_ok())
-        {
+        if room.publish_data_within_notice_limit(packet).await.is_ok() {
             loops.pending_round_notice = None;
         }
     }
@@ -544,8 +536,7 @@ async fn on_watch_tick(
     // watch, which stays out of a requested close, and of the nudges it holds
     // back, which were what used to provoke the event.
     if ready_to_close(context.state, context.activity) {
-        return close_for_interviewer(room, context, interview, loops, "stalled_acknowledgement")
-            .await;
+        return close_for_interviewer(room, context, interview, "stalled_acknowledgement").await;
     }
     if !context.state.interviewer_silenced()
         && !context.state.end_requested
@@ -659,17 +650,7 @@ async fn on_watch_tick(
     let grades = &mut loops.help_grades;
     side_calls::start_due_side_calls(context, grades, interview, tick_at, &presence).await;
 
-    if let Some(review) = loops.interim_review.finished() {
-        match review.await {
-            Ok(notes) => record_interim_notes(context.state, &notes),
-
-            // A panicked or cancelled review is a review that did not happen.
-            // The slot is already clear, so the next pause takes it.
-            Err(error) => {
-                eprintln!("interim review ended abnormally: {error}");
-            }
-        }
-    }
+    context.activity.collect_interim_review(context.state).await;
 
     // Ahead of the nudge below, and cheap when it declines. The pause this
     // reads is the same pause the interview is spending anyway, and what it
@@ -679,17 +660,11 @@ async fn on_watch_tick(
     // Not a shorter wait: the report call is bounded at REPORT_TIMEOUT and
     // measures seconds, and the transcript still reaches it whole, so this is
     // bought for what the report is written from rather than for when it lands.
-    // The ten minutes in issue 31 were the interview's own clock, and it is
-    // `end_interview` that answers those.
-    if !loops.interim_review.is_running()
-        && context
-            .activity
-            .claim_interim_review(context.state, tick_at)
-    {
-        loops
-            .interim_review
-            .start(spawn_interim_review(context.state, interview));
-    }
+    context
+        .activity
+        .start_due_interim_review(context.state, tick_at, |state| {
+            spawn_interim_review(state, interview)
+        });
     session::settle_stale_hold(
         context.state,
         context.activity,
@@ -1094,7 +1069,7 @@ async fn on_gemini_event(
     // instead until the hold ends; if it never does, the deadline still ends
     // the interview.
     if ready_to_close(context.state, context.activity) {
-        return close_for_interviewer(room, context, interview, loops, "acknowledged").await;
+        return close_for_interviewer(room, context, interview, "acknowledged").await;
     }
 
     // Asked after every event, not only after a turn boundary. A candidate
@@ -1295,7 +1270,6 @@ pub(crate) async fn run_room_with_slot(
         restarts,
         deferred_restart: DeferredRestart::default(),
         resume_recovery: ResumeRecovery::default(),
-        interim_review: SideCall::default(),
         help_grades: Default::default(),
         presence: CandidatePresence::default(),
     };
@@ -1329,7 +1303,7 @@ pub(crate) async fn run_room_with_slot(
                         &mut board,
                         &mut media,
                     );
-                    packets::on_hard_deadline(&room, &mut context, &mut loops, interview).await?
+                    packets::on_hard_deadline(&room, &mut context, interview).await?
                 }
                 _ = watch.tick(), if !turn.state.ended => {
                     let mut context = turn.context(
@@ -1472,7 +1446,7 @@ pub(crate) async fn run_room_with_slot(
                 &mut turn.probes,
                 || log_clock(&turn.state),
                 output_audio.is_playing(),
-                &mut std::io::stderr().lock(),
+                &mut std::io::stderr(),
             );
             session::correct_agent_state(
                 &room,
@@ -1764,21 +1738,13 @@ async fn close_for_interviewer(
     room: &RoomLink,
     context: &mut GeminiEventContext<'_>,
     interview: InterviewContext<'_>,
-    loops: &mut RoomLoop,
     trigger: &str,
 ) -> Result<ControlFlow<()>, Box<dyn std::error::Error + Send + Sync>> {
     eprintln!(
         "interviewer ended the interview: trigger={trigger} room={}",
         interview.boot.room_name
     );
-    end_through_control(
-        room,
-        context,
-        interview,
-        "interview_complete",
-        &mut loops.interim_review,
-    )
-    .await?;
+    end_through_control(room, context, interview, "interview_complete").await?;
     Ok(ControlFlow::Break(()))
 }
 

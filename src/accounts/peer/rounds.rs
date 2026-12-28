@@ -9,13 +9,14 @@ impl Session {
             && self.members.iter().all(|m| m.entered_at.is_some())
             && self.ready == [true; 2]
     }
-}
 
-fn version(s: &Session, body: &Value) -> PeerResult<()> {
-    if body["expectedVersion"].as_u64() != Some(s.version) {
-        Err("version_conflict")
-    } else {
-        Ok(())
+    /// Refuses a change asked of a version that is no longer the current one.
+    pub(crate) fn expects(&self, body: &Value) -> PeerResult<()> {
+        if body["expectedVersion"].as_u64() == Some(self.version) {
+            Ok(())
+        } else {
+            Err("version_conflict")
+        }
     }
 }
 
@@ -38,7 +39,7 @@ pub(crate) fn action(
     if matches!(
         action,
         "ready" | "start" | "advance" | "finish" | "cancel" | "invite"
-    ) && let Err(e) = version(s, body)
+    ) && let Err(e) = s.expects(body)
     {
         return Ok(Err(e));
     }

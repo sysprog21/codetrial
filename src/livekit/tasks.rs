@@ -1,20 +1,18 @@
 //! LiveKit task sessions retain the authorized package for their entire
 //! lifetime.
 
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::time::{Duration, Instant};
 
 use super::RoomLease;
 use super::board::{Board, BoardSnapshot};
 use super::media::{
-    CandidateMedia, CandidateStreams, handle_media_event, publish_output_audio, pump_audio,
+    CandidateMedia, CandidateStreams, handle_media_event, next_audio_frame, publish_output_audio,
+    pump_audio,
 };
-use super::{
-    GEMINI_OUTPUT_AUDIO_SAMPLE_RATE, REPORT_TIMEOUT, RoomEvent, RoomLink, browser_packet, join_room,
-};
+use super::{REPORT_TIMEOUT, RoomEvent, RoomLink, browser_packet, join_room};
 use crate::config::AgentConfig;
-use crate::gemini::{GeminiEvent, GeminiKeys, GeminiLiveSession, TokenUsage};
+use crate::gemini::{GeminiEvent, GeminiKeys, GeminiLiveSession};
 use crate::runtime::{
     TOOL_READ_BOARD, TOPIC_TASK_CONNECTED, TOPIC_TASK_ERROR, TOPIC_TASK_REVIEW, TOPIC_TASK_STATE,
     TOPIC_TASK_TRANSCRIPT,
@@ -26,10 +24,12 @@ use crate::tasks::{MAX_CODE_BYTES, Phase, default_number};
 mod owed;
 mod recovery;
 mod transcript;
+mod usage;
 
 use owed::Owed;
 use recovery::RecoveryBudget;
 use transcript::{Ending, Words, transcript_line};
+use usage::LiveUsage;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -41,71 +41,6 @@ const MAX_TASK_MESSAGE_BYTES: usize = 6 * MAX_CODE_BYTES + 4096;
 const RECOVERY_TURN_BYTES: usize = 4096;
 /// Bytes of the interviewer's last reply kept for that briefing.
 const LAST_REPLY_BYTES: usize = 2048;
-
-/// A task room's Live usage, logged in the interview's spelling so
-/// `scripts/analyze-gemini-usage.py` prices both the same way.
-struct LiveUsage {
-    session: u64,
-    started: Instant,
-    socket: u64,
-    events: u64,
-    total: TokenUsage,
-}
-
-impl LiveUsage {
-    fn new() -> Self {
-        Self {
-            session: crate::current_epoch_millis(),
-            started: Instant::now(),
-            socket: 1,
-            events: 0,
-            total: TokenUsage::default(),
-        }
-    }
-
-    fn record(&mut self, room: &str, usage: TokenUsage) {
-        self.events += 1;
-        eprintln!(
-            "{}",
-            super::turn::live_turn_usage_line(
-                room,
-                self.session,
-                &super::session::clock(self.started.elapsed()),
-                self.socket,
-                self.events,
-                "task",
-                &usage,
-            )
-        );
-        self.total.add(usage);
-    }
-
-    /// Everything a socket recorded that the loop never took, for a socket
-    /// being let go.
-    fn drain(&mut self, room: &str, gemini: &mut GeminiLiveSession) {
-        for usage in gemini.drain_usage() {
-            self.record(room, usage);
-        }
-    }
-
-    /// Takes what a socket being let go recorded, and counts the one after it.
-    fn retire(&mut self, room: &str, gemini: &mut GeminiLiveSession) {
-        self.drain(room, gemini);
-        self.socket += 1;
-    }
-
-    fn summary(&self, room: &str, model: &str, outcome: super::LiveOutcome) -> String {
-        super::live_usage_line(
-            room,
-            self.session,
-            model,
-            self.started.elapsed().as_secs(),
-            outcome,
-            Some(self.socket),
-            &self.total,
-        )
-    }
-}
 
 /// What a replacement connection needs beyond the task state to carry on the
 /// conversation: the newest learner turns, the interviewer's last reply, and
@@ -173,7 +108,8 @@ async fn retire_socket(
 /// answers them; on failure `owed` does not change. A reply owed for speech the
 /// old socket never answered is asked for with the briefing, unless a request
 /// is about to ask for one anyway; without that, Jim stayed silent until the
-/// learner spoke again.
+/// learner spoke again. Notices still held came after every request, so they
+/// are in the briefing only when no reply is due before them.
 async fn brief_replacement(
     gemini: &mut GeminiLiveSession,
     session: &mut TaskSession,
@@ -182,7 +118,8 @@ async fn brief_replacement(
     owed: &mut Owed,
 ) -> Result<(), Error> {
     session.reply_retired(unanswered);
-    let briefing = format!(
+    let speech = !unanswered.trim().is_empty();
+    let mut briefing = format!(
         "Authoritative task state: {}. Existing checks and hint support: {}. Issued support request IDs: {}. Already delivered conceptual hints: {}. Do not reset the deadline or repeat supplied hints.\n{}\n{}",
         session.snapshot_now(),
         json!(session.checks),
@@ -191,14 +128,17 @@ async fn brief_replacement(
         session.learner_state(),
         recovery_conversation(session, last_reply, unanswered)
     );
-    let speech = !unanswered.trim().is_empty();
+    let reply_due = speech || owed.owes_reply();
+    if !reply_due {
+        briefing = owed.after_notices(briefing);
+    }
     gemini
         .send_context(&briefing, speech && !owed.owes_reply())
         .await?;
     for turn in owed.turns() {
         gemini.send_text(&turn).await?;
     }
-    owed.sent_all(speech);
+    owed.sent_all(reply_due);
     Ok(())
 }
 
@@ -240,27 +180,11 @@ async fn publish_session_state(
     }
 }
 
+/// The request says itself that wrap-up has begun: Gemini does not order it
+/// against the notice of that, which goes as context.
 fn wrap_up_request(session: &TaskSession, id: &str) -> String {
     let question = session.facts().check_question(id).unwrap_or_default();
-    format!("Ask only this wrap-up question, then wait: {question}")
-}
-
-async fn send_wrap_up_question(
-    gemini: &mut GeminiLiveSession,
-    session: &mut TaskSession,
-    id: &str,
-    asked_at: &mut Option<u64>,
-    now: u64,
-) -> Result<(), Error> {
-    let result = gemini.send_text(&wrap_up_request(session, id)).await;
-    if result.is_err() {
-        // Selection reserves a bounded opportunity; a failed send must not
-        // spend it before the replacement socket can ask the question.
-        session.retry_wrap_up_check(id);
-    } else {
-        *asked_at = Some(now);
-    }
-    result
+    format!("Wrap-up has begun. Ask only this wrap-up question, then wait: {question}")
 }
 
 fn lost_room_review(session: &mut TaskSession, room: &str) -> Option<Value> {
@@ -368,6 +292,8 @@ impl TaskRoom<'_> {
     /// Sends a request to the interviewer now, or keeps it for the next socket
     /// when none is open. Either way it is owed a reply.
     async fn send_or_queue(&mut self, request: String) {
+        let request = self.owed.after_notices(request);
+        self.owed.notices_passed_on();
         if self.send(&request).await {
             self.owed.asked(request);
         } else {
@@ -386,11 +312,43 @@ impl TaskRoom<'_> {
         }
     }
 
-    /// Tells the interviewer something that asks for no reply, now or once a
-    /// socket is open.
+    /// Tells the interviewer something that asks for no reply, now or once
+    /// nothing is being said.
     async fn notify(&mut self, context: String) {
-        if !self.send(&context).await {
-            self.owed.queue_notice(context);
+        self.owed.queue_notice(context);
+        if self.quiet(crate::current_epoch_seconds()) {
+            self.send_notices().await;
+        }
+    }
+
+    /// Whether nobody is speaking, no reply is due and the page is there, so
+    /// what is sent now cuts no reply short.
+    fn quiet(&self, now: u64) -> bool {
+        !(self.output.is_playing()
+            || self.words == Words::Current
+            || !self.reply.is_empty()
+            || self.suppress_output
+            || self.owed.waiting_since().is_some()
+            || speaking(self.last_speech, now))
+            && self.session.page_present()
+    }
+
+    /// Sends the notices held back. As context, because Jim answers realtime
+    /// text even when it tells him to wait; and only while it is quiet, because
+    /// context cuts off a reply being generated.
+    async fn send_notices(&mut self) {
+        // Gemini can be preparing a response before any output reaches the
+        // room.
+        if !self.alive || self.session.phase == Phase::Feedback || self.gemini.busy() {
+            return;
+        }
+        let Some(notices) = self.owed.notices() else {
+            return;
+        };
+        if self.gemini.send_context(&notices, false).await.is_ok() {
+            self.owed.notices_passed_on();
+        } else {
+            self.alive = false;
         }
     }
 
@@ -464,9 +422,7 @@ impl TaskRoom<'_> {
         Flow::Continue
     }
 
-    /// Applies one learner message to the session. `None` means the message
-    /// is not one this room answers, and is ignored without a reply; `Some`
-    /// carries the result and any context for the interviewer.
+    /// Applies one learner message to the session.
     async fn on_data(&mut self, topic: Option<&str>, payload: &[u8]) {
         // A packet the page sent before it left can arrive at the deadline; the
         // loss is settled first, so it cannot complete the attempt.
@@ -653,7 +609,14 @@ impl TaskRoom<'_> {
                 }
             }
             Some(GeminiEvent::TurnComplete) => self.on_turn_complete().await,
-            Some(GeminiEvent::Interrupted) => self.output.interrupt(),
+            Some(GeminiEvent::Interrupted) => {
+                self.output.interrupt();
+
+                // Only a reply the learner heard begin can have been cut.
+                if mid_reply && !self.suppress_output {
+                    self.owed.cut_short();
+                }
+            }
             Some(GeminiEvent::ToolCall(calls)) => {
                 // A check recorded after the deadline is work done after time
                 // ran out.
@@ -688,11 +651,9 @@ impl TaskRoom<'_> {
                     answers.push((call, answer));
                 }
                 if self.gemini.send_tool_responses(&answers).await.is_err() {
-                    // A hint granted in an answer Jim never got was not given.
-                    for (call, answer) in &answers {
-                        if call.name == crate::tasks::defense::HINT_TOOL_NAME {
-                            self.session.withdraw_defense_hint(answer);
-                        }
+                    // Support granted in an answer Jim never got was not given.
+                    for (_, answer) in &answers {
+                        self.session.withdraw_support(answer);
                     }
                     self.alive = false;
                 } else {
@@ -863,18 +824,15 @@ impl TaskRoom<'_> {
         // They stay in the slot while Jim is answering, the learner is speaking
         // or the page is away, and then go as one message, oldest first, so no
         // reply is cut short.
-        let quiet = !(self.output.is_playing()
-            || !self.reply.is_empty()
-            || self.suppress_output
-            || self.owed.waiting_since().is_some()
-            || speaking(self.last_speech, now))
-            && self.session.page_present();
+        let quiet = self.quiet(now);
         let notes = match (self.session.facts().defense(), quiet) {
             (Some(slot), true) => slot.take_notes(),
             _ => Vec::new(),
         };
         if !notes.is_empty() {
             self.send_or_queue(panel_message(&notes)).await;
+        } else if quiet {
+            self.send_notices().await;
         }
 
         // A learner thinking quietly sends Gemini nothing, and the reader gives
@@ -934,19 +892,17 @@ impl TaskRoom<'_> {
         }
         match self.session.next_wrap_up_check() {
             Some(id) => {
-                if send_wrap_up_question(
-                    &mut self.gemini,
-                    &mut self.session,
-                    &id,
-                    &mut self.wrap_up_asked_at,
-                    now,
-                )
-                .await
-                .is_err()
-                {
-                    self.alive = false;
+                let question = wrap_up_request(&self.session, &id);
+                let request = self.owed.after_notices(question.clone());
+                if self.send(&request).await {
+                    self.wrap_up_asked_at = Some(now);
+                    self.owed.notices_passed_on();
+                    self.owed.asked(question);
                 } else {
-                    self.owed.asked(wrap_up_request(&self.session, &id));
+                    // Selection reserves a bounded opportunity; a failed send
+                    // must not spend it before the replacement socket can ask
+                    // the question.
+                    self.session.retry_wrap_up_check(&id);
                 }
             }
             None if self.session.evidence().has_final_revision() => self.session.feedback(now),
@@ -990,6 +946,12 @@ impl TaskRoom<'_> {
         let interrupted = std::mem::take(&mut self.reply);
         if !interrupted.trim().is_empty() {
             self.last_reply = interrupted;
+        }
+
+        // Opening it took time the attempt may not have had left.
+        self.session.expire(crate::current_epoch_seconds());
+        if self.session.phase == Phase::Feedback {
+            return;
         }
         if brief_replacement(
             &mut self.gemini,
@@ -1109,13 +1071,7 @@ pub(crate) async fn run(
             .await;
         }
     };
-    let output = match publish_output_audio(
-        room.connected(),
-        GEMINI_OUTPUT_AUDIO_SAMPLE_RATE,
-        Default::default(),
-    )
-    .await
-    {
+    let output = match publish_output_audio(room.connected(), Default::default()).await {
         Ok(output) => output,
         Err(error) => {
             let _ = gemini.shutdown().await;
@@ -1201,12 +1157,7 @@ impl TaskRoom<'_> {
                     Some(event) => self.on_room_event(event).await,
                     None => Flow::Stop,
                 },
-                frame = async {
-                    match self.streams.audio.as_mut() {
-                        Some(audio) => audio.next().await,
-                        None => std::future::pending().await,
-                    }
-                }, if self.streams.audio.is_some() => {
+                frame = next_audio_frame(&mut self.streams.audio), if self.streams.audio.is_some() => {
                     self.on_audio_frame(frame).await;
                     Flow::Continue
                 }

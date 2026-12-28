@@ -1239,10 +1239,7 @@ fn validate_framework_assessment(value: Option<&serde_json::Value>, errors: &mut
 /// by `the_summary_bound_is_the_same_number_on_both_sides`.
 pub const MAX_SUMMARY_TEXT: usize = 1200;
 
-/// What one phase row holds, and what `strings(0, ...)` declares for it in the
-/// response schema. One constant because the deriver fills the row and the
-/// schema describes it, and a row longer than the schema admits is a report the
-/// model is blamed for.
+/// The most weakness tags derived for one phase row.
 const MAX_WEAKNESS_TAGS: usize = 4;
 
 fn is_star(phase: &str) -> bool {

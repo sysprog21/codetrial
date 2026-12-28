@@ -76,14 +76,15 @@ pub fn silence_nudge(state: &RuntimeState, evidence: &str, excerpt: Option<&str>
 
     // With all three planning steps recorded there is nothing left to ask for,
     // and the question that moves them on is the code.
-    let unwritten = if phases_evidenced(
+    let planned = phases_evidenced(
         state,
         &[
             FrameworkPhase::Repeat,
             FrameworkPhase::Example,
             FrameworkPhase::Algorithm,
         ],
-    ) {
+    );
+    let unwritten = if planned {
         "ask them to begin writing their code in the editor."
     } else {
         "ask for whichever of their understanding, example, or planned algorithm they have not explained."
@@ -101,15 +102,7 @@ pub fn silence_nudge(state: &RuntimeState, evidence: &str, excerpt: Option<&str>
     // gets exactly what it would without candidate-led enabled. The trailing
     // append below is skipped whenever a branch already carries that scoped
     // clause itself, which is every `!written` branch, to avoid doubling it up.
-    let candidate_led_certain = state.candidate_led_enabled
-        && phases_evidenced(
-            state,
-            &[
-                FrameworkPhase::Repeat,
-                FrameworkPhase::Example,
-                FrameworkPhase::Algorithm,
-            ],
-        );
+    let candidate_led_certain = state.candidate_led_enabled && planned;
 
     // The server knows whether the editor holds edits, so the nudge says which
     // rather than offering both branches: asked to choose, the model read the

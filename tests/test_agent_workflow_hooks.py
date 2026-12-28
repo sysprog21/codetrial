@@ -218,6 +218,7 @@ class ReceiptTests(unittest.TestCase):
         covered, text = self.status([ran("all", passed=False, failed="fmt")])
         self.assertEqual(covered, False)
         self.assertIn("failed (all: fmt)", text)
+        self.assertNotIn("not yet run", text)
         # One lane is not the gate: the reminder must stay.
         covered, text = self.status([ran("rust")])
         self.assertEqual(covered, False)
@@ -226,6 +227,12 @@ class ReceiptTests(unittest.TestCase):
         covered, text = self.status([ran("all")])
         self.assertTrue(covered)
         self.assertIn("all (3 skipped)", text)
+        # A receipt that names no lane says none ran, whatever its verdict.
+        for passed in ({}, {"passed": True}, {"passed": False}):
+            with self.subTest(passed=passed):
+                covered, text = self.status([{"tree": ran("all")["tree"], **passed}])
+                self.assertEqual(covered, False)
+                self.assertIn("none matches", text)
 
     def test_receipts_with_the_tree_id_and_toolchain_fields_are_still_read(self):
         tmp = tempfile.TemporaryDirectory()

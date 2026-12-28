@@ -30,7 +30,14 @@ tauri-build = { version = "=2.7.6", features = [] }
 # Already in the tree through tauri; the Change keys code is read from it.
 getrandom = "=0.4.4"
 open = { version = "=5.4.5", features = ["shellexecute-on-windows"] }
-tauri = { version = "=2.12.7", features = [] }
+# The default features but two: `compression`, whose brotli would shrink a few
+# kilobytes of pages, and `dynamic-acl`, for grants no code here adds.
+tauri = { version = "=2.12.7", default-features = false, features = [
+    "wry",
+    "common-controls-v6",
+    "x11",
+    "dbus",
+] }
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-single-instance = "=2.5.5"
 

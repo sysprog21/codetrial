@@ -887,9 +887,27 @@ async fn a_reply_cuts_the_acknowledgement_it_would_wait_behind() {
     assert!(!reply_token.is_cancelled());
 }
 
+/// Like the native source, refuses a frame while it still holds an earlier
+/// capture, which completes only on the tick after its buffer empties.
 struct PreemptibleOutputSink {
     events: mpsc::UnboundedSender<&'static str>,
     cancel_on_capture: Option<CancellationToken>,
+    holding: std::sync::atomic::AtomicBool,
+    emptied: tokio::sync::Notify,
+}
+
+impl PreemptibleOutputSink {
+    fn new(
+        events: mpsc::UnboundedSender<&'static str>,
+        cancel_on_capture: Option<CancellationToken>,
+    ) -> Self {
+        Self {
+            events,
+            cancel_on_capture,
+            holding: Default::default(),
+            emptied: Default::default(),
+        }
+    }
 }
 
 impl OutputAudioSink for PreemptibleOutputSink {
@@ -897,13 +915,21 @@ impl OutputAudioSink for PreemptibleOutputSink {
         &self,
         frame: &AudioFrame<'_>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.holding.load(SeqCst) {
+            self.events.send("refused").unwrap();
+            return Err("still holding a capture".into());
+        }
         if frame.data[0] == 1 {
             self.events.send("ack capture").unwrap();
             if let Some(token) = &self.cancel_on_capture {
                 token.cancel();
                 return Ok(());
             }
-            std::future::pending::<()>().await;
+            self.holding.store(true, SeqCst);
+            self.emptied.notified().await;
+            self.holding.store(false, SeqCst);
+            return Ok(());
         }
         self.events.send("reply capture").unwrap();
         Ok(())
@@ -911,6 +937,7 @@ impl OutputAudioSink for PreemptibleOutputSink {
 
     fn clear_buffer(&self) {
         self.events.send("clear").unwrap();
+        self.emptied.notify_one();
     }
 }
 
@@ -926,10 +953,7 @@ async fn reply_does_not_wait_for_queued_or_inflight_ack_capture() {
             .collect();
         output.capture_tool_ack(&ack, &mime).await.unwrap();
         let (events, mut observed) = mpsc::unbounded_channel();
-        let sink = PreemptibleOutputSink {
-            events,
-            cancel_on_capture: None,
-        };
+        let sink = PreemptibleOutputSink::new(events, None);
         let mut worker = None;
         let mut waiting = Some((sink, frames));
         if inflight {
@@ -999,10 +1023,7 @@ async fn cancellation_during_successful_capture_clears_before_next_frame() {
     drop(frames);
     let (events, mut observed) = mpsc::unbounded_channel();
     output_audio_worker(
-        PreemptibleOutputSink {
-            events,
-            cancel_on_capture: Some(token),
-        },
+        PreemptibleOutputSink::new(events, Some(token)),
         24_000,
         queued,
     )

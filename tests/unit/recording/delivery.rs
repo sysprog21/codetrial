@@ -979,6 +979,21 @@ async fn a_created_file_without_an_id_is_refused() {
     );
 }
 
+/// A share answer that names no permission leaves nothing to revoke later, so
+/// an empty id is refused as a missing one is.
+#[tokio::test]
+async fn a_share_without_a_permission_id_is_refused() {
+    let (base, _) = storage_stub(|| axum::Json(json!({ "id": "" })).into_response()).await;
+    let delivery = delivery_reading_from(base);
+    remember(&delivery, "cached-token", 3600);
+    assert_eq!(
+        delivery
+            .share("file-1", "reviewer@example.test", 7200)
+            .await,
+        Err("the share answer carried no permission id".to_string())
+    );
+}
+
 /// Whether a failed create may still make a file decides whether the row
 /// waits on it. A client error is Drive refusing it, and a create whose token
 /// could not be had was never sent; a server error, or no answer at all, may

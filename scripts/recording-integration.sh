@@ -150,13 +150,16 @@ done
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-case "${CODETRIAL_RECORDING_ROOM_SECONDS:-60}" in
-    '' | *[!0-9]*)
-        echo "CODETRIAL_RECORDING_ROOM_SECONDS takes seconds" >&2
+room_seconds=${CODETRIAL_RECORDING_ROOM_SECONDS:-60}
+cleanup_timeout=${CODETRIAL_RECORDING_CLEANUP_TIMEOUT_SECONDS:-300}
+runs cleanup || cleanup_timeout=0
+for seconds in "$room_seconds" "$cleanup_timeout"; do
+    case "$seconds" in *[!0-9]*)
+        echo "CODETRIAL_RECORDING_ROOM_SECONDS and CODETRIAL_RECORDING_CLEANUP_TIMEOUT_SECONDS take seconds" >&2
         exit 2
         ;;
-esac
-room_seconds=${CODETRIAL_RECORDING_ROOM_SECONDS:-60}
+    esac
+done
 acceptance=${CODETRIAL_RECORDING_ACCEPTANCE_JSON:-$ROOT/target/recording-acceptance.json}
 template_origin=${CODETRIAL_RECORDING_TEMPLATE_BASE_URL:-}
 template_origin=${template_origin%/}
@@ -165,21 +168,18 @@ while [ "${gcs_prefix%/}" != "$gcs_prefix" ]; do gcs_prefix=${gcs_prefix%/}; don
 umask 077
 work=$(mktemp -d)
 
-# One trap, on every exit, over what this script created: a temporary directory
-# with a copy of the file in it.
+# On every exit, over what this script created: a temporary directory with a
+# copy of the file in it.
 #
 # It deliberately does not delete the staged object. That object belongs to the
 # recording pipeline, which deletes it itself when the delivery finishes or when
 # retention comes for it, and a harness that removed it would be deleting media
 # out from under the thing it is supposed to be proving. The cleanup phase is
 # what checks that the pipeline did its own deleting.
-cleanup()
-{
-    status=$?
-    rm -rf "$work"
-    exit $status
-}
-trap cleanup EXIT INT TERM
+trap 'rm -rf "$work" || true' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The egress service account is also the delivery account. Keep its key and
 # short-lived token in the private work directory rather than in a developer's
@@ -475,13 +475,9 @@ PY
 
     if runs cleanup; then
         "$ROOT/scripts/recording-cleanup.sh" --db "$CODETRIAL_DB_PATH" --expire "$recording_id"
-        timeout=${CODETRIAL_RECORDING_CLEANUP_TIMEOUT_SECONDS:-300}
-        case "$timeout" in '' | *[!0-9]*)
-            echo "CODETRIAL_RECORDING_CLEANUP_TIMEOUT_SECONDS takes seconds" >&2
-            exit 2
-            ;;
-        esac
-        deadline=$(($(date +%s) + timeout))
+        # Not the shell's arithmetic, which reads 060 as octal and refuses 08.
+        # shellcheck disable=SC2003
+        deadline=$(expr "$(date +%s)" + "$cleanup_timeout")
 
         # The object name carries a slash the JSON API wants encoded, and it
         # does not change between polls, so encode it once rather than once a

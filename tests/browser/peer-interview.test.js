@@ -34,6 +34,12 @@ const RoomEvent = {
   Disconnected: "disconnected",
   Reconnected: "reconnected",
 };
+const peerAudio = (AudioRoom) =>
+  createPeerAudio({
+    sdk: { Room: AudioRoom, RoomEvent },
+    container: { append() {} },
+    enableSound: new Button(),
+  });
 test("peer audio attaches once, detaches on unsubscribe and reconnect, stops local tracks", async () => {
   Room.instances = [];
   let attaches = 0,
@@ -85,6 +91,357 @@ test("peer audio attaches once, detaches on unsubscribe and reconnect, stops loc
   assert.equal(stops, 1);
   assert.equal(detaches, 3);
   assert.equal(room.disconnected, true);
+});
+
+test("a room joined again opens the microphone chosen in the last one", async () => {
+  Room.instances = [];
+  class ChoosingRoom extends Room {
+    constructor(options) {
+      super();
+      this.options = options;
+    }
+    async switchActiveDevice(_kind, id) {
+      if (id === "unplugged") throw new Error("no such device");
+      // What the SDK answers when the track opened some other input.
+      return id !== "elsewhere";
+    }
+  }
+  const audio = peerAudio(ChoosingRoom);
+  const joinedWith = async () =>
+    (await audio.connect("wss://example", "token")).options.audioCaptureDefaults
+      ?.deviceId;
+  assert.equal(await joinedWith(), undefined);
+  await audio.device("headset");
+  await assert.rejects(audio.device("unplugged"));
+  await assert.rejects(audio.device("elsewhere"));
+  assert.equal(await joinedWith(), "headset");
+});
+
+for (const during of [false, true]) {
+  test(`a microphone chosen ${during ? "as the audio drops" : "after the audio dropped"} opens in the next room`, async () => {
+    Room.instances = [];
+    let finishSwitch;
+    class ChoosingRoom extends Room {
+      constructor(options) {
+        super();
+        this.requested = options.audioCaptureDefaults?.deviceId;
+      }
+      switchActiveDevice() {
+        return new Promise((resolve) => {
+          finishSwitch = resolve;
+        });
+      }
+    }
+    const audio = peerAudio(ChoosingRoom);
+    const dropped = await audio.connect("wss://example", "token");
+    if (!during) dropped.emit(RoomEvent.Disconnected);
+    const choosing = audio.device("headset");
+    if (during) {
+      await until(() => finishSwitch, "the room to start switching");
+      dropped.emit(RoomEvent.Disconnected);
+      finishSwitch(true);
+    }
+    await choosing;
+    assert.equal(audio.deviceId, "headset");
+    const next = await audio.connect("wss://example", "new-token");
+    assert.equal(next.requested, "headset");
+  });
+}
+
+/// Rooms whose microphone behaves as the vendored SDK's does: a switch while
+/// muted stores the constraint and answers true, and the unmute after it stops
+/// the old input before opening the stored one. `opened` holds each input a
+/// room captured from, and `hold` keeps a switch to that input from settling.
+function capturingRooms({ broken = [], hold } = {}) {
+  const opened = [];
+  const held = [];
+  class CapturingRoom extends Room {
+    muted = true;
+    constructor({ audioCaptureDefaults } = {}) {
+      super();
+      this.wanted = audioCaptureDefaults?.deviceId ?? "built-in";
+      this.localParticipant.getTrackPublication = () =>
+        this.input && {
+          track: { mediaStreamTrack: this.input, isMuted: this.muted },
+        };
+      this.localParticipant.setMicrophoneEnabled = async (enabled) => {
+        const ready =
+          this.input?.readyState === "live" && this.input.id === this.wanted;
+        if (enabled && !ready) this.open();
+        if (this.input) this.muted = !enabled;
+      };
+    }
+    open() {
+      if (this.input) this.input.readyState = "ended";
+      const id = this.wanted;
+      if (broken.includes(id)) throw new Error(`${id} would not open`);
+      this.input = {
+        id,
+        readyState: "live",
+        getSettings: () => ({ deviceId: id }),
+      };
+      opened.push(id);
+    }
+    getActiveDevice() {
+      return this.active;
+    }
+    async switchActiveDevice(_kind, id) {
+      if (id === hold && this === Room.instances[0]) {
+        held.push(id);
+        await new Promise(() => {});
+      }
+      this.wanted = id;
+      if (this.muted) this.active = id;
+      else this.open();
+      return true;
+    }
+  }
+  Room.instances = [];
+  const audio = peerAudio(CapturingRoom);
+  return { audio, opened, held };
+}
+
+test("a switch that never settles does not hold the next room's microphone", async () => {
+  const { audio, held } = capturingRooms({ hold: "headset" });
+  await audio.connect("wss://example", "token");
+  const switching = audio.device("headset");
+  await until(() => held.length, "the switch in the first room");
+  await audio.mute(true);
+  const queued = audio.mute(false);
+  const next = await audio.connect("wss://example", "new-token");
+  let settled = false;
+  void Promise.all([switching, queued]).then(() => (settled = true));
+  await until(() => settled, "the switch and the unmute in the next room");
+  assert.equal(next.muted, false);
+  assert.equal(next.input.id, "headset");
+});
+
+test("an unmute the room left never answers does not hold the next room's device choice", async () => {
+  const { audio, opened } = capturingRooms();
+  const left = await audio.connect("wss://example", "token");
+  await audio.mute(true);
+  let answer;
+  const { setMicrophoneEnabled } = left.localParticipant;
+  left.localParticipant.setMicrophoneEnabled = (enabled) =>
+    enabled
+      ? new Promise((resolve) => (answer = resolve))
+      : setMicrophoneEnabled(enabled);
+  const unmuting = audio.mute(false);
+  await until(() => answer, "the unmute in the first room");
+  const next = await audio.connect("wss://example", "new-token");
+  let chosen = false;
+  void audio.device("headset").then(() => (chosen = true));
+  await until(() => chosen, "the device choice in the next room");
+  assert.equal(next.muted, true, "open before the unmute worked");
+  answer();
+  await unmuting;
+  assert.equal(next.muted, false);
+  assert.deepEqual(opened, ["built-in", "headset"]);
+});
+
+test("a switch a dropped room never answers does not hold a later choice", async () => {
+  const { audio, held } = capturingRooms({ hold: "headset" });
+  const dropped = await audio.connect("wss://example", "token");
+  const switching = audio.device("headset");
+  await until(() => held.length, "the switch in the room that drops");
+  dropped.emit(RoomEvent.Disconnected);
+  await switching;
+  await audio.device("desk");
+  const next = await audio.connect("wss://example", "new-token");
+  assert.equal(next.input.id, "desk");
+});
+
+test("an input that opens before its unmute fails is silenced", async () => {
+  const { audio } = capturingRooms();
+  const room = await audio.connect("wss://example", "token");
+  await audio.mute(true);
+  await audio.device("headset");
+  const { setMicrophoneEnabled } = room.localParticipant;
+  let refused;
+  room.localParticipant.setMicrophoneEnabled = async (enabled) => {
+    await setMicrophoneEnabled(enabled);
+    room.muted = true;
+    refused = room.input;
+    refused.enabled = true;
+    throw new Error("closed");
+  };
+  await assert.rejects(audio.mute(false), /closed/);
+  assert.equal(refused.id, "headset");
+  assert.equal(refused.enabled, false);
+});
+
+test("a mute pressed while an input fails to open reports that input, not a stop", async () => {
+  const { audio } = capturingRooms();
+  const room = await audio.connect("wss://example", "token");
+  const { switchActiveDevice } = room;
+  let refuse;
+  room.switchActiveDevice = async (kind, id) => {
+    if (id !== "busy") return switchActiveDevice.call(room, kind, id);
+    room.input.readyState = "ended";
+    await new Promise((resolve) => (refuse = resolve));
+    throw new Error("busy would not open");
+  };
+  const switching = audio.device("busy");
+  await until(() => refuse, "the input to start opening");
+  await audio.mute(true);
+  refuse();
+  await assert.rejects(switching, /busy would not open/);
+  await audio.mute(false);
+  assert.equal(room.input.id, "built-in");
+  assert.equal(room.input.readyState, "live");
+});
+
+for (const replaced of [false, true])
+  test(`an input chosen while muted that will not open gives way to the last one${replaced ? " in a room that never captured" : ""}`, async () => {
+    const { audio, opened } = capturingRooms({ broken: ["busy"] });
+    let room = await audio.connect("wss://example", "token");
+    await audio.device("headset");
+    await audio.mute(true);
+    if (replaced) room = await audio.connect("wss://example", "new-token");
+    await audio.device("busy");
+    const before = opened.length;
+    await assert.rejects(audio.mute(false), /busy would not open/);
+    // The button still says muted, so nothing opens until it is pressed again.
+    assert.equal(opened.length, before);
+    assert.equal(room.muted, true);
+    assert.equal(audio.deviceId, "headset");
+    await audio.mute(false);
+    assert.equal(room.input.id, "headset");
+    assert.equal(room.input.readyState, "live");
+    await audio.connect("wss://example", "last-token");
+    assert.equal(audio.deviceId, "headset");
+  });
+
+for (const oldRoomSwitched of [true, false]) {
+  test(`a pending microphone choice reaches the replacement room (old switch: ${oldRoomSwitched})`, async () => {
+    Room.instances = [];
+    let finishSwitch;
+    class ChoosingRoom extends Room {
+      constructor(options) {
+        super();
+        this.deviceId = options.audioCaptureDefaults?.deviceId;
+      }
+      async switchActiveDevice(_kind, id) {
+        if (this === Room.instances[0]) {
+          const switched = await new Promise((resolve) => {
+            finishSwitch = resolve;
+          });
+          if (!switched) return false;
+        }
+        this.deviceId = id;
+        return true;
+      }
+    }
+    const audio = peerAudio(ChoosingRoom);
+    await audio.connect("wss://example", "token");
+    const switching = audio.device("headset");
+    await until(() => finishSwitch, "the old room to start switching");
+    const replacement = await audio.connect("wss://example", "new-token");
+    finishSwitch(oldRoomSwitched);
+    await switching;
+    assert.equal(replacement.deviceId, "headset");
+    assert.equal(audio.deviceId, "headset");
+  });
+}
+
+for (const reconnect of [true, false]) {
+  test(`an overlapping ${reconnect ? "join" : "disconnect"} supersedes a join waiting for the old room`, async () => {
+    Room.instances = [];
+    let finishDisconnect;
+    class SlowDisconnectRoom extends Room {
+      async disconnect() {
+        if (this === Room.instances[0]) {
+          await new Promise((resolve) => {
+            finishDisconnect = resolve;
+          });
+        }
+        await super.disconnect();
+      }
+    }
+    const audio = peerAudio(SlowDisconnectRoom);
+    await audio.connect("wss://example", "first");
+    const superseded = audio.connect("wss://example", "superseded");
+    if (reconnect) assert.ok(await audio.connect("wss://example", "latest"));
+    else await audio.disconnect();
+    finishDisconnect();
+    assert.equal(await superseded, null);
+    assert.equal(Room.instances.length, reconnect ? 2 : 1);
+  });
+}
+
+test("a device choice waits for the first unmute in a replacement room", async () => {
+  Room.instances = [];
+  let finishCapture;
+  class ChoosingRoom extends Room {
+    deviceId = "built-in";
+    constructor() {
+      super();
+      this.localParticipant.setMicrophoneEnabled = async (enabled) => {
+        if (!enabled) return;
+        const opening = this.deviceId;
+        if (this === Room.instances[1])
+          await new Promise((resolve) => {
+            finishCapture = resolve;
+          });
+        this.capturing = opening;
+      };
+    }
+    async switchActiveDevice(_kind, id) {
+      this.deviceId = id;
+      if (this.capturing) this.capturing = id;
+      return true;
+    }
+  }
+  const audio = peerAudio(ChoosingRoom);
+  await audio.connect("wss://example", "token");
+  await audio.mute(true);
+  const replacement = await audio.connect("wss://example", "new-token");
+  const unmuting = audio.mute(false);
+  await until(() => finishCapture, "the room to begin opening the microphone");
+  const switching = audio.device("headset");
+  await new Promise(setImmediate);
+  finishCapture();
+  await Promise.all([unmuting, switching]);
+  assert.equal(replacement.capturing, "headset");
+  assert.equal(audio.deviceId, "headset");
+});
+
+test("a failed switch reopens the stopped input and the picker reads the actual capture", async () => {
+  const track = (deviceId) => ({
+    readyState: "live",
+    getSettings: () => ({ deviceId }),
+  });
+  class ChoosingRoom extends Room {
+    capture = { mediaStreamTrack: track("built-in") };
+    constructor(options) {
+      super();
+      this.localParticipant.getTrackPublication = () => ({
+        track: this.capture,
+      });
+      this.requested = options.audioCaptureDefaults?.deviceId;
+    }
+    async switchActiveDevice(_kind, id) {
+      this.capture.mediaStreamTrack.readyState = "ended";
+      if (id === "unplugged") throw new Error("no such input");
+      if (id === "unavailable") {
+        this.capture.mediaStreamTrack = track("alternate");
+        return false;
+      }
+      this.capture.mediaStreamTrack = track(id);
+      return true;
+    }
+  }
+  const audio = peerAudio(ChoosingRoom);
+  await audio.connect("wss://example", "token");
+  await audio.device("headset");
+  await assert.rejects(audio.device("unplugged"), /no such input/);
+  assert.equal(audio.deviceId, "headset");
+  await assert.rejects(audio.device("unavailable"), /could not be opened/);
+  assert.equal(audio.deviceId, "alternate");
+  const replacement = await audio.connect("wss://example", "new-token");
+  assert.equal(replacement.requested, "headset");
+  // The replacement fell back to its built-in device.
+  assert.equal(audio.deviceId, "built-in");
 });
 
 test("peer audio removes the element the SDK already detached", async () => {
@@ -387,11 +744,7 @@ test("disconnect during microphone permission cleans late tracks and cancels con
       };
     }
   }
-  const audio = createPeerAudio({
-    sdk: { Room: DeferredRoom, RoomEvent },
-    container: { append() {} },
-    enableSound: new Button(),
-  });
+  const audio = peerAudio(DeferredRoom);
   const connecting = audio.connect("wss://example", "token");
   await started;
   await audio.disconnect();
@@ -435,11 +788,7 @@ test("reconnecting peer audio preserves the requested muted microphone state", a
       };
     }
   }
-  const audio = createPeerAudio({
-    sdk: { Room: MutedRoom, RoomEvent },
-    container: { append() {} },
-    enableSound: new Button(),
-  });
+  const audio = peerAudio(MutedRoom);
   await audio.connect("wss://example", "token");
   await audio.mute(true);
   await audio.connect("wss://example", "fresh-token");
@@ -458,11 +807,7 @@ test("a refused unmute does not open the microphone on reconnect", async () => {
       };
     }
   }
-  const audio = createPeerAudio({
-    sdk: { Room: RefusingRoom, RoomEvent },
-    container: { append() {} },
-    enableSound: new Button(),
-  });
+  const audio = peerAudio(RefusingRoom);
   const shown = [];
   const toggle = createMuteToggle({
     mute: (value) => audio.mute(value),
@@ -498,11 +843,7 @@ for (const refused of [false, true])
         };
       }
     }
-    const audio = createPeerAudio({
-      sdk: { Room: SlowRoom, RoomEvent },
-      container: { append() {} },
-      enableSound: new Button(),
-    });
+    const audio = peerAudio(SlowRoom);
     let shownMuted = false;
     const toggle = createMuteToggle({
       mute: (value) => audio.mute(value),
@@ -544,11 +885,7 @@ function steppedMicrophone() {
         });
     }
   }
-  const audio = createPeerAudio({
-    sdk: { Room: SteppedRoom, RoomEvent },
-    container: { append() {} },
-    enableSound: new Button(),
-  });
+  const audio = peerAudio(SteppedRoom);
   const shown = { muted: false };
   const toggle = createMuteToggle({
     mute: (value) => audio.mute(value),

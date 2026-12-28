@@ -61,7 +61,7 @@ def status(now=None):
     now = now or tree()
     if now is None:
         return False, "gate receipts: not a git work tree, nothing to match"
-    mine = [r for r in receipts() if r.get("tree") == now]
+    mine = [r for r in receipts() if r.get("tree") == now and "lane" in r]
     passed = [r for r in mine if r.get("passed") is True]
     failed = [r for r in mine if r.get("passed") is False]
     if not mine:
@@ -69,7 +69,7 @@ def status(now=None):
             "gate receipts: none matches this tree, so do not report the gate as "
             "passed; run ./scripts/test.sh or say it was not run"
         )
-    have = {r["lane"] for r in passed}
+    have = {r["lane"] for r in passed + failed}
     ran = ", ".join(f"{r['lane']} ({r.get('skipped', 0)} skipped)" for r in passed)
 
     # Each lane is judged by the later of its own run and the last `all` run,
@@ -91,7 +91,7 @@ def status(now=None):
     if failed:
         names = "; ".join(f"{r['lane']}: {r.get('failed', '')}" for r in failed)
         parts.append(f"the last run on this tree failed ({names})")
-    missing = ALL_LANES - have - {r["lane"] for r in failed}
+    missing = ALL_LANES - have
     if missing and "all" not in have:
         parts.append(f"not yet run here: {', '.join(sorted(missing))}")
     return False, (
