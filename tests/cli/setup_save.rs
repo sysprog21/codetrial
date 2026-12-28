@@ -107,6 +107,74 @@ fn setup_page_accepts_credentials_without_a_google_api_key() {
     assert!(!written.contains("GOOGLE_API_KEY"), "{written}");
 }
 
+/// A LiveKit that was never reached has not judged the keys, so neither Setup
+/// nor Change keys may send the reader off to replace them. Both name the host
+/// that was tried, and neither writes what it could not prove.
+#[test]
+fn setup_does_not_blame_the_keys_when_livekit_is_unreachable() {
+    const CODE: &str = "0123456789abcdef0123456789abcdef";
+    let dir = exe_temp_path("setup-unreachable");
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = binary_beside(&dir);
+
+    // Bound and dropped: `reserve_listener` keeps the port from being handed to
+    // another test, so nothing listens there.
+    let nobody = reserve_listener().local_addr().unwrap();
+    let check = |response: &str| {
+        assert!(
+            response.starts_with("HTTP/1.1 400 Bad Request"),
+            "{response}"
+        );
+        assert!(!response.contains("did not work"), "{response}");
+        assert!(
+            response.contains(&format!("The request to {nobody} failed")),
+            "{response}"
+        );
+        assert!(response.contains("the keys were not tested"), "{response}");
+    };
+
+    let (addr, server) = spawn_cold_start(&exe, &dir, &[]);
+    let first = post_setup(
+        &addr,
+        &format!(
+            r#"{{"livekitUrl":"http://{nobody}","livekitApiKey":"key","livekitApiSecret":"secret","googleApiKey":""}}"#
+        ),
+    );
+    drop(server);
+    check(&first);
+    assert!(!dir.join("config").join("codetrial.env.local").exists());
+
+    let config = dir.join("codetrial.env.local");
+    let contents =
+        format!("LIVEKIT_URL=http://{nobody}\nLIVEKIT_API_KEY=old\nLIVEKIT_API_SECRET=secret\n");
+    std::fs::write(&config, &contents).unwrap();
+    let (addr, server) = spawn_server(|addr| {
+        let mut command = Command::new(&exe);
+        scrubbed(&mut command)
+            .args([
+                "web",
+                "--data-dir",
+                dir.to_str().unwrap(),
+                "--web-addr",
+                addr,
+            ])
+            .current_dir(&dir)
+            .env("CODETRIAL_EXIT_WITH_STDIN", "1")
+            .env("CODETRIAL_CHANGE_KEYS_CODE", CODE)
+            .stdin(Stdio::piped());
+        command
+    });
+    let changed = post_setup(
+        &addr,
+        &format!(r#"{{"code":"{CODE}","livekitApiKey":"new"}}"#),
+    );
+    drop(server);
+    let kept = std::fs::read_to_string(&config).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    check(&changed);
+    assert_eq!(kept, contents);
+}
+
 /// Change keys from end to end: a standalone launch prints its code, and a save
 /// with that code rewrites the config the launch read, comment and all. The new
 /// Google key is proved with the model that config sets, and it replaces the

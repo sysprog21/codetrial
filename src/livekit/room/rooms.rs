@@ -203,6 +203,16 @@ fn observer_identities(participants: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+/// Why a credential check did not pass, kept apart because only one of the two
+/// says anything about the credentials.
+#[derive(Debug)]
+pub(crate) enum CredentialCheckError {
+    /// The request failed before a usable reply, and this is what stopped it.
+    NotTested(String),
+    /// Something replied, and not as LiveKit does to a credential it accepts.
+    Refused(String),
+}
+
 /// Proves credentials like `check-gemini` proves a Google key: the server
 /// must accept a signed request. `ListRooms` needs no room to exist.
 pub(crate) async fn validate_livekit_credentials(
@@ -210,22 +220,46 @@ pub(crate) async fn validate_livekit_credentials(
     api_key: &str,
     api_secret: &str,
     now_seconds: u64,
-) -> Result<(), String> {
+) -> Result<(), CredentialCheckError> {
     let token = crate::token::livekit_room_list_token(api_key, api_secret, now_seconds)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| CredentialCheckError::Refused(error.to_string()))?;
 
     // A refusal carries LiveKit's own account of it, bounded: the Setup form is
     // the one place a reader can act on it, and the form is one line.
     let reply = call_room_service(url, &token, "ListRooms", &serde_json::json!({}))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            // `is_builder` is a URL that `validate_livekit_url` lets through
+            // and `reqwest` cannot parse, such as an IPv4 octet over 255, and
+            // `is_redirect` a loop that led to no answer. A failure while
+            // reading the body comes after a status, so it is a reply.
+            match error.downcast_ref::<reqwest::Error>() {
+                Some(sent) if sent.is_request() || sent.is_builder() || sent.is_redirect() => {
+                    CredentialCheckError::NotTested(innermost_cause(sent))
+                }
+                _ => CredentialCheckError::Refused(error.to_string()),
+            }
+        })?;
 
     // A project with no rooms may leave the list out.
     if reply["rooms"].is_array() || reply == serde_json::json!({}) {
         Ok(())
     } else {
-        Err("LiveKit RoomService ListRooms returned no room list".to_string())
+        Err(CredentialCheckError::Refused(
+            "LiveKit RoomService ListRooms returned no room list".to_string(),
+        ))
     }
+}
+
+/// The bottom of an error chain. `reqwest` prints "error sending request"
+/// whatever went wrong and leaves the reason, such as a failed name lookup or a
+/// refused certificate, to its sources.
+fn innermost_cause(error: &dyn std::error::Error) -> String {
+    let mut cause = error;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    cause.to_string()
 }
 
 fn duplicate_agent_identities(

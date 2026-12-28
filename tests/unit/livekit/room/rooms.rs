@@ -334,6 +334,69 @@ async fn a_room_service_call_names_its_method_and_carries_the_answer() {
     assert!(error.contains("busy"), "{error}");
 }
 
+/// The reason in a check that something answered and did not accept.
+fn refusal(error: CredentialCheckError) -> String {
+    match error {
+        CredentialCheckError::Refused(reason) => reason,
+        CredentialCheckError::NotTested(cause) => panic!("nothing replied: {cause}"),
+    }
+}
+
+/// A failed request says nothing about the keys, so it is not a refusal, and
+/// the reason it carries is the bottom of the error chain: the text above that
+/// is "error sending request" whatever went wrong.
+#[tokio::test]
+async fn a_credential_check_tells_a_failed_request_from_a_refusal() {
+    // Bound and dropped, so nothing listens there.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nobody = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let expected = tokio::net::TcpStream::connect(nobody.trim_start_matches("http://"))
+        .await
+        .unwrap_err()
+        .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let circular = format!("http://{}", listener.local_addr().unwrap());
+    let app =
+        axum::Router::new().fallback(|| async { axum::response::Redirect::temporary("/again") });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // The last passes `validate_livekit_url` and no URL parser.
+    for (url, expected) in [
+        (nobody.as_str(), expected.as_str()),
+        (circular.as_str(), "too many redirects"),
+        ("ws://192.168.1.300:7880", "invalid IPv4 address"),
+    ] {
+        match validate_livekit_credentials(url, STUB_API_KEY, STUB_API_SECRET, 1_700_000_000).await
+        {
+            Err(CredentialCheckError::NotTested(cause)) => assert_eq!(cause, expected),
+            other => panic!("{url}: expected a failed request, got {other:?}"),
+        }
+    }
+
+    // A status is a reply even when the body behind it is cut short.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cut = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 90\r\n\r\n{")
+            .await
+            .unwrap();
+
+        // Ends the body and waits for the caller to go, since closing over
+        // unread bytes would reset the connection instead.
+        socket.shutdown().await.unwrap();
+        let _ = socket.read(&mut request).await;
+    });
+    validate_livekit_credentials(&cut, STUB_API_KEY, STUB_API_SECRET, 1_700_000_000)
+        .await
+        .map_err(refusal)
+        .unwrap_err();
+}
+
 /// The Setup form's credential check, and the sentence it hands back.
 ///
 /// This is what a reader acts on: the form shows LiveKit's own account of
@@ -360,6 +423,7 @@ async fn a_credential_check_reports_what_livekit_said() {
     let error =
         validate_livekit_credentials(&refused.url, STUB_API_KEY, STUB_API_SECRET, 1_700_000_000)
             .await
+            .map_err(refusal)
             .unwrap_err();
     assert!(error.contains("401"), "{error}");
     assert!(error.contains("invalid api key"), "{error}");
@@ -381,6 +445,7 @@ async fn a_credential_check_reports_what_livekit_said() {
         1_700_000_000,
     )
     .await
+    .map_err(refusal)
     .unwrap_err();
     assert!(error.contains("401"), "{error}");
 }
@@ -406,6 +471,7 @@ async fn a_credential_check_refuses_a_success_livekit_did_not_write() {
             1_700_000_000,
         )
         .await
+        .map_err(refusal)
         .unwrap_err();
         assert!(error.contains("ListRooms"), "{reply}: {error}");
         assert!(error.contains(why), "{reply}: {error}");
@@ -548,6 +614,7 @@ async fn a_credential_check_bounds_the_reason_it_repeats() {
     let error =
         validate_livekit_credentials(&wordy.url, STUB_API_KEY, STUB_API_SECRET, 1_700_000_000)
             .await
+            .map_err(refusal)
             .unwrap_err();
     assert!(
         error.ends_with("..."),
@@ -565,6 +632,7 @@ async fn a_credential_check_bounds_the_reason_it_repeats() {
     let error =
         validate_livekit_credentials(&fitting.url, STUB_API_KEY, STUB_API_SECRET, 1_700_000_000)
             .await
+            .map_err(refusal)
             .unwrap_err();
     assert!(
         error.ends_with(exact),
