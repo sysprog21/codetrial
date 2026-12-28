@@ -2008,9 +2008,8 @@ _codetrial_main(_CODETRIAL_CODE, _CODETRIAL_SPEC)
 
 /// Python runs in a Worker for the same reason JavaScript does: `while True:
 /// pass` on the main thread would freeze the timer, the transcript and the
-/// interviewer's audio with no way back short of a reload. The worker outlives
-/// a single run so the multi-megabyte runtime is downloaded once, and is only
-/// torn down when a run overruns.
+/// interviewer's audio with no way back short of a reload. Reuse the worker
+/// across runs to avoid loading the multi-megabyte runtime for each one.
 async function runPython(code, spec, reportStatus = null) {
   reportStatus?.("booting");
   let worker;
@@ -2022,12 +2021,8 @@ async function runPython(code, spec, reportStatus = null) {
   reportStatus?.("running");
   return new Promise((resolve) => {
     let timer = null;
-    // A worker stuck in a loop can only be stopped by terminating it, and a
-    // terminated worker cannot be reused: drop the cached one so the next run
-    // starts a fresh runtime. Only a stuck or crashed worker is unusable - a
-    // syntax error in the candidate's code comes back as a setupError from a
-    // perfectly healthy runtime, and rebooting for that costs them the whole
-    // multi-megabyte download again on their next run.
+    // A timeout, a crash or the end of the runtime leaves the worker unusable.
+    // A setupError alone (for instance, a syntax error) does not.
     const finish = (value, fatal = false) => {
       clearTimeout(timer);
       worker.onmessage = null;
@@ -2047,7 +2042,7 @@ async function runPython(code, spec, reportStatus = null) {
         true,
       );
     }, testTimeoutMs);
-    worker.onmessage = (event) => finish(event.data);
+    worker.onmessage = (event) => finish(event.data, event.data?.fatal);
     worker.onerror = (event) =>
       finish(
         { setupError: event.message || "The Python runtime crashed." },
@@ -2089,7 +2084,13 @@ async function startPythonWorker() {
         pyodide.globals.set("_CODETRIAL_SPEC", event.data.spec);
         self.postMessage(JSON.parse(pyodide.runPython(${JSON.stringify(pythonDriver)})));
       } catch (error) {
-        self.postMessage({ setupError: errorText(error) });
+        // Pyodide marks the error that ends its runtime (os._exit, a stack
+        // overflow in C) but not the ones it raises once the runtime is gone.
+        const setupError = errorText(error);
+        const fatal =
+          Boolean(error?.pyodide_fatal_error) ||
+          setupError.startsWith("Pyodide already ");
+        self.postMessage({ setupError, fatal });
       }
     };
   `;
