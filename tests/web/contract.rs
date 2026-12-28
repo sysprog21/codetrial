@@ -610,6 +610,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "last pad in range beside a farther-reaching pad",
         ),
         ("h-index", "h capped by paper count"),
+        ("h-index", "one small and two larger counts"),
+        ("h-index", "equal groups of small and large counts"),
         ("insert-delete-getrandom-o1", "removed value is not random"),
         ("product-of-array-except-self", "two zeros"),
         ("gas-station", "wraparound start"),
