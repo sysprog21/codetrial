@@ -222,6 +222,11 @@ p {
   margin: 0;
 }
 
+/* Inside the box, since the offer below sits flush against it. */
+.random-picker .recommendation:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
 /* A row of its own under the button and the line beside it, so the offer
    never squeezes the selected problem it sits next to. */
 .random-picker #sequel-suggestion,
