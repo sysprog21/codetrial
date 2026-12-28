@@ -38,11 +38,10 @@ export function parseJobDescription(text) {
   }
   if (!normalizeSnippet(text)) return null;
   const items = decomposeJd(text.split(/\r?\n/));
+  const requirements = distinctSnippets(items.map(({ text }) => text));
   return {
-    requirements: groundingSnippets(
-      "requirements",
-      items.map(({ text }) => text),
-    ),
+    requirements: requirements.slice(0, limits.requirements),
+    found: { requirements: requirements.length },
     items,
   };
 }
@@ -60,14 +59,14 @@ export async function parseResumeFile(
     ...decomposeResume(pdf.items),
     hasPhoto: pdf.hasPhoto ?? null,
   };
-  const skills = resume.sections
+  const skillItems = resume.sections
     .filter(({ kind }) => kind === "skills")
     .flatMap(({ entries }) =>
       entries.flatMap(({ items }) =>
         items.flatMap(({ text }) => text.split(/[,;|]/)),
       ),
     );
-  const anchors = resume.sections
+  const anchorItems = resume.sections
     .filter(
       ({ kind, heading }) =>
         achievementKinds.has(kind) || (kind === "unknown" && !heading),
@@ -77,9 +76,12 @@ export async function parseResumeFile(
         items.filter(({ contact }) => !contact).map(({ text }) => text),
       ),
     );
+  const skills = distinctSnippets(skillItems);
+  const anchors = distinctSnippets(anchorItems);
   return {
-    skills: groundingSnippets("skills", skills),
-    anchors: groundingSnippets("anchors", anchors),
+    skills: skills.slice(0, limits.skills),
+    anchors: anchors.slice(0, limits.anchors),
+    found: { skills: skills.length, anchors: anchors.length },
     resume,
   };
 }
@@ -281,6 +283,10 @@ export function consumeGroundingPacket(storage) {
 }
 
 export function groundingSnippets(group, values) {
+  return distinctSnippets(values).slice(0, limits[group]);
+}
+
+function distinctSnippets(values) {
   // Every combination of checkboxes must fit the packet, including Unicode.
   const byteLimit = Math.floor(maxGroundingPacketBytes / maxSnippets);
   const candidates = values.map((value) => {
@@ -300,10 +306,7 @@ export function groundingSnippets(group, values) {
     }
     return characters.slice(0, length).join("").trimEnd();
   });
-  return [...new Set(candidates.filter((value) => /\p{L}/u.test(value)))].slice(
-    0,
-    limits[group],
-  );
+  return [...new Set(candidates.filter((value) => /\p{L}/u.test(value)))];
 }
 
 function pick(values = [], indexes = []) {

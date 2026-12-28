@@ -5477,6 +5477,62 @@ lobbyTest(
 );
 
 lobbyTest(
+  "a snippet group that was cut says how many were found",
+  async (page) => {
+    await page.route("**/api/documents/jd_snippets", (route) => {
+      const ids = route
+        .request()
+        .postDataJSON()
+        .map(({ id }) => id);
+      return route.fulfill({ json: { ids: ids.slice(-3) } });
+    });
+    await documentModelLobby(page);
+    const legends = page.locator("#grounding-choices legend");
+    const requirements = (count) =>
+      Array.from({ length: count }, (_, index) => `- Must know tool ${index}`);
+    await page.fill(
+      "#grounding-jd",
+      ["Requirements", ...requirements(10), "- Must know tool 0"].join("\n"),
+    );
+    await page.setInputFiles(
+      "#grounding-resume",
+      resumePdf(
+        "resume.pdf",
+        [
+          "Skills: Rust, JS, SQL, Go, C, Java, Ruby, Swift, Kotlin",
+          "Projects",
+          ...Array.from({ length: 7 }, (_, index) => `- Built parser ${index}`),
+        ].join("\n"),
+      ),
+    );
+    await legends.nth(2).waitFor({ timeout: 5000 });
+    // The repeated requirement is one snippet.
+    assert.deepEqual(await legends.allTextContents(), [
+      "JD requirements (showing 8 of 10)",
+      "Resume skills (showing 8 of 9)",
+      "Resume experience/project anchors (showing 6 of 7)",
+    ]);
+
+    // A model review replaces the list, so the count follows it.
+    const model = page.locator("#document-model-jd_snippets");
+    await model.locator("button").click();
+    await model
+      .locator('[role="status"]')
+      .filter({ hasText: "Model review complete" })
+      .waitFor();
+    assert.equal(
+      await legends.first().textContent(),
+      "JD requirements (showing 3 of 10)",
+    );
+
+    await page.fill("#grounding-jd", requirements(8).join("\n"));
+    await legends
+      .filter({ hasText: /^JD requirements$/ })
+      .waitFor({ timeout: 5000 });
+  },
+);
+
+lobbyTest(
   "document models ask for consent per document and render only local text",
   async (page) => {
     const calls = [];
