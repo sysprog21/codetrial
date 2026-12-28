@@ -280,6 +280,7 @@ async function joinedPage(
     candidateLed = false,
     beforeJoin = false,
     beforePublication = false,
+    serverUrl = "wss://example.invalid",
     setup = async () => {},
   } = {},
 ) {
@@ -468,7 +469,7 @@ async function joinedPage(
     route.fulfill({
       contentType: "application/json",
       body: JSON.stringify({
-        serverUrl: "wss://example.invalid",
+        serverUrl,
         token: "fixture-token",
         durationMin: 45,
         ...(strict
@@ -1824,6 +1825,93 @@ for (const terminal of ["deadline", "disconnect"]) {
       assert.match(
         await page.locator("#presence-banner").textContent(),
         /did not become ready, and no cause was reported/,
+      );
+    },
+  );
+}
+
+async function assertJoinFailure(page, strict) {
+  if (strict) {
+    await waitForText(
+      page,
+      "#audio-check-status",
+      "The interview connection could not start. Return to the lobby or retry media preflight.",
+    );
+    assert.equal(await page.locator("#timer").textContent(), "00:00");
+    return;
+  }
+  await waitForWords(
+    page,
+    "#presence-banner",
+    "The live interview provider could not be reached.",
+  );
+  // Offline practice is on its own clock, not on one that never starts.
+  await page.waitForFunction(() =>
+    /^44:\d\d$/.test(document.querySelector("#timer").textContent),
+  );
+}
+
+for (const strict of [false, true]) {
+  it(
+    `${strict ? "Strict" : "Practice"} names an unreachable LiveKit instead of blaming the interviewer`,
+    { timeout: 15_000 },
+    async (t) => {
+      // The vendored SDK, because its order is the point: it emits
+      // Disconnected before connect() rejects. Chromium refuses this port
+      // without opening a socket, so nothing leaves the machine.
+      const page = await joinedPage(t, {
+        strict,
+        beforeJoin: true,
+        serverUrl: "ws://127.0.0.1:9",
+        setup: (page) =>
+          page.route("**/vendor/livekit-client.js", (route) =>
+            route.continue(),
+          ),
+      });
+      const logged = page.waitForEvent("console", (message) =>
+        message.text().startsWith("codetrial connect_failed"),
+      );
+      await page.locator("#audio-check-join").click();
+      assert.match(
+        (await logged).text(),
+        /could not establish signal connection/,
+      );
+      await assertJoinFailure(page, strict);
+    },
+  );
+
+  it(
+    `${strict ? "Strict" : "Practice"} does not wait out a join the server already closed`,
+    { timeout: 15_000 },
+    async (t) => {
+      const page = await joinedPage(t, {
+        strict,
+        beforePublication: true,
+        setup: (page) =>
+          page.addInitScript(() => {
+            window.testHoldConnect = true;
+          }),
+      });
+      await page.evaluate(() => window.testRoom.emit("Disconnected"));
+      await assertJoinFailure(page, strict);
+      // The SDK's region retry can still land the join. Only a disconnect made
+      // after that counts, because the SDK ignores one made before it.
+      assert.equal(
+        await page.evaluate(() => {
+          window.testRoom.disconnectCalls = 0;
+          return Boolean(window.testRoom.connectSettled);
+        }),
+        false,
+      );
+      await page.evaluate(() => window.testRoom.releaseConnect());
+      await page.waitForFunction(() => window.testRoom.disconnectCalls === 1);
+      assert.deepEqual(
+        await page.evaluate(() => [
+          window.testRoom.published.length,
+          window.testRoom.trackPublications.length,
+          window.testUnhandledRejections.length,
+        ]),
+        [0, 0, 0],
       );
     },
   );

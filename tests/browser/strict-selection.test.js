@@ -2212,7 +2212,10 @@ for (const outcome of ["success", "failure"]) {
 
     if (outcome === "failure") {
       await page.evaluate(() => window.failConnection());
-      await strictFailure(page, "LiveKit join failed");
+      await strictFailure(
+        page,
+        "The interview connection could not start. Return to the lobby or retry media preflight.",
+      );
     }
     releaseJudge();
     // The placeholder is painted after the delayed judge's language update.

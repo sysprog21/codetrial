@@ -2308,6 +2308,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
   state.interviewerReadiness = createInterviewerReadiness();
   let offlineStartup = null;
   let startupFailure = null;
+  let joining = false;
   const { leaveSignal } = preflight;
   const sdkWaitSignal = leaveSignal ?? state.practiceStartupEnd?.signal;
   // Practice can end during startup; Strict can leave during the SDK wait.
@@ -2431,6 +2432,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       });
       throw startupFailure;
     });
+    joining = true;
     const joined = await Promise.race([
       connectLiveKit(connection, preflight, presenting),
       startupFailed,
@@ -2534,7 +2536,12 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     let reason = failure?.message;
     if (error?.startup) {
       reason = interviewerReconnectMessage(error.startup, { strict });
-    } else if (strict && error?.code === "livekit_sdk_unavailable") {
+    } else if (
+      strict &&
+      (error?.code === "livekit_sdk_unavailable" ||
+        (joining && !state.joinedRoom))
+    ) {
+      // The SDK's own words are for the console, not the candidate.
       reason =
         "The interview connection could not start. Return to the lobby or retry media preflight.";
     } else if (
@@ -2760,7 +2767,15 @@ async function connectLiveKit(connection, preflight, presenting = false) {
     const startupCleanup = state.startupCleanupRoom === room;
     if (startupCleanup) state.startupCleanupRoom = null;
     if (state.room !== room) return;
-    state.interviewerReadiness?.fail();
+    if (state.joinedRoom) state.interviewerReadiness?.fail();
+    // Never joined, so there is no interviewer to report on. The SDK emits this
+    // just before `connect()` rejects with the real cause, and a task later
+    // lets that win. When the server closed the room instead, `connect()` sits
+    // out its own timeout first, which the candidate should not have to.
+    else
+      setTimeout(() =>
+        dropJoin(new Error("LiveKit closed the room before the page joined")),
+      );
     // Jim is gone, so there is no one left to be muted to. Local recording can
     // keep the microphone live past this, and the watch would go on reading it.
     mutedSpeech.stop();
@@ -2815,13 +2830,24 @@ async function connectLiveKit(connection, preflight, presenting = false) {
 
   state.initialMediaPublished = false;
   state.room = room;
+  let dropJoin;
+  const dropped = new Promise((_resolve, reject) => {
+    dropJoin = reject;
+  });
   const startupActive = () => {
     if (state.phase !== "live" || state.reportReceiving) return false;
     if (state.room !== room) throw new Error("Startup room disconnected");
     return true;
   };
   try {
-    await room.connect(connection.serverUrl, connection.token);
+    const joining = room.connect(connection.serverUrl, connection.token);
+    // The SDK ignores `disconnect()` on a room it already calls disconnected,
+    // yet its region retry can still join one, so a late join is left then.
+    void dropped
+      .catch(() => joining)
+      .then(() => room.disconnect?.())
+      .catch(() => {});
+    await Promise.race([joining, dropped]);
     state.interviewerReadiness?.arm();
     if (state.phase !== "live" || state.reportReceiving)
       return settleEndedJoin(room, preflight);
