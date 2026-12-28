@@ -67,7 +67,7 @@ async function fixture(t, role, deferredRun = false, options = {}) {
     );
   });
   await page.route("**/api/peer/sessions/s/rounds/0/guide", (r) =>
-    r.fulfill({ json: { contract: "Find pair" } }),
+    r.fulfill({ json: options.guide ?? { contract: "Find pair" } }),
   );
   await page.route("**/api/peer/sessions/s/rounds/0/snapshot", (r) => {
     if (r.request().method() === "PUT") {
@@ -528,6 +528,138 @@ it("the partner's feedback is read as fields, not as raw data", async (t) => {
   assert.match(text, /Rating 3 of 4/);
   assert.match(text, /To improve: State the complexity sooner/);
   assert.doesNotMatch(text, /authorSlot|payload|[{}]/);
+});
+
+/// The guide as the interviewer finds it: each section's heading, whether it
+/// starts open, the element under the heading and that element's own lines.
+const guideSections = (page) =>
+  page
+    .locator("#peer-guide > details")
+    .evaluateAll((sections) =>
+      sections.map(({ open, children: [heading, body] }) => [
+        heading.textContent,
+        open,
+        body.localName,
+        body.children.length
+          ? Array.from(body.children, (line) => line.textContent)
+          : body.textContent,
+      ]),
+    );
+
+it("the interviewer guide is read as headed text and lists, not as raw data", async (t) => {
+  // The shape src/web/peer/guide.rs answers with, keys in the order it sends.
+  const { page } = await fixture(t, "interviewer", false, {
+    guide: {
+      clarifications: [
+        ["Can I use the same charge twice?", "No."],
+        ["Can amounts be negative?", "Yes, down to -10^9."],
+      ],
+      constraints: ["2 <= nums.length <= 10^4", "One answer exists."],
+      contract: "Returns i and j with nums[i] + nums[j] == target.",
+      followUps: ["What if three charges make the total?"],
+      hints: ["What would its partner be?", "What to remember?", "Where?"],
+      optimal: "One-pass map<value, index>; O(n) time.",
+      pitfalls: "Using one element twice.",
+    },
+  });
+  assert.deepEqual(await guideSections(page), [
+    [
+      "Contract",
+      true,
+      "p",
+      "Returns i and j with nums[i] + nums[j] == target.",
+    ],
+    [
+      "Constraints",
+      true,
+      "ul",
+      ["2 <= nums.length <= 10^4", "One answer exists."],
+    ],
+    [
+      "Clarifications",
+      true,
+      "dl",
+      [
+        "Can I use the same charge twice?",
+        "No.",
+        "Can amounts be negative?",
+        "Yes, down to -10^9.",
+      ],
+    ],
+    [
+      "Hints",
+      false,
+      "ol",
+      ["What would its partner be?", "What to remember?", "Where?"],
+    ],
+    ["Follow-ups", false, "ul", ["What if three charges make the total?"]],
+    ["Optimal approach", false, "p", "One-pass map<value, index>; O(n) time."],
+    ["Pitfalls", false, "p", "Using one element twice."],
+  ]);
+});
+
+it("the interviewer guide leaves out empty fields and still shows ones it does not know", async (t) => {
+  const { page } = await fixture(t, "interviewer", false, {
+    guide: {
+      timeBox: ["Ten minutes"],
+      examples: [["input", "expected", "reason"]],
+      contract: "",
+      clarifications: [],
+      hints: null,
+      optimal: "Use a map.",
+      scoring: { pass: 1 },
+    },
+  });
+  assert.deepEqual(await guideSections(page), [
+    ["Optimal approach", false, "p", "Use a map."],
+    ["time box", false, "ul", ["Ten minutes"]],
+    ["examples", false, "ul", ['["input","expected","reason"]']],
+    ["scoring", false, "p", '{"pass":1}'],
+  ]);
+});
+
+it("a new round replaces the guide once, however often its code fails to load", async (t) => {
+  const f = await fixture(t, "interviewer");
+  await swapRoles(f, (r) =>
+    r.fulfill({ status: 503, json: { code: "database_unavailable" } }),
+  );
+  f.state.currentRound.role = "interviewer";
+  await f.page.route("**/api/peer/sessions/s/rounds/1/guide", (r) =>
+    r.fulfill({ json: { hints: ["one", "two", "three"] } }),
+  );
+  const failedLoad = async () => {
+    const read = f.page.waitForResponse("**/rounds/1/snapshot");
+    await f.page.evaluate(() => window.peerTicks[0]());
+    await read;
+  };
+  await failedLoad();
+  await f.page.locator("#peer-guide summary").click();
+  await failedLoad();
+  assert.deepEqual(await guideSections(f.page), [
+    ["Hints", true, "ol", ["one", "two", "three"]],
+  ]);
+});
+
+it("a guide that fails to load is asked for again and shown once", async (t) => {
+  const f = await fixture(t, "interviewer");
+  await swapRoles(f, (r) =>
+    r.fulfill({ json: { revision: 0, language: "javascript", code: "" } }),
+  );
+  f.state.currentRound.role = "interviewer";
+  let asked = 0;
+  await f.page.route("**/api/peer/sessions/s/rounds/1/guide", (r) =>
+    ++asked === 1
+      ? r.fulfill({ status: 503, json: { code: "database_unavailable" } })
+      : r.fulfill({ json: { hints: ["one"] } }),
+  );
+  await f.page.evaluate(() => window.peerTicks[0]());
+  await waitForWords(f.page, "#peer-error", "busy");
+  await pollThrough(f.page);
+  await pollThrough(f.page);
+  assert.equal(asked, 2);
+  assert.deepEqual(await guideSections(f.page), [
+    ["Hints", false, "ol", ["one"]],
+  ]);
 });
 
 it("a cancelled practice says so instead of asking to prepare", async (t) => {
