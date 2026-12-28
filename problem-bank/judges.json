@@ -17347,6 +17347,18 @@
           ]
         ],
         "expected": -5
+      },
+      {
+        "label": "most negative value once",
+        "input": [
+          [
+            -2147483648,
+            6,
+            6,
+            6
+          ]
+        ],
+        "expected": -2147483648
       }
     ],
     "paramNames": [

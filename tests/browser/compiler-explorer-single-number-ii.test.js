@@ -40,6 +40,7 @@ test("single-number-ii rejects shortcuts for position, width and sign", () => {
   const middle = "singleton between two triplicates";
   const opposite = "singleton opposite its triplicate";
   const allNegative = "every input negative";
+  const minimum = "most negative value once";
 
   const endsOnly = (nums) => {
     const sorted = [...nums].sort((a, b) => a - b);
@@ -54,6 +55,10 @@ test("single-number-ii rejects shortcuts for position, width and sign", () => {
       (n) => nums.filter((x) => Math.abs(x) === Math.abs(n)).length === 1,
     );
   const low16 = (nums) => (countBits(nums, 16) << 16) >> 16;
+  const strictSign = (nums) => {
+    const value = countBits(nums, 32) >>> 0;
+    return value > 2 ** 31 ? value - 2 ** 32 : value;
+  };
 
   // Three sign bits survive both OR and parity but cancel modulo three.
   const anyNegative = (nums) =>
@@ -69,7 +74,7 @@ test("single-number-ii rejects shortcuts for position, width and sign", () => {
     [
       "bits 0 to 30 only",
       (nums) => countBits(nums, 31),
-      ["negative unique value", allNegative],
+      ["negative unique value", allNegative, minimum],
     ],
     ["any negative input", anyNegative, [triplicate, middle, opposite]],
     [
@@ -78,9 +83,10 @@ test("single-number-ii rejects shortcuts for position, width and sign", () => {
       [triplicate, middle, opposite, allNegative],
     ],
     ["sort and inspect only the ends", endsOnly, [middle]],
-    ["32-bit sum before division", wrappedSum, [opposite]],
+    ["32-bit sum before division", wrappedSum, [opposite, minimum]],
     ["count by absolute value", byMagnitude, [opposite]],
-    ["sign-extend the low 16 bits", low16, [opposite]],
+    ["sign-extend the low 16 bits", low16, [opposite, minimum]],
     ["exactly one negative input", oneNegative, [allNegative]],
+    ["strict signed conversion", strictSign, [minimum]],
   ]);
 });

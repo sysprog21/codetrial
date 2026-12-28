@@ -1047,6 +1047,7 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("single-number-ii", "singleton between two triplicates"),
         ("single-number-ii", "singleton opposite its triplicate"),
         ("single-number-ii", "every input negative"),
+        ("single-number-ii", "most negative value once"),
         ("factorial-trailing-zeroes", "one fewer scheduled job"),
         ("factorial-trailing-zeroes", "medium scheduling batch"),
         ("factorial-trailing-zeroes", "two hundred scheduled jobs"),
