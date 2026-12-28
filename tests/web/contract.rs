@@ -863,6 +863,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ),
         ("rotate-list", "k larger than length"),
         ("partition-list", "relative order preserved"),
+        ("partition-list", "small jobs out of score order"),
+        ("partition-list", "no job below the threshold"),
         ("maximum-depth-of-binary-tree", "left skew depth four"),
         ("same-tree", "same values different null side"),
         ("invert-binary-tree", "sparse tree keeps null positions"),

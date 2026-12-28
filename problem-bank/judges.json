@@ -8042,6 +8042,42 @@
           1
         ],
         "expected": []
+      },
+      {
+        "label": "small jobs out of score order",
+        "input": [
+          [
+            3,
+            1,
+            0,
+            -1,
+            4
+          ],
+          2
+        ],
+        "expected": [
+          1,
+          0,
+          -1,
+          3,
+          4
+        ]
+      },
+      {
+        "label": "no job below the threshold",
+        "input": [
+          [
+            4,
+            5,
+            3
+          ],
+          3
+        ],
+        "expected": [
+          4,
+          5,
+          3
+        ]
       }
     ],
     "paramNames": [
