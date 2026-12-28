@@ -645,6 +645,8 @@ const state = {
   integrityAnalysisDetail: "not_configured",
   // Distinguishes "the interviewer has not arrived" from "the interviewer left".
   sawAgent: false,
+  // The report wait outlived its interviewer, and the overlay says so.
+  reportOverdue: false,
   agentIdentity: null,
   // Set once the room is joined and never cleared. Offline practice may score
   // itself; a real interview may not be scored by the browser.
@@ -5105,6 +5107,29 @@ function stopEndingEscape() {
   endingEscape = [];
   globalThis.clearTimeout(deliveryGrace);
   deliveryGrace = 0;
+  state.reportOverdue = false;
+}
+
+/// Title, spinner, clock and Skip all speak for a report being written, so
+/// they go when the interviewer does. They come back too: a full reconnect of
+/// this page empties the roster for a while, and the report can still follow
+/// once the interviewer is back, so the title claims only that none has come.
+function paintReportWait(expected) {
+  state.reportOverdue = !expected;
+  nodes.endingTitle.textContent = expected
+    ? endingOverlay.title
+    : "Your evaluation has not arrived";
+  // A live region: rewriting the same words would have them read out again.
+  setText(
+    nodes.endingDetail,
+    providerUiState(expected ? "report_generating" : "retry_ready").message,
+  );
+  nodes.ending.querySelector(".spinner").hidden = !expected;
+  nodes.endingElapsed.hidden = !expected;
+  // Hiding the button that has focus would drop it to the page body.
+  if (!expected && document.activeElement === nodes.skipReport)
+    nodes.endingTitle.focus();
+  nodes.skipReport.hidden = !expected;
 }
 
 function endInterview(reason) {
@@ -5272,6 +5297,7 @@ function startEndingClock() {
     nodes.endingElapsed.textContent = `Waiting ${formatTime(Math.round((Date.now() - startedAt) / 1000))}`;
   };
   paint();
+  nodes.endingElapsed.hidden = false;
   globalThis.clearInterval(endingClock);
   endingClock = globalThis.setInterval(paint, 1000);
 }
@@ -5933,7 +5959,7 @@ function updateAgentState() {
     if (state.sawAgent) {
       setBanner(
         "interviewer",
-        "The interviewer disconnected. Nothing you typed is lost; end the interview to get your report.",
+        "The interviewer disconnected and cannot evaluate this interview. Nothing you typed is lost; end the interview to get an offline summary.",
       );
     }
     // An interviewer can leave after endInterview starts waiting, including
@@ -5945,17 +5971,23 @@ function updateAgentState() {
       state.phase === "ending" &&
       !state.reportReceiving &&
       !state.reportUnreadable &&
-      !deliveryGrace
+      !deliveryGrace &&
+      !state.reportOverdue
     ) {
       stopEndingEscape();
       deliveryGrace = globalThis.setTimeout(() => {
+        deliveryGrace = 0;
         // A report that landed in the grace moved the phase on, and one that
         // landed and could not be drawn has already said so in this same
         // spot. Neither is still waiting, and only a wait may be ended here.
         if (state.phase !== "ending" || state.reportUnreadable) return;
-        nodes.endingDetail.textContent = providerUiState("retry_ready").message;
         nodes.leaveRoom.hidden = false;
         nodes.forceReport.hidden = false;
+        // A Skip still leaving has written what the overlay says.
+        if (!state.reportSkipped)
+          paintReportWait(
+            Boolean(roomInterviewer(roomParticipants(), state.agentIdentity)),
+          );
       }, REPORT_DELIVERY_GRACE_MS);
     }
     // Logged on the edge, not on the level: this runs for every participant
@@ -5994,6 +6026,7 @@ function updateAgentState() {
   // Audio, transcripts and startup notices still pin their sender immediately.
   if (state.initialMediaPublished) state.agentIdentity ||= agent.identity;
   setBanner("interviewer", "");
+  if (state.reportOverdue) paintReportWait(true);
   // The published attribute and the label are two different questions. The pill
   // has to say something even when the attribute is missing, so it falls back;
   // the mouth must not, because a missing attribute is not a claim of silence.
