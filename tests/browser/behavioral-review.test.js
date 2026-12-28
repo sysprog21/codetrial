@@ -9,6 +9,17 @@ import {
   mountBehavioralReview,
   starRewrite,
 } from "../../web/behavioral-review.js";
+import {
+  browserSuite,
+  FAKE_MEDIA,
+  fakeRoom,
+  gotoInterview,
+  it,
+  joinRoom,
+  openPage,
+} from "./suite.js";
+
+browserSuite({ args: FAKE_MEDIA });
 
 test("candidate transcript excludes interviewer and preserves the original candidate words", () => {
   const text = candidateTranscriptText([
@@ -264,3 +275,62 @@ test("a session with no candidate speech mounts nothing", () => {
   assert.deepEqual(inserted, []);
   assert.equal(find("#behavioral-review"), null);
 });
+
+// Through a whole interview, since the module cannot tell a coding turn from a
+// behavioral one: only the page knows which rounds the session had.
+for (const [loop, reviews] of [
+  ["coding_only", 0],
+  ["coding_behavioral", 1],
+]) {
+  it(`a ${loop} report offers ${reviews} behavioral answer reviews`, async (t) => {
+    const page = await openPage(t);
+    page.on("dialog", (dialog) => dialog.accept());
+    await fakeRoom(page);
+    await gotoInterview(page, `problem=chargeback-pair-match&loop=${loop}`);
+    await page.evaluate(() => {
+      window.LivekitClient.Room.prototype.registerTextStreamHandler = (
+        _topic,
+        handler,
+      ) => {
+        window.__transcribe = handler;
+      };
+    });
+    await joinRoom(page);
+
+    const words = "I would keep a map from amount to index.";
+    await page.evaluate(async (text) => {
+      const reader = {
+        info: {
+          id: "turn-1",
+          attributes: {
+            "lk.segment_id": "turn-1",
+            "lk.transcription_final": "true",
+          },
+        },
+        async *[Symbol.asyncIterator]() {
+          yield text;
+        },
+      };
+      await window.__transcribe(reader, { identity: "candidate" });
+    }, words);
+    // The turn has to be on the page first, or a report without the review
+    // would only say that nobody spoke.
+    await page
+      .locator("#transcript-panel .transcript-row.you", { hasText: words })
+      .waitFor({ state: "attached" });
+
+    await page.click("#end");
+    await page.evaluate(() =>
+      window.__handlers.DataReceived(
+        new TextEncoder().encode(
+          JSON.stringify({ incomplete: true, summary: "Not scored." }),
+        ),
+        { identity: "agent-fake-room", kind: "AGENT", attributes: {} },
+        undefined,
+        "report",
+      ),
+    );
+    await page.locator("#report-modal .report-actions").waitFor();
+    assert.equal(await page.locator("#behavioral-review").count(), reviews);
+  });
+}
