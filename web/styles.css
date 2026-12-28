@@ -1673,6 +1673,7 @@ p {
 /* The overlay and the textarea must agree on every metric that affects where a
    glyph lands, or the painted text drifts away from the caret. */
 #editor,
+#editor-marks,
 #editor-highlight {
   position: absolute;
   inset: 0 0 0 var(--editor-gutter);
@@ -1694,6 +1695,85 @@ p {
   pointer-events: none;
   color: var(--code-text);
   overflow: hidden;
+}
+
+/* Under the syntax colors, which stay readable: only the boxes show here. */
+#editor-marks {
+  pointer-events: none;
+  color: transparent;
+  overflow: hidden;
+}
+
+#editor-marks mark {
+  background: none;
+  color: inherit;
+  outline: 1px solid var(--code-match-outline);
+}
+
+#editor-marks .current {
+  outline-width: 3px;
+}
+
+/* Forced colors back the text of the layers above with an opaque color, so
+   the boxes go over it, in a color of the reader's own. */
+@media (forced-colors: active) {
+  #editor-marks {
+    z-index: 1;
+    forced-color-adjust: none;
+  }
+
+  #editor-marks mark {
+    outline-color: CanvasText;
+  }
+}
+
+.editor-find {
+  flex: 1 0 100%;
+  color: var(--sub);
+  font-size: var(--text-xs);
+}
+
+.editor-find > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.editor-find > div + div {
+  margin-top: 0.375rem;
+}
+
+.editor-find label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem;
+}
+
+.editor-find > :first-child label {
+  flex: 1 1 13rem;
+  max-width: 19rem;
+  padding: 0;
+}
+
+/* Holds the room of its longest text, so a count that comes and goes never
+   wraps the row and moves the editor. */
+#editor-find-status {
+  flex: 1 0 9.5rem;
+  min-height: 1lh;
+}
+
+.editor-find input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--inset-surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: inherit;
 }
 
 /* An inline box paints its line only over the font's content area, which is
@@ -1747,8 +1827,8 @@ p {
 #editor {
   resize: none;
   outline: 0;
-  /* The textarea is the only one of the three layers that scrolls; the other
-     two are driven from its scrollTop. A classic, space-consuming scrollbar
+  /* The textarea is the only one of the layers that scrolls; the others are
+     driven from its scrollTop. A classic, space-consuming scrollbar
      would shrink its content box below theirs, so its scroll range would run
      past what they can follow and the painted text would sit a line above the
      caret near the end of a long file. Wheel, keys, and the caret still scroll. */
@@ -3563,6 +3643,10 @@ body:not([data-recording]) .replay-detail > :not(header) {
     order: 1;
     flex-basis: 100%;
   }
+
+  .editor-find {
+    order: 1;
+  }
 }
 
 .editor-view-controls {
@@ -5066,6 +5150,7 @@ html:has(body.practice-page) {
 }
 
 .editor-stack.wrap #editor,
+.editor-stack.wrap #editor-marks,
 .editor-stack.wrap #editor-highlight,
 .editor-stack.wrap #editor-highlight code {
   white-space: pre-wrap;

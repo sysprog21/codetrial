@@ -384,6 +384,85 @@
               Run tests
             </button>
           </div>
+          <!-- Opened by Ctrl+F or Cmd+F in the editor. Inside the toolbar, so the
+               avatar's stage, placed under the toolbar, moves below it. The
+               tabindex is for Safari, and Firefox on macOS, where a clicked
+               button takes no focus: it stays in the panel, whose keys work. -->
+          <div
+            id="editor-find"
+            class="editor-find"
+            role="search"
+            aria-label="Find and replace in the code"
+            tabindex="-1"
+            hidden
+          >
+            <div>
+              <label
+                >Find
+                <input
+                  id="editor-find-query"
+                  type="text"
+                  autocapitalize="off"
+                  autocomplete="off"
+                  spellcheck="false"
+              /></label>
+              <label
+                >Replace with
+                <input
+                  id="editor-find-replacement"
+                  type="text"
+                  autocapitalize="off"
+                  autocomplete="off"
+                  spellcheck="false"
+              /></label>
+              <button
+                id="editor-find-replace"
+                class="font-size-button"
+                type="button"
+              >
+                Replace
+              </button>
+              <button
+                id="editor-find-replace-all"
+                class="font-size-button"
+                type="button"
+              >
+                Replace all
+              </button>
+            </div>
+            <div>
+              <button
+                id="editor-find-previous"
+                class="font-size-button"
+                type="button"
+              >
+                Previous
+              </button>
+              <button
+                id="editor-find-next"
+                class="font-size-button"
+                type="button"
+              >
+                Next
+              </button>
+              <label
+                ><input id="editor-find-case" type="checkbox" /> Match
+                case</label
+              >
+              <label
+                ><input id="editor-find-word" type="checkbox" /> Whole
+                word</label
+              >
+              <button
+                id="editor-find-close"
+                class="font-size-button"
+                type="button"
+              >
+                Close
+              </button>
+              <span id="editor-find-status" role="status"></span>
+            </div>
+          </div>
         </div>
         <!-- What Format did, between the button and the code it is about,
              where it is seen without scrolling. It blocks nothing. A failure
@@ -395,9 +474,11 @@
           role="status"
         ></p>
         <!-- The textarea stays the source of truth and keeps native editing;
-             the pre behind it only paints the colors. -->
+             the layers behind it only paint: the line numbers, the find
+             matches and the colors. -->
         <div class="editor-stack">
           <pre id="editor-lines" aria-hidden="true"></pre>
+          <pre id="editor-marks" aria-hidden="true"></pre>
           <pre id="editor-highlight" aria-hidden="true"><code></code></pre>
           <textarea
             id="editor"
@@ -407,7 +488,7 @@
             aria-autocomplete="list"
             aria-controls="editor-completions"
             aria-describedby="editor-completion-help"
-            aria-keyshortcuts="Alt+/"
+            aria-keyshortcuts="Alt+/ Control+F Meta+F"
           ></textarea>
           <ul
             id="editor-completions"
@@ -417,7 +498,8 @@
             hidden
           ></ul>
           <span id="editor-completion-help" class="visually-hidden"
-            >Complete a name with Alt+/ (Option+/ on macOS).</span
+            >Complete a name with Alt+/ (Option+/ on macOS). Find and replace
+            with Ctrl+F (Cmd+F on macOS).</span
           >
           <span
             id="editor-completion-status"

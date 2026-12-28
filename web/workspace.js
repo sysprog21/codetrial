@@ -11,7 +11,6 @@ import {
   toggleLineComment,
   isToggleCommentKeystroke,
   isFormatKeystroke,
-  shortcutKey,
   insertBracketPair,
   isBracketOpenerKeystroke,
   isBracketCloserKeystroke,
@@ -19,17 +18,19 @@ import {
   isBackspaceKeystroke,
   deleteEmptyPair,
   moveSelectedText,
+  historyKeystroke,
+  isFindKeystroke,
 } from "./editor.js";
 
 /// In rem. A fixed ladder rather than a free number, so a stored value is
 /// either one of these or ignored, and every size the page can show is one the
-/// browser check has seen keep the three editor layers in line.
+/// browser check has seen keep the editor's layers in line.
 export const EDITOR_FONT_SIZES = ["0.75", "0.875", "1", "1.125", "1.25", "1.5"];
 export const DEFAULT_EDITOR_FONT_SIZE = "0.875";
 
-/// Sets one custom property that the textarea, the highlight overlay and the
-/// gutter all read, rather than a font size on each: three writes could leave
-/// them disagreeing for a frame, or for good if one were missed, and the caret
+/// Sets one custom property that the textarea, its overlays and the gutter all
+/// read, rather than a font size on each: several writes could leave them
+/// disagreeing for a frame, or for good if one were missed, and the caret
 /// then sits apart from the glyphs it edits.
 export function applyWorkspaceFontSize(nodes, stored) {
   const size = EDITOR_FONT_SIZES.includes(stored)
@@ -72,12 +73,16 @@ export function applyWorkspaceWrap(nodes, stored) {
   nodes.editorWrapToggle?.setAttribute("aria-pressed", String(on));
 }
 
-/// The overlay and the gutter do not scroll on their own; they follow the
+/// The overlays and the gutter do not scroll on their own; they follow the
 /// textarea.
 export function syncWorkspaceScroll(nodes) {
   if (nodes.editorHighlight) {
     nodes.editorHighlight.scrollTop = nodes.editor.scrollTop;
     nodes.editorHighlight.scrollLeft = nodes.editor.scrollLeft;
+  }
+  if (nodes.editorMarks) {
+    nodes.editorMarks.scrollTop = nodes.editor.scrollTop;
+    nodes.editorMarks.scrollLeft = nodes.editor.scrollLeft;
   }
   if (nodes.editorLines) nodes.editorLines.scrollTop = nodes.editor.scrollTop;
 }
@@ -285,17 +290,16 @@ function mountControlledWorkspace(nodes, c) {
   nodes.editor.addEventListener("keydown", (event) => {
     // The input method's own keys, its Tab included, until it commits.
     if (event.isComposing || event.keyCode === 229) return;
-    const key = shortcutKey(event);
-    const historyKey =
-      (c.mac
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey) &&
-      !event.altKey &&
-      (key === "z" || (!c.mac && key === "y" && !event.shiftKey));
-    if (historyKey) {
+    const history = historyKeystroke(event, c.mac);
+    if (history) {
       event.preventDefault();
       if (!nodes.editor.disabled && !nodes.editor.readOnly)
-        c.restoreEditorHistory(key === "y" || event.shiftKey);
+        c.restoreEditorHistory(history === "redo");
+      return;
+    }
+    if (isFindKeystroke(event, c.mac)) {
+      event.preventDefault();
+      if (!event.repeat) c.openFind();
       return;
     }
     if (
@@ -312,7 +316,9 @@ function mountControlledWorkspace(nodes, c) {
     )
       c.editorHistory.breakGroup();
     if (event.key === "Escape") {
-      tabLeavesEditor = true;
+      // A repeat is of a press already counted here, or of the one that closed
+      // the find panel, which is not a press in the editor.
+      if (!event.repeat) tabLeavesEditor = true;
       return;
     }
     // A modifier's own keydown must not disarm it. Shift fires one of its own
