@@ -35,13 +35,38 @@ const assertRejectingLabels = (rows) => {
   assert.deepEqual(differ, []);
 };
 
-test("single-number-ii cancels the sign bit of a negative triplicate", () => {
+test("single-number-ii rejects shortcuts for position, width and sign", () => {
+  const triplicate = "negative triplicate";
+  const middle = "singleton between two triplicates";
+  const opposite = "singleton opposite its triplicate";
+  const allNegative = "every input negative";
+  const minimum = "most negative value once";
+
+  const endsOnly = (nums) => {
+    const sorted = [...nums].sort((a, b) => a - b);
+    return sorted[0] !== sorted[1] ? sorted[0] : sorted.at(-1);
+  };
+  // The numerator is twice the singleton. Wrapping it loses the high bit.
+  const sum32 = (nums) => nums.reduce((sum, n) => (sum + n) | 0, 0);
+  const wrappedSum = (nums) =>
+    ((Math.imul(3, sum32([...new Set(nums)])) - sum32(nums)) | 0) / 2;
+  const byMagnitude = (nums) =>
+    nums.find(
+      (n) => nums.filter((x) => Math.abs(x) === Math.abs(n)).length === 1,
+    );
+  const low16 = (nums) => (countBits(nums, 16) << 16) >> 16;
+  const strictSign = (nums) => {
+    const value = countBits(nums, 32) >>> 0;
+    return value > 2 ** 31 ? value - 2 ** 32 : value;
+  };
+
   // Three sign bits survive both OR and parity but cancel modulo three.
-  const label = "negative triplicate";
   const anyNegative = (nums) =>
     countBits(nums, 31) | (nums.some((n) => n < 0) << 31);
   const oddNegatives = (nums) =>
     countBits(nums, 31) | ((nums.filter((n) => n < 0).length & 1) << 31);
+  const oneNegative = (nums) =>
+    countBits(nums, 31) | ((nums.filter((n) => n < 0).length === 1) << 31);
 
   assertRejectingLabels([
     ["all 32 bits", (nums) => countBits(nums, 32), null],
@@ -49,9 +74,19 @@ test("single-number-ii cancels the sign bit of a negative triplicate", () => {
     [
       "bits 0 to 30 only",
       (nums) => countBits(nums, 31),
-      ["negative unique value"],
+      ["negative unique value", allNegative, minimum],
     ],
-    ["any negative input", anyNegative, [label]],
-    ["odd count of negative inputs", oddNegatives, [label]],
+    ["any negative input", anyNegative, [triplicate, middle, opposite]],
+    [
+      "odd count of negative inputs",
+      oddNegatives,
+      [triplicate, middle, opposite, allNegative],
+    ],
+    ["sort and inspect only the ends", endsOnly, [middle]],
+    ["32-bit sum before division", wrappedSum, [opposite, minimum]],
+    ["count by absolute value", byMagnitude, [opposite]],
+    ["sign-extend the low 16 bits", low16, [opposite, minimum]],
+    ["exactly one negative input", oneNegative, [allNegative]],
+    ["strict signed conversion", strictSign, [minimum]],
   ]);
 });
