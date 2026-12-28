@@ -155,7 +155,11 @@ export function mediaReadiness({
 /// grant stands but the track stopped, for example behind a privacy shutter or
 /// with the device unplugged. "no active audio track" is narrower, a grant that
 /// came back with no audio track at all; an unplugged microphone ends its
-/// track, and asking again fails as not found. Anything else is `other`.
+/// track, and asking again fails as not found. A chosen input is asked for by
+/// its exact id, so once it is gone the browser answers `OverconstrainedError`
+/// until the choice changes. That is `gone`, read from the error's name before
+/// any word of its message. Anything else is `other`.
+const GONE_DEVICE = /^OverconstrainedError\b/;
 const NO_DEVICE = /not ?found|no camera/i;
 const DENIED_DEVICE = /permission|denied|not ?allowed/i;
 const BUSY_DEVICE =
@@ -163,6 +167,7 @@ const BUSY_DEVICE =
 
 export function deviceErrorKind(error) {
   const words = String(error || "");
+  if (GONE_DEVICE.test(words)) return "gone";
   if (NO_DEVICE.test(words)) return "no_device";
   if (DENIED_DEVICE.test(words)) return "denied";
   if (BUSY_DEVICE.test(words)) return "busy";
@@ -172,11 +177,20 @@ export function deviceErrorKind(error) {
 /// The microphone counterpart of the camera advice below. It has no
 /// presentation route to offer: the microphone stays with CodeTrial for the
 /// whole interview, so the other app has to let go of it before Start.
+///
+/// `other` has no known fix, so its advice names none, here and for the camera.
 function micErrorAdvice(micError) {
-  if (deviceErrorKind(micError) === "busy") {
+  const kind = deviceErrorKind(micError);
+  if (kind === "busy") {
     return "The microphone is allowed but will not start: another app may be holding it for itself, for example a recording or call app using exclusive mode. Free it and this check picks it up again by itself.";
   }
-  return "Grant access, then test again.";
+  if (kind === "no_device")
+    return "Connect a microphone and this check picks it up by itself.";
+  if (kind === "gone")
+    return "Choose another microphone or System default and this check picks it up by itself.";
+  if (kind === "other")
+    return "The microphone could not start. This check tries again by itself.";
+  return "Grant access and this check picks it up by itself.";
 }
 
 /// "Grant access" sends a busy camera to settings that are already right. The
@@ -184,15 +198,26 @@ function micErrorAdvice(micError) {
 /// own once the camera is free; there is no button to press. Ticking the
 /// presentation box hands the camera back to the other app after Start, but
 /// it also stops the camera being watched and recorded, so the advice says so.
-/// A server that records hides that box, so there the advice stops before it.
+///
+/// A missing or refused camera has a way past it that can sit below the fold,
+/// so the advice names it. A server that records hides both that button and the
+/// presentation box, so there the advice names neither.
 function cameraErrorAdvice(cameraError, recordingEnabled) {
-  if (deviceErrorKind(cameraError) === "busy") {
+  const kind = deviceErrorKind(cameraError);
+  if (kind === "busy") {
     const free =
       "The camera is allowed but will not start: another app (for example Zoom, OBS or Teams) may be using it, or it is covered or unplugged. Free it and this check picks it up again by itself.";
     if (recordingEnabled) return free;
     return `${free} If that app needs the camera during the interview, pass this check first, then tick "I will present this interview in Google Meet", start the interview, and turn that app's video back on; CodeTrial then stops watching and recording the camera.`;
   }
-  return "Grant access, then test again.";
+  const fix =
+    kind === "no_device"
+      ? "Connect a camera and this check picks it up by itself."
+      : kind === "denied"
+        ? "Grant access and this check picks it up by itself."
+        : "The camera could not start. This check tries again by itself.";
+  if (recordingEnabled) return fix;
+  return `${fix} Or choose "Continue without camera" in the Camera step.`;
 }
 
 export function videoTrackReady(track) {

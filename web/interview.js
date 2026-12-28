@@ -1868,7 +1868,9 @@ function paintPreflight(state, hint) {
       ? `Not used (${state.cameraSkipReason}).`
       : state.steps.camera
         ? "Ready"
-        : "grant access and keep video on.",
+        : state.cameraMissing
+          ? "no camera found."
+          : "grant access and keep video on.",
   );
   nodes.audioStatus.classList.toggle(
     "critical",
@@ -2058,6 +2060,8 @@ function runAudioCheck() {
       if (hint && Date.now() >= hintUntil) hint = null;
       state.cameraSkipped = cameraSkipped;
       state.cameraSkipReason = cameraSkipReason;
+      state.cameraMissing =
+        deviceErrorKind(pool.errorOf("video")) === "no_device";
       paintPreflight(state, hint);
       nodes.cameraSkip.hidden = recordingEnabled;
       setText(
