@@ -417,6 +417,9 @@ pub struct ReportRounds {
     pub follow_up_release: super::FollowUpRelease,
     /// Derived from the retained report transcript, never editor activity.
     pub communication_evidence: super::CommunicationEvidence,
+    /// What the editor holds for the explanation phases: `Some` only for a
+    /// silent candidate at an editor, the one case whose scores it clears.
+    pub editor_explanation: Option<super::EditorExplanation>,
 }
 
 impl ReportRounds {
@@ -432,13 +435,17 @@ impl ReportRounds {
     }
 
     pub fn of(state: &super::RuntimeState) -> Self {
+        let communication_evidence = super::communication::report_communication_evidence(
+            state,
+            &super::report_transcript_lines(state),
+        );
+        let editor_explanation =
+            super::phase_judge::editor_explanation(state, communication_evidence);
         Self {
             behavioral_opened: super::BehavioralRound::of(state).opened(),
             follow_up_release: super::follow_up_release(state),
-            communication_evidence: super::communication::report_communication_evidence(
-                state,
-                &super::report_transcript_lines(state),
-            ),
+            communication_evidence,
+            editor_explanation,
         }
     }
 }
@@ -446,7 +453,9 @@ impl ReportRounds {
 /// `validate_report_candidate`, which refuses picture-only credit in coding
 /// reports and any STAR plan item when
 /// the platform never opened the behavioral round, and clears the STAR scores
-/// of the report it accepts.
+/// of the report it accepts. For a silent candidate at an editor it also clears
+/// the Repeat, Algorithm and Optimizations scores the editor gives nothing to
+/// score, and does so before validating, for the reason below.
 ///
 /// The interviewer can ask a behavioral question without the platform's
 /// transition, so the transcript can hold an answer to a round the report
@@ -458,6 +467,9 @@ impl ReportRounds {
 /// only right answer for an unopened round. Refusing it would spend a repair,
 /// and a model that kept scoring a strong out-of-turn answer would run out of
 /// repairs and leave the candidate with no report at all.
+/// The same holds for an explanation phase a silent candidate left nothing
+/// for, but a grader with nothing to cite may score it beside a null evidence
+/// note, which validation refuses, so those rows are cleared before it.
 pub fn validate_report_for_round(
     raw: &serde_json::Value,
     problem: &Problem,
@@ -466,22 +478,33 @@ pub fn validate_report_for_round(
     drawing_received: bool,
 ) -> Result<serde_json::Value, Vec<String>> {
     let judged = rounds.judged_follow_ups(problem);
-    let report = validate_report_candidate(raw, problem, judged, rounds.communication_assessed())
-        .and_then(|report| {
-            let errors = example_drawing_judgments(&report, problem, mode, drawing_received);
-            if errors.is_empty() {
-                Ok(report)
-            } else {
-                Err(errors)
-            }
-        });
+    // Scored only on what the candidate said or wrote, never on the code.
+    let cleared = rounds.editor_explanation.map(|written| {
+        let mut copy = raw.clone();
+        clear_phase_scores(&mut copy, |phase| written.leaves_unscored(phase));
+        copy
+    });
+    let report = validate_report_candidate(
+        cleared.as_ref().unwrap_or(raw),
+        problem,
+        judged,
+        rounds.communication_assessed(),
+    )
+    .and_then(|report| {
+        let errors = example_drawing_judgments(&report, problem, mode, drawing_received);
+        if errors.is_empty() {
+            Ok(report)
+        } else {
+            Err(errors)
+        }
+    });
     if rounds.behavioral_opened {
         return report;
     }
     let mut unopened = unopened_round_errors(raw);
     match report {
         Ok(mut report) if unopened.is_empty() => {
-            clear_star_scores(&mut report);
+            clear_phase_scores(&mut report, is_star);
             Ok(report)
         }
         Ok(_) => Err(unopened),
@@ -515,9 +538,9 @@ fn unopened_round_errors(raw: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-fn clear_star_scores(report: &mut serde_json::Value) {
+fn clear_phase_scores(report: &mut serde_json::Value, cleared: impl Fn(&str) -> bool) {
     for row in rows_mut(report, "/frameworkAssessment/phases") {
-        if row["phase"].as_str().is_some_and(is_star) {
+        if row["phase"].as_str().is_some_and(&cleared) {
             row["score"] = serde_json::Value::Null;
         }
     }

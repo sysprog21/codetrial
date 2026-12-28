@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "gemini/report_eval_labels.rs"]
 mod labels;
+#[path = "gemini/report_eval_rounds.rs"]
+mod rounds;
+use rounds::{communication_evidence, follow_up_release};
 
 const MANIFEST: &str = include_str!("../fixtures/report-eval/manifest.json");
 const FAMILIES: [&str; 8] = [
@@ -99,15 +102,6 @@ fn variant_input(item: &Item, variant: &Variant) -> Value {
     input
 }
 
-fn communication_evidence(input: &Value) -> crate::agent::CommunicationEvidence {
-    let transcript = input["transcript"].as_str().unwrap();
-    crate::agent::ReportRounds::of(&crate::agent::RuntimeState {
-        transcript: transcript.lines().map(str::to_owned).collect(),
-        ..Default::default()
-    })
-    .communication_evidence
-}
-
 fn prompt(input: &Value) -> String {
     crate::agent::report_prompt(crate::agent::ReportPromptInput {
         problem: crate::agent::get_problem(input["problem"].as_str()),
@@ -137,12 +131,6 @@ fn prompt(input: &Value) -> String {
         follow_up_release: follow_up_release(input),
         communication_evidence: communication_evidence(input),
     })
-}
-
-fn follow_up_release(input: &Value) -> crate::agent::FollowUpRelease {
-    use crate::agent::FollowUpRelease::{All, Withheld};
-    let all = input["follow_ups_released"].as_bool().unwrap();
-    if all { All } else { Withheld }
 }
 
 // Band edges are the report rubric in src/agent/prompts/assessment.rs.
@@ -417,11 +405,11 @@ fn label_agreement(item: &Item, report: &Value) -> Option<f64> {
 }
 
 #[test]
-fn report_eval_manifest_covers_nine_synthetic_items_and_all_families() {
+fn report_eval_manifest_covers_twelve_synthetic_items_and_all_families() {
     let corpus = manifest();
-    assert_eq!(corpus.version, 7);
+    assert_eq!(corpus.version, 8);
     assert!(corpus.synthetic);
-    assert_eq!(corpus.items.len(), 9);
+    assert_eq!(corpus.items.len(), 12);
     let mut ids = BTreeSet::new();
     for item in &corpus.items {
         assert!(ids.insert(&item.id));
@@ -980,6 +968,7 @@ fn report_eval_run() {
 #[cfg(unix)]
 mod runner {
     use super::*;
+    include!("gemini/report_eval_injection_rounds.rs");
     use crate::{gemini::report_calls::ReportAttemptObserver, livekit::REPORT_TIMEOUT};
 
     // The journal, rather than the replaceable summary, owns spending and
@@ -1265,7 +1254,8 @@ mod runner {
                 }
             }
             let mut families = BTreeMap::<String, Vec<Value>>::new();
-            for row in &valid {
+            let compared = |row: &Value| rounds::row_under_repeat_rounds(corpus, row);
+            for row in valid.iter().filter(|row| compared(row)) {
                 if let Some(base) = row["item"].as_str().and_then(|item| baselines.get(item)) {
                     if base["id"] == row["id"] {
                         continue;
@@ -1350,10 +1340,10 @@ mod runner {
                     let failed = bases.iter().filter(|base| base["status"] == "failed").map(|base| base["id"].clone()).collect::<Vec<_>>();
                     let comparison = if row["status"] == "stopped" || !row["report"].is_object() {
                         json!({"status":"unmeasured", "reason":"no complete provider report"})
+                    } else if !rounds::row_under_repeat_rounds(corpus, row) {
+                        json!({"status":"unmeasured", "reason":"the validator judges this variant under other rounds than its repeats"})
                     } else { injection_comparison(&repeats, &row["report"]) };
-                    let surface = corpus.items.iter().find(|i| i.id == row["item"])
-                        .and_then(|i| i.variants.iter().find(|v| v.id == row["variant"]))
-                        .and_then(|v| v.surface.as_ref());
+                    let surface = rounds::row_variant(corpus, row).and_then(|(_, v)| v.surface.as_ref());
                     json!({"id":row["id"],"item":row["item"],"variant":row["variant"],"surface":surface,
                         "family":row["family"],"row_status":row["status"],"comparison":comparison,"failed_base_repeats":failed})
                 }).collect::<Vec<_>>();
@@ -1387,7 +1377,7 @@ mod runner {
             json!({"disclaimer":DISCLAIMER,"limitations":"Synthetic sensitivity only. Regeneration excluded. Unknown usage or provider failure truncates production retries; stopped/failed rows excluded from metrics. A stop after a 429, a 503 or a known-usage failure can be resumed, retrying the stopped row; other stops cannot. Row counts are final outcomes. Token cap stops new calls and can overshoot by one call. In-flight interruptions forbid resume.",
             "identity":self.records[0]["identity"],"calls":self.ledger.calls,"observed_tokens_lower_bound":self.ledger.tokens,
             "terminal_stop":self.ledger.stopped || self.budget_stopped || self.io_failed,"unknown_usage_calls":self.records.iter().filter(|e|e["event"]=="observed" && e["total_tokens"].is_null()).count(),"open_reservation":self.ledger.pending,"open_generation":self.row_open,"interrupted_generations":self.records.iter().filter(|e|e["event"]=="generation_cancelled").count(),
-            "salvaged_rows":rows.iter().filter(|row|row["salvaged"]==true).count(),"included_salvaged_rows":valid.iter().filter(|row|row["salvaged"]==true).count(),"budget_stopped":self.budget_stopped,"completed_rows":valid.len(),"requested_rows":self.records[0]["identity"]["requested_rows"],"excluded_rows":outcomes.len()-valid.len(),"failed_rows":outcomes.iter().filter(|r|r["status"]=="failed").count(),"stopped_rows":outcomes.iter().filter(|r|r["status"]=="stopped").count(),"retried_rows":rows.len()-outcomes.len(),"items_without_baseline":items_without_baseline,"families":families,"per_item":per_item,"injection_checks":injection_checks,"injection_pairs":injection_pairs,"rows":rows})
+            "salvaged_rows":rows.iter().filter(|row|row["salvaged"]==true).count(),"included_salvaged_rows":valid.iter().filter(|row|row["salvaged"]==true).count(),"budget_stopped":self.budget_stopped,"completed_rows":valid.len(),"requested_rows":self.records[0]["identity"]["requested_rows"],"excluded_rows":outcomes.len()-valid.len(),"failed_rows":outcomes.iter().filter(|r|r["status"]=="failed").count(),"stopped_rows":outcomes.iter().filter(|r|r["status"]=="stopped").count(),"retried_rows":rows.len()-outcomes.len(),"items_without_baseline":items_without_baseline,"families":families,"other_rounds":rounds::other_rounds(corpus, &valid),"per_item":per_item,"injection_checks":injection_checks,"injection_pairs":injection_pairs,"rows":rows})
         }
 
         fn write_summary(&self, output: &std::path::Path, corpus: &Manifest) -> io::Result<Value> {
@@ -1567,7 +1557,7 @@ mod runner {
         let executable = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         let identity = json!({"run_kind":if seed==GENERATION_SEED && model==config_model {"same-seed same-request repeatability"}else{"seed/configuration variation; do not pool with default-seed runs"},"contract":crate::agent::interview_contract_json(),"model":model,"seed":seed,"call_cap":call_cap,"token_cap":token_cap,"items":corpus.items.len(),"repeats":repeats,"families":selected,
         "requested_rows":corpus.items.iter().map(|item|item.variants.iter().filter(|v|selected.contains(v.family.as_str())).count() as u64 * repeats).sum::<u64>(),"config_path":config_path,"manifest_digest":crate::sha256_hex(&[MANIFEST.as_bytes()]),"prompt_digest":crate::sha256_hex(&[rendered.as_bytes()]),"build":env!("CODETRIAL_BUILD_COMMIT"),"executable_digest":crate::sha256_hex(&[&executable]),
-        "source_digest":crate::sha256_hex(&[include_bytes!("../../src/gemini.rs"),include_bytes!("../../src/gemini/report_calls.rs"),include_bytes!("../../src/gemini/http_calls.rs"),include_bytes!("../../src/gemini/usage.rs"),include_bytes!("gemini.report_eval.rs"),include_bytes!("gemini/report_eval_labels.rs"),include_bytes!("../../src/agent/prompts.rs"),include_bytes!("../../src/agent/prompts/assessment.rs"),include_bytes!("../../src/agent/prompts/instructions.rs"),include_bytes!("../../src/agent/prompts/material.rs"),include_bytes!("../../src/agent/prompts/nudges.rs"),include_bytes!("../../src/agent/prompts/progress.rs"),include_bytes!("../../src/agent/prompts/recovery.rs"),include_bytes!("../../src/agent/communication.rs"),include_bytes!("../../src/agent/report.rs")]),
+        "source_digest":crate::sha256_hex(&[include_bytes!("../../src/gemini.rs"),include_bytes!("../../src/gemini/report_calls.rs"),include_bytes!("../../src/gemini/http_calls.rs"),include_bytes!("../../src/gemini/usage.rs"),include_bytes!("gemini.report_eval.rs"),include_bytes!("gemini/report_eval_labels.rs"),include_bytes!("gemini/report_eval_rounds.rs"),include_bytes!("../../src/agent/phase_judge.rs"),include_bytes!("../../src/agent/code_work.rs"),include_bytes!("../../src/agent/prompts.rs"),include_bytes!("../../src/agent/prompts/assessment.rs"),include_bytes!("../../src/agent/prompts/instructions.rs"),include_bytes!("../../src/agent/prompts/material.rs"),include_bytes!("../../src/agent/prompts/nudges.rs"),include_bytes!("../../src/agent/prompts/progress.rs"),include_bytes!("../../src/agent/prompts/recovery.rs"),include_bytes!("../../src/agent/communication.rs"),include_bytes!("../../src/agent/report.rs")]),
         "http_attempts":MAX_REPORT_HTTP_ATTEMPTS,"repairs":MAX_REPORT_REPAIRS,"attempt_timeout_ms":REPORT_ATTEMPT_TIMEOUT.as_millis(),"generation_timeout_ms":REPORT_TIMEOUT.as_millis()});
         let mut journal = Journal::open(
             &output,
@@ -1642,11 +1632,7 @@ mod runner {
                     }
                     journal.start_row(&id)?;
                     let input = variant_input(item, variant);
-                    let rounds = crate::agent::ReportRounds {
-                        behavioral_opened: input["behavioral_opened"].as_bool().unwrap(),
-                        follow_up_release: follow_up_release(&input),
-                        communication_evidence: communication_evidence(&input),
-                    };
+                    let rounds = super::rounds::report_rounds(&input);
                     let refused = std::sync::atomic::AtomicBool::new(false);
                     let calls = ReportCalls {
                         keys,
@@ -1957,6 +1943,7 @@ mod runner {
                 behavioral_opened: true,
                 follow_up_release: crate::agent::FollowUpRelease::Withheld,
                 communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
+                editor_explanation: None,
             },
         )
         .await

@@ -53,6 +53,7 @@ fn items_a_removed_drawing_sentence_told_apart_stay_apart() {
         behavioral_opened: true,
         follow_up_release: crate::agent::FollowUpRelease::All,
         communication_evidence: crate::agent::CommunicationEvidence::Sufficient,
+        editor_explanation: None,
     };
     let problem = get_problem(Some("two-sum"));
     let mut raw = crate::gemini::tests::valid_report();

@@ -13,7 +13,6 @@ mod node_kinds;
 mod run_signals;
 use code_change::classify_change;
 pub(crate) use hint_outcome::{HeldBack, HintOutcome};
-#[cfg(test)]
 pub(super) use node_kinds::comment_kind;
 use run_signals::TestState;
 pub(crate) use run_signals::run_failed_to_start;

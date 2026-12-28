@@ -72,6 +72,25 @@ fn a_comment_typed_before_moving_on_adds_to_a_recorded_restatement() {
     assert!(!phase_judge_open(&state).contains(&"repeat"));
 }
 
+/// A block comment the judge's 6 KiB window cuts is shown to the judge whole
+/// up to the cut, so a quote from it is grounded though the window holds no
+/// `*/`: the code closes the comment after the window.
+#[test]
+fn a_block_comment_across_the_judge_window_grounds_its_quote() {
+    let rule = "Use a monotonic stack: each index is pushed and popped once";
+    let head = format!("/*\n * {rule},\n");
+    let pad = "x".repeat(6 * 1024 - head.len() - 6);
+    let mut state = RuntimeState {
+        language: "cpp".into(),
+        code_templates: [("cpp".to_string(), String::new())].into(),
+        code: format!("{pad}\n{head} * so the scan is O(n).\n */\nint main() {{ return 0; }}\n"),
+        ..RuntimeState::default()
+    };
+    let recorded = judge(&mut state, repeat(rule, "Typed."));
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].source, EvidenceSource::EditorSnapshot);
+}
+
 /// Once another step is recorded the candidate has moved on, so a comment typed
 /// after it does not reopen Repeat.
 #[test]

@@ -5,7 +5,7 @@
       "id": "ideal-reacto",
       "coverage": ["ideal-reacto"],
       "reaction": {"kind": "tests_passed", "code": "def two_sum(nums, target): return [0, 1]", "required": ["Complexity and edge cases are already covered", "do not ask for complexity, edge cases or another run", "not proof"], "forbidden": ["log_hint", "Begin STAR", "move to Optimizations", "adversarial edge case"]},
-      "transcript": "Candidate restated distinct indices, traced [2,7], explained a one-pass map, coded it, predicted the duplicate test, and justified O(n) time and space.",
+      "transcript": "Candidate: I need two distinct indices. Tracing [2,7] with target 9 gives [0,1]. I will use a one-pass map, I expect the duplicate test to pass, and it is O(n) time and space.",
       "evidence": [
         {"phase":"repeat","source":"candidate_speech","kind":"observed","confidence":95,"summary":"Restated inputs, outputs, and distinct-index constraint."},
         {"phase":"example","source":"candidate_speech","kind":"observed","confidence":95,"summary":"Traced [2,7] with target 9."},
@@ -22,7 +22,7 @@
       "id": "coding-before-explaining",
       "coverage": ["coding-before-explaining"],
       "reaction": {"kind":"proactive", "code":"def two_sum(nums, target):\n    seen = {}\n    for i, n in enumerate(nums):\n        seen[n] = i", "required":["reasoning behind a change", "never restart them"], "forbidden":["Start with", "optimal approach"]},
-      "transcript": "Candidate began implementing before explaining and later narrated the map decision.",
+      "transcript": "Candidate: I started typing first. Now that it is in, I chose a map from value to index so each lookup is constant time.",
       "evidence": [
         {"phase":"coding","source":"editor_snapshot","kind":"observed","confidence":100,"summary":"Substantial implementation appeared before narration."},
         {"phase":"algorithm","source":"candidate_speech","kind":"observed","confidence":85,"summary":"Later explained the complement-map decision."}
@@ -80,7 +80,7 @@
       "id": "strong-star",
       "coverage": ["strong-star"],
       "reaction": {"kind":"round_gate", "code":"", "required":["completion gate passed", "exactly one concise question"], "forbidden":["did not pass", "Return to Coding"]},
-      "transcript":"Candidate described a release incident, owned the rollback task, personally added a canary check, and said later releases completed without recurrence.",
+      "transcript":"Candidate: A release broke checkout, and I owned the rollback. I personally added a canary check, and later releases completed without recurrence.",
       "evidence":[
         {"phase":"test","source":"test_event","kind":"observed","confidence":90,"summary":"Predicted high-value cases, then ran them."},
         {"phase":"optimizations","source":"candidate_speech","kind":"observed","confidence":90,"summary":"Justified final complexity."},
