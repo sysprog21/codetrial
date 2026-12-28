@@ -90,6 +90,58 @@
         ]
       ],
       "expected": 13
+    },
+    {
+      "label": "unsorted contract requirements",
+      "input": [
+        2,
+        0,
+        [
+          9,
+          2,
+          1
+        ],
+        [
+          10,
+          0,
+          2
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "two free contracts, larger listed last",
+      "input": [
+        2,
+        0,
+        [
+          3,
+          4
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "expected": 7
+    },
+    {
+      "label": "skipped contract becomes affordable",
+      "input": [
+        2,
+        0,
+        [
+          3,
+          9,
+          2
+        ],
+        [
+          4,
+          2,
+          0
+        ]
+      ],
+      "expected": 11
     }
   ],
   "paramNames": [
