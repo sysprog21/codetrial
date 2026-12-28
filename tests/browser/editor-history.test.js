@@ -153,6 +153,7 @@ test("starter buffer replacement through applyEditorEdit is one undoable edit", 
     pendingEditorEdit: null,
     observedEditor: before,
     applyingProgrammaticEdit: false,
+    revealCaret() {},
     clearTimeout,
     Event,
   };
