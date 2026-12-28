@@ -511,6 +511,21 @@ it("a whiteboard drawing reaches the room once it settles", async (t) => {
   assert.deepEqual(await ended(page), []);
 });
 
+it("undo after a stroke takes back the stroke and leaves the code", async (t) => {
+  const { page } = await pageFor(t);
+  await start(page);
+  await page.focus("#code");
+  await page.keyboard.type("abc");
+  const code = await page.inputValue("#code");
+  await page.locator("#task-board summary").click();
+  await drawStroke(page);
+  const undo = page.locator("#task-board [data-action=undo]");
+  assert.equal(await undo.isEnabled(), true);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await undo.isEnabled(), false);
+  assert.equal(await page.inputValue("#code"), code);
+});
+
 it("the whiteboard stops taking ink when the attempt is frozen", async (t) => {
   const { page } = await pageFor(t);
   await start(page);

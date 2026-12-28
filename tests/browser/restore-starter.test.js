@@ -49,13 +49,16 @@ const WITHOUT_EDITING_COMMAND = `document.queryCommandSupported = () => false;`;
 
 /// A page that has cleared the real preflight and joined the fake room, in a
 /// browser of its own with a fake microphone and camera.
-async function connectedPage(t, { withoutEditingCommand = false } = {}) {
+async function connectedPage(
+  t,
+  { withoutEditingCommand = false, query = "" } = {},
+) {
   const page = await (await mediaBrowser(t)).newPage();
   t.after(() => page.close());
   const watched = watch(page);
   if (withoutEditingCommand) await page.addInitScript(WITHOUT_EDITING_COMMAND);
   await fakeRoom(page);
-  await gotoInterview(page, `problem=${PROBLEM}`);
+  await gotoInterview(page, `problem=${PROBLEM}${query}`);
   await page.waitForFunction(
     () => document.querySelector("#candidate-case-input").placeholder !== "",
   );
@@ -1055,3 +1058,23 @@ for (const [index, name] of LANGUAGES.entries()) {
     assert.deepEqual(ctx.errors, []);
   });
 }
+
+it("a stroke retires the hint that undo takes the restore back", async (t) => {
+  const { page, errors } = await connectedPage(t, {
+    query: "&exampleDrawing=1",
+  });
+  const status = page.locator("#editor-restore-status");
+  await page.locator("#editor").click();
+  await page.keyboard.type("x");
+  await page.locator("#editor-restore-starter").click();
+  assert.match(await status.textContent(), /undoes this/);
+  await page.locator("#example-board > summary").click();
+  const canvas = page.locator("#example-board canvas").first();
+  await canvas.click({ position: { x: 60, y: 30 } });
+  assert.equal(await status.textContent(), "");
+  const undo = page.locator("#example-board [data-action=undo]");
+  assert.equal(await undo.isEnabled(), true);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await undo.isEnabled(), false);
+  assert.deepEqual(errors, []);
+});

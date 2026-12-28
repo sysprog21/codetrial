@@ -2206,3 +2206,154 @@ it("a refused stroke on a full Example drawing is announced every time", async (
   // The line also carries sync messages, which the plan must leave alone.
   await exerciseLimitAnnouncement(page, { sharedStatus: true });
 });
+
+/// The board beside a text editor, "abc" typed into it, with real pointers.
+async function openBesideEditor(t) {
+  const page = await openShapeBoard(t);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      "afterbegin",
+      "<textarea></textarea><input type=checkbox /><input type=range /><dialog></dialog>",
+    );
+    // The interview's editor undoes from its own keydown handler.
+    window.editorUndos = 0;
+    document.querySelector("textarea").addEventListener("keydown", (event) => {
+      if (event.key === "z") window.editorUndos++;
+    });
+  });
+  const editor = page.locator("body > textarea");
+  await editor.click();
+  await page.keyboard.type("abc");
+  const stroke = async (y) => {
+    await moveBoardPointer(page, 200, y);
+    await page.mouse.down();
+    await moveBoardPointer(page, 600, y);
+    await page.mouse.up();
+  };
+  const undone = () =>
+    page.evaluate(() => window.ops.filter(({ op }) => op === "undo").length);
+  return { page, editor, stroke, undone };
+}
+
+it("the undo chord follows the last edit between the drawing and the code", async (t) => {
+  const { page, editor, stroke, undone } = await openBesideEditor(t);
+  for (const y of [200, 400, 600]) await stroke(y);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await undone(), 1);
+  // A held chord takes back one stroke, and an empty history still keeps the
+  // chord away from the code.
+  await page.keyboard.down("ControlOrMeta");
+  await page.keyboard.down("z");
+  await page.keyboard.down("z");
+  await page.keyboard.up("z");
+  assert.equal(await undone(), 2);
+  await page.keyboard.press("z");
+  await page.keyboard.press("z");
+  await page.keyboard.up("ControlOrMeta");
+  assert.equal(await undone(), 3);
+  assert.equal(await editor.inputValue(), "abc");
+  assert.equal(await page.evaluate(() => window.editorUndos), 0);
+
+  await stroke(200);
+  await page.keyboard.type("z");
+  assert.equal(await editor.inputValue(), "abcz");
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.notEqual(await editor.inputValue(), "abcz");
+  assert.equal(await undone(), 3);
+  // Opening the board or picking a tool edits nothing, so it takes nothing.
+  await page.keyboard.type("d");
+  await page.locator("summary").click();
+  await page.locator("summary").click();
+  await page.locator("[data-tool=line]").click();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await undone(), 3);
+});
+
+it("only returning to the code gives it the undo chord back", async (t) => {
+  const { page, editor, stroke, undone } = await openBesideEditor(t);
+  const checkbox = page.locator("[type=checkbox]");
+  const stays = [
+    () => checkbox.click(),
+    () => page.locator("[type=range]").click(),
+    // Focus from nowhere is what the window coming back reports.
+    () => editor.evaluate((node) => (node.blur(), node.focus())),
+    async () => {
+      await page.locator("[data-tool=text]").click();
+      await stroke(400);
+      await page.keyboard.press("Escape");
+      await page.locator("[data-tool=pen]").click();
+      await checkbox.click();
+    },
+  ];
+  for (const [index, stay] of stays.entries()) {
+    await editor.focus();
+    await stroke(200);
+    await stay();
+    const code = await editor.inputValue();
+    await page.keyboard.press("ControlOrMeta+z");
+    assert.equal(await editor.inputValue(), code, String(stay));
+    assert.equal(await undone(), index + 1, String(stay));
+  }
+  for (const goBack of [
+    () => editor.click(),
+    async () => (await checkbox.focus(), await editor.focus()),
+  ]) {
+    await editor.focus();
+    await page.keyboard.type("d");
+    const code = await editor.inputValue();
+    await stroke(200);
+    await goBack();
+    await page.keyboard.press("ControlOrMeta+z");
+    assert.notEqual(await editor.inputValue(), code);
+    assert.equal(await undone(), stays.length);
+  }
+});
+
+it("the undo chord is kept from a stroke in progress, a text draft, a dialog, a closed or locked board", async (t) => {
+  const { page, editor, undone } = await openBesideEditor(t);
+  await moveBoardPointer(page, 200, 400);
+  await page.mouse.down();
+  await moveBoardPointer(page, 600, 400);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await editor.inputValue(), "abc");
+  // Typed mid-stroke, but the stroke is what ended last.
+  await page.keyboard.type("d");
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => window.ops.length), 1);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await editor.inputValue(), "abcd");
+  assert.equal(await undone(), 1);
+
+  const taken = (init = {}, selector = "body > textarea") =>
+    page.locator(selector).evaluate((node, init) => {
+      const mac = /Mac/.test(navigator.platform);
+      const base = { key: "z", bubbles: true, cancelable: true };
+      const chord = { ...base, ctrlKey: !mac, metaKey: mac, ...init };
+      return !node.dispatchEvent(new KeyboardEvent("keydown", chord));
+    }, init);
+  for (const init of [
+    { shiftKey: true },
+    { altKey: true },
+    { ctrlKey: true, metaKey: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { key: "y" },
+  ])
+    assert.equal(await taken(init), false, JSON.stringify(init));
+  assert.equal(await taken({}, ".board-text-input"), false);
+  assert.equal(await taken({}, "dialog"), false);
+  await page.evaluate(() => (window.locked = true));
+  assert.equal(await taken(), false);
+  await page.evaluate(() => (window.locked = false));
+  await page.evaluate(() => (document.body.inert = true));
+  assert.equal(await taken(), false);
+  await page.evaluate(() => (document.body.inert = false));
+  await page.locator("summary").click();
+  assert.equal(await taken(), false);
+  await page.locator("summary").click();
+  assert.equal(await undone(), 1);
+  // A non-Latin layout reports its own letter for the Z key.
+  assert.equal(await taken({ key: "\u03b6", code: "KeyZ" }), true);
+  const labelled = page.locator("[aria-keyshortcuts$='+Z']");
+  assert.equal(await labelled.getAttribute("data-action"), "undo");
+});
