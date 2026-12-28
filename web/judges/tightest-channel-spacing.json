@@ -69,6 +69,20 @@
         ]
       ],
       "expected": 2
+    },
+    {
+      "label": "zero with its successor three levels down",
+      "input": [
+        [
+          0,
+          null,
+          100000,
+          50000,
+          null,
+          20000
+        ]
+      ],
+      "expected": 20000
     }
   ],
   "paramNames": [

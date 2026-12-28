@@ -929,6 +929,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "minimum-absolute-difference-in-bst",
             "minimum not parent child",
         ),
+        (
+            "minimum-absolute-difference-in-bst",
+            "zero with its successor three levels down",
+        ),
         ("kth-smallest-element-in-a-bst", "left skew middle"),
         (
             "validate-binary-search-tree",
