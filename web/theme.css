@@ -309,3 +309,25 @@ body {
     --shadow-cta: 0 6px 16px rgb(116 76 230 / 28%);
   }
 }
+
+/* A printed report is ink on paper. The interview and replay pages are dark
+   only, and a browser prints without backgrounds by default, which leaves
+   their pale text on white. The values are the lobby's light ones, on the card
+   rather than on :root, so a deployment's dark overrides cannot reach paper. */
+@media print {
+  .report-card {
+    color-scheme: light;
+    --page: #f6f6f9;
+    --surface: #ffffff;
+    --ink: #171d2d;
+    --sub: #4f5b73;
+    --muted: #5f6b84;
+    --hairline: #e3e5ec;
+    --accent: #6e2bf0;
+    --accent-ink: #5520c4;
+    --good: #137b56;
+    --critical: #c52d43;
+    --step-surface: var(--page);
+    --inset-surface: var(--page);
+  }
+}
