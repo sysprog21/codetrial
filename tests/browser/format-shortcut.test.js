@@ -894,7 +894,7 @@ it("an edit undone while Ruff loads keeps its redo and drops the result", async 
   const { page, errors } = await interviewPage(t, { prepare: hold.prepare });
   const original = "x  =  1\n";
   await startHeldPythonFormat(page, original, original.length);
-  await page.keyboard.type("#x");
+  await page.keyboard.insertText("#x");
   await page.keyboard.press("ControlOrMeta+Z");
   assert.equal(await buffer(page), original);
   hold.release();

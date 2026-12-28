@@ -2176,7 +2176,6 @@ for (const outcome of [
         page.waitForRequest(
           (request) =>
             request.isNavigationRequest() && request.url() === `${base}/`,
-          { timeout: 5_000 },
         ),
         page.locator("#audio-check-leave").click(),
       ]);

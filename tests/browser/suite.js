@@ -14,6 +14,7 @@ import {
   launchChromium,
   startStaticServer,
 } from "./source.js";
+import { withBackstop } from "./wait.js";
 
 export let browser = null;
 export let server = null;
@@ -50,19 +51,34 @@ export function browserSuite({ args = [], ...serving } = {}) {
   });
 }
 
+/// Three times the slowest test on a CI runner, and below the file limit in
+/// scripts/test.sh, which ends the file without naming the test that hung.
+const TEST_TIMEOUT_MS = 180_000;
+
+/// Bounds every `t.after` hook. Node reports a test only once its hooks end,
+/// so a page that never closes would hide the test's name and its own error.
+export function boundCleanup(t) {
+  const after = t.after.bind(t);
+  t.after = (hook, ...rest) =>
+    after(async (...args) => withBackstop(hook(...args), "cleanup"), ...rest);
+}
+
 /// A test that needs the browser, skipped where Chromium is missing; node's
 /// own `test` beside it is for one that does not. Same arguments as `test`.
 export function it(name, ...rest) {
   const body = rest.pop();
-  test(name, ...rest, (t) =>
-    browser ? body(t) : t.skip("playwright chromium unavailable"),
-  );
+  test(name, { timeout: TEST_TIMEOUT_MS, ...rest[0] }, (t) => {
+    if (!browser) return t.skip("playwright chromium unavailable");
+    boundCleanup(t);
+    return body(t);
+  });
 }
 
 /// A page of the suite's browser, closed when the test ends, passed or not.
+/// Bounded here too, since `it` does not reach the context of a subtest.
 export async function openPage(t, options) {
   const page = await browser.newPage(options);
-  t.after(() => page.close());
+  t.after(() => withBackstop(page.close(), "the page to close"));
   return page;
 }
 
