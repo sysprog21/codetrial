@@ -45,6 +45,7 @@ AREAS = [
     ("src/dispatch.rs", "area: livekit"),
     ("src/token.rs", "area: livekit"),
     ("src/web/token.rs", "area: livekit"),
+    ("vendor/tauri-plugin-single-instance/", "area: desktop"),
     ("vendor/", "area: livekit"),
     ("src/recording/", "area: recording"),
     ("src/peer_audio/", "area: recording"),

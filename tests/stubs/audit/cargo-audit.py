@@ -10,7 +10,7 @@ db = Path(args[args.index("--db") + 1])
 with open(os.environ["AUDIT_CALLS"], "a") as log:
     log.write(json.dumps(args[1:]) + "\n")
 if "--no-fetch" not in args:
-    db.mkdir()
+    db.mkdir(exist_ok=True)
     subprocess.run(["git", "init", "--quiet", str(db)], check=True)
     subprocess.run(
         [

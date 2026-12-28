@@ -40,5 +40,11 @@ tauri-plugin-single-instance = "=2.5.5"
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 
+# The registry's plugin only accepts zbus 5, which has no fix for
+# RUSTSEC-2026-0724. vendor/tauri-plugin-single-instance/README.md says what
+# changed and when to delete it.
+[patch.crates-io]
+tauri-plugin-single-instance = { path = "../vendor/tauri-plugin-single-instance" }
+
 [profile.release]
 strip = "symbols"

@@ -5,18 +5,19 @@
 # `desktop-latest` release, as check.yml's `build` does for `latest`, and a
 # `desktop-v*` tag cuts a versioned one. The CLI's `latest` is untouched.
 #
-# Pull requests run it only when the desktop app itself changed, because each
-# leg builds the server in release mode as well as the app around it. A change
-# to the server's side of the launch contract is still caught on Linux: the
-# check job's Rust lane compiles and tests desktop/ on every run. A push to
-# main skips only documentation, since the server inside every installer is
-# built from that commit.
+# Pull requests run it only when the desktop app or the plugin it patches
+# changed, because each leg builds the server in release mode as well as the app
+# around it. A change to the server's side of the launch contract is still
+# caught on Linux: the check job's Rust lane compiles and tests desktop/ on
+# every run. A push to main skips only documentation, since the server inside
+# every installer is built from that commit.
 name: desktop
 
 on:
   pull_request:
     paths:
       - desktop/**
+      - vendor/tauri-plugin-single-instance/**
       - scripts/desktop-smoke.sh
       - .github/workflows/desktop.yml
   push:
