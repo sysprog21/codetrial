@@ -443,6 +443,108 @@ fn pool_health_lines_name_exhausted_and_refused_projects() {
     );
 }
 
+fn verdicts<const N: usize>(named: [(&str, ProviderVerdict); N]) -> Vec<(String, ProviderVerdict)> {
+    named.map(|(id, verdict)| (id.to_string(), verdict)).into()
+}
+
+/// A probe that settled nothing still admits interviews, so nothing but this
+/// line tells the operator that LiveKit was never heard from.
+#[test]
+fn a_pool_health_line_does_not_vouch_for_an_unconfirmed_project() {
+    let silent = ("primary", ProviderVerdict::Unconfirmed(None));
+    let odd = ProviderVerdict::Unconfirmed(Some(StatusCode::NOT_FOUND));
+    assert_eq!(
+        pool_health_line(&verdicts([silent, ("eu", odd)]), 3),
+        "livekit quota: could not confirm primary: no answer, eu: unexpected answer (404); \
+         interviews will still be tried, so check LIVEKIT_URL and the network if they fail"
+    );
+    assert_eq!(
+        pool_health_line(
+            &verdicts([silent, ("spent", ProviderVerdict::OutOfMinutes)]),
+            3
+        ),
+        "livekit quota: 1 of 3 project(s) available; unavailable: spent: out of connection minutes; \
+         could not confirm primary: no answer; interviews will still be tried, \
+         so check LIVEKIT_URL and the network if they fail"
+    );
+}
+
+/// Only a success answers the quota question. Every other failure that is not
+/// a refusal stays in rotation, so an outage turns no interview away.
+#[tokio::test]
+async fn a_probe_without_a_usable_answer_admits_but_does_not_confirm() {
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_url = format!("ws://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let (missing_url, server) = quota_stub(StatusCode::NOT_FOUND).await;
+    // Another site at that address, whose login page answers 200.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let elsewhere_url = format!("ws://{}", listener.local_addr().unwrap());
+    let login = || async { axum::response::Redirect::temporary("/login") };
+    let app = axum::Router::new()
+        .route("/rtc/validate", axum::routing::get(login))
+        .fallback(|| async { "Sign in" });
+    let elsewhere = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut config = config_with(&["closed", "missing", "malformed", "elsewhere"]);
+    config.pool.providers[0].url = closed_url;
+    config.pool.providers[1].url = missing_url;
+    config.pool.providers[2].url = "not a url".to_string();
+    config.pool.providers[3].url = elsewhere_url;
+    let probed = ProviderQuota::new(true).refresh_all(&config.pool).await;
+    let missing = ProviderVerdict::Unconfirmed(Some(StatusCode::NOT_FOUND));
+    let redirected = ProviderVerdict::Unconfirmed(Some(StatusCode::TEMPORARY_REDIRECT));
+    assert_eq!(
+        probed,
+        verdicts([
+            ("closed", ProviderVerdict::Unconfirmed(None)),
+            ("missing", missing),
+            ("malformed", ProviderVerdict::Unconfirmed(None)),
+            ("elsewhere", redirected),
+        ])
+    );
+    assert!(unavailable_projects(&probed).is_empty(), "all are admitted");
+
+    server.abort();
+    elsewhere.abort();
+}
+
+/// A probe that settled nothing is news only where it changes admission, which
+/// it does after a refusal and not on a network blip.
+#[test]
+fn an_unconfirmed_verdict_is_reported_only_when_admission_moves() {
+    let pool = |primary, eu| verdicts([("primary", primary), ("eu", eu)]);
+    let silent = ProviderVerdict::Unconfirmed(None);
+    let (up, spent) = (ProviderVerdict::Available, ProviderVerdict::OutOfMinutes);
+    for (previous, current) in [
+        (pool(up, up), pool(silent, up)),
+        (pool(silent, silent), pool(up, silent)),
+        (pool(spent, silent), pool(spent, up)),
+    ] {
+        assert_eq!(quota_change_line(&previous, &current), None, "{current:?}");
+    }
+    assert_eq!(
+        quota_change_line(&pool(spent, up), &pool(up, silent)).as_deref(),
+        Some(
+            "livekit quota: none now unavailable; could not confirm eu: no answer; interviews \
+             will still be tried, so check LIVEKIT_URL and the network if they fail"
+        )
+    );
+    assert_eq!(
+        quota_change_line(&pool(spent, spent), &pool(spent, silent)).as_deref(),
+        Some(
+            "livekit quota: now unavailable: primary: out of connection minutes; could not \
+             confirm eu: no answer; interviews will still be tried, so check LIVEKIT_URL and \
+             the network if they fail"
+        )
+    );
+    assert_eq!(
+        quota_change_line(&pool(up, silent), &pool(up, up)).as_deref(),
+        Some("livekit quota: every project can take connections now"),
+        "the first answer since startup"
+    );
+}
+
 /// The refresher prints only on a change, so "did anything move" is the
 /// whole decision.
 #[test]
@@ -461,7 +563,7 @@ fn a_verdict_that_did_not_move_prints_nothing() {
     );
     assert_eq!(
         quota_change_line(&spent, &[]).as_deref(),
-        Some("livekit quota: every project can take connections again"),
+        Some("livekit quota: every project can take connections now"),
         "recovery is the line an operator is waiting for"
     );
     assert_eq!(

@@ -11,7 +11,10 @@ names the project and status without printing credentials. Startup rotation
 summaries show provider ids and endpoint authorities (host and optional port);
 provider debug output shows the host. Neither prints URL userinfo, paths, query
 strings or fragments. Replacing a configured
-credential takes effect after restarting the server.
+credential takes effect after restarting the server. A probe that gets no
+answer, or a failure status other than those three, leaves the project in
+rotation. The startup `livekit quota:` line names such a project as unconfirmed;
+later lines do so only when the list of unavailable projects changes.
 
 ## Adding a project
 
