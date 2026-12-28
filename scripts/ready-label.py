@@ -66,10 +66,14 @@ from gh_read import gh, read, repositories  # noqa: E402
 
 LABEL = "ready for maintainer review"
 
+# Ten pull requests a page: GitHub answers 502, 504 or a cut-off body to a
+# GraphQL request still running after about ten seconds. With 57 or 58
+# open, a page of 50 failed 10 of 10 reads in Actions, each after about 11 s
+# (2026-12-27); pages of ten took 1.1 to 4.7 s and failed none of 10.
 QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: 50, after: $endCursor) {
+    pullRequests(states: OPEN, first: 10, after: $endCursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number isDraft mergeable headRefOid author { login }
