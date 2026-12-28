@@ -152,12 +152,12 @@ export function resultsMarkup(
       body: `${statusMarkup}<p class="critical small"><strong>Couldn't run your code</strong></p><pre>${compilerDiagnosticMarkup(summary.setupError, diagnosticContext)}</pre>${diagnosticContext === null ? "" : '<p class="muted small" role="status" aria-live="polite" data-diagnostic-navigation-status></p>'}`,
     };
   }
+  // `pass === null` is a candidate case with no expectation, so it is an
+  // output to read rather than a result to judge. Named once: the places that
+  // used to re-derive it had to agree on what null meant.
+  const observed = (item) => item.pass === null;
   const caseMarkup = (item) => {
     const passed = item.pass === true;
-    // `pass === null` is a candidate case with no expectation, so it is an
-    // output to read rather than a result to judge. Named once: the three
-    // places that used to re-derive it had to agree on what null meant.
-    const observed = item.pass === null;
     const input =
       item.input === undefined ? "" : `input ${escapeHtml(item.input)}\n`;
     // Only a case that did not pass shows it, and most cases pass.
@@ -165,7 +165,7 @@ export function resultsMarkup(
       ? ""
       : item.error
         ? `${input}${escapeHtml(item.error)}`
-        : observed
+        : observed(item)
           ? `${input}got ${escapeHtml(item.got)}`
           : `${input}expected ${escapeHtml(item.expected)}\ngot ${escapeHtml(item.got)}`;
     // What the answer printed while the case ran. A passing case keeps it
@@ -182,7 +182,7 @@ export function resultsMarkup(
       : "";
     return `
       <li>
-        <div><span class="${passed ? "good" : "critical"}">${observed ? "OUTPUT" : passed ? "OK" : "FAIL"}</span> ${escapeHtml(item.label)} <span>${escapeHtml(item.timeMs)}ms</span></div>
+        <div><span class="${passed ? "good" : "critical"}">${observed(item) ? "OUTPUT" : passed ? "OK" : "FAIL"}</span> ${escapeHtml(item.label)} <span>${escapeHtml(item.timeMs)}ms</span></div>
         ${
           passed
             ? printed
@@ -197,6 +197,12 @@ export function resultsMarkup(
     (item) => !hidePassed || item.pass !== true,
   );
   const hiddenCount = summary.cases.length - visibleCases.length;
+  // The total above is the judge's alone, so it reads as a clean run while a
+  // case the candidate added fails further down the panel.
+  const judgedOwn = summary.cases.filter(
+    (item) => item.candidate && !observed(item),
+  );
+  const ownPassed = judgedOwn.filter((item) => item.pass === true).length;
   const judgeCases = visibleCases
     .filter((item) => !item.candidate)
     .map(caseMarkup)
@@ -210,6 +216,7 @@ export function resultsMarkup(
     body: `
     ${statusMarkup}
     <p class="${summary.passed === summary.total ? "good" : "critical"} small"><strong>${summary.passed}/${summary.total} test cases passed</strong></p>
+    ${ownPassed < judgedOwn.length ? `<p class="critical small"><strong>Your cases: ${ownPassed}/${judgedOwn.length} passed</strong></p>` : ""}
     ${hiddenCount ? `<p class="muted small">${hiddenCount} passed test${hiddenCount === 1 ? "" : "s"} hidden</p>` : ""}
     ${judgeCases ? `<ul class="result-list">${judgeCases}</ul>` : ""}
     ${candidateCases ? `<h3>Your cases</h3><ul class="result-list">${candidateCases}</ul>` : ""}

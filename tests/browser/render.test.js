@@ -1127,6 +1127,49 @@ test("the filter counts hidden rows and omits its notice when none are hidden", 
   );
 });
 
+test("a failing case of the candidate's own shows beside a full judge score", () => {
+  const judge = { label: "judge", pass: true, timeMs: 1 };
+  const own = (pass) => ({ label: "own", pass, candidate: true, timeMs: 1 });
+  const render = (cases, hidePassed) =>
+    resultsMarkup(
+      {
+        passed: cases.filter((item) => !item.candidate && item.pass).length,
+        total: 1,
+        cases,
+      },
+      "done",
+      hidePassed,
+    );
+
+  // The observation has no expected answer, so it is in neither number.
+  const failing = [judge, own(true), own(false), own(null)];
+  for (const hidePassed of [false, true]) {
+    const { label, body } = render(failing, hidePassed);
+    assert.equal(label, "Test results · 1/1");
+    assert.match(body, /1\/1 test cases passed/);
+    assert.match(
+      body,
+      /<p class="critical small"><strong>Your cases: 1\/2 passed<\/strong><\/p>/,
+    );
+    assert.ok(body.indexOf("Your cases: 1/2") < body.indexOf("<ul"));
+  }
+  // A sole case that threw still counts, whatever the judge's cases did.
+  assert.match(
+    render([
+      { ...judge, pass: false },
+      { ...own(false), error: "boom" },
+    ]).body,
+    /Your cases: 0\/1 passed/,
+  );
+  for (const cases of [
+    [judge],
+    [judge, own(true)],
+    [judge, own(null)],
+    [{ ...judge, pass: false }, own(true)],
+  ])
+    assert.doesNotMatch(render(cases).body, /Your cases:/);
+});
+
 test("only a strict pass hides details and observed cases remain output", () => {
   const { body } = resultsMarkup({
     passed: 1,
