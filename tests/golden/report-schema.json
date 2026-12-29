@@ -69,6 +69,49 @@
       "nullable": true,
       "type": "INTEGER"
     },
+    "conceptChecks": {
+      "items": {
+        "properties": {
+          "concept": {
+            "type": "STRING"
+          },
+          "said": {
+            "description": "The candidate's spoken words that define this concept, copied word for word without the rest of the turn; null when they only wrote about it.",
+            "nullable": true,
+            "type": "STRING"
+          },
+          "verdict": {
+            "enum": [
+              "true",
+              "corrected",
+              "false"
+            ],
+            "type": "STRING"
+          },
+          "wrote": {
+            "description": "The part that mentions this concept of the candidate's own code comment, never one that came with the starter code, or of their writing on the board, copied word for word; null only when neither mentions it.",
+            "nullable": true,
+            "type": "STRING"
+          }
+        },
+        "propertyOrdering": [
+          "concept",
+          "said",
+          "wrote",
+          "verdict"
+        ],
+        "required": [
+          "concept",
+          "said",
+          "wrote",
+          "verdict"
+        ],
+        "type": "OBJECT"
+      },
+      "maxItems": 8,
+      "minItems": 0,
+      "type": "ARRAY"
+    },
     "decision": {
       "enum": [
         "HIRE",
@@ -257,6 +300,7 @@
     }
   },
   "propertyOrdering": [
+    "conceptChecks",
     "codingScore",
     "communicationScore",
     "decision",
@@ -268,6 +312,7 @@
     "followUps"
   ],
   "required": [
+    "conceptChecks",
     "codingScore",
     "communicationScore",
     "decision",

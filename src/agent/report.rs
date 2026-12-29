@@ -131,6 +131,18 @@ pub fn fallback_report(hints_used: u32, note: &str) -> serde_json::Value {
     })
 }
 
+/// The most strengths or improvements a feedback list may hold.
+pub(crate) const MAX_FEEDBACK_ITEMS: usize = 4;
+
+/// The most characters a strength or improvement may hold.
+pub(crate) const MAX_FEEDBACK_ITEM_CHARS: usize = 400;
+
+/// One plan entry per improvement, coding and communication together.
+const MAX_PLAN_ITEMS: usize = 2 * MAX_FEEDBACK_ITEMS;
+
+/// The most concepts the grader's notes may hold.
+pub(crate) const MAX_CONCEPT_CHECKS: usize = 8;
+
 pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value {
     // `responseSchema` accepts only Gemini's OpenAPI subset, which has no
     // `additionalProperties`: sending it fails the whole call with a 400 naming
@@ -139,7 +151,7 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
     // field` arm of `validate_report_candidate`. Array and numeric bounds are
     // in the subset and are still sent.
     let text = || serde_json::json!({ "type": "STRING" });
-    let strings = |min: u32, max: u32| {
+    let strings = |min: usize, max: usize| {
         serde_json::json!({
             "type": "ARRAY", "minItems": min, "maxItems": max,
             "items": { "type": "STRING" }
@@ -148,10 +160,14 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
     let coding_feedback = serde_json::json!({
         "type": "OBJECT",
         "propertyOrdering": ["strengths", "improvements"],
-        "properties": { "strengths": strings(2, 4), "improvements": strings(2, 4) },
+        "properties": { "strengths": strings(2, MAX_FEEDBACK_ITEMS), "improvements": strings(2, MAX_FEEDBACK_ITEMS) },
         "required": ["strengths", "improvements"]
     });
-    let communication_max = if communication_assessed { 4 } else { 0 };
+    let communication_max = if communication_assessed {
+        MAX_FEEDBACK_ITEMS
+    } else {
+        0
+    };
     let communication_feedback = serde_json::json!({
         "type": "OBJECT",
         "propertyOrdering": ["strengths", "improvements"],
@@ -192,6 +208,25 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
         },
         "required": ["phase", "evidence", "score"]
     });
+
+    // Written before any feedback: without a line for what the candidate wrote,
+    // the grader reports a false definition they corrected in writing.
+    let concept_check = serde_json::json!({
+        "type": "OBJECT", "propertyOrdering": ["concept", "said", "wrote", "verdict"],
+        "properties": {
+            "concept": text(),
+            "said": {
+                "type": "STRING", "nullable": true,
+                "description": "The candidate's spoken words that define this concept, copied word for word without the rest of the turn; null when they only wrote about it."
+            },
+            "wrote": {
+                "type": "STRING", "nullable": true,
+                "description": "The part that mentions this concept of the candidate's own code comment, never one that came with the starter code, or of their writing on the board, copied word for word; null only when neither mentions it."
+            },
+            "verdict": { "type": "STRING", "enum": ["true", "corrected", "false"] }
+        },
+        "required": ["concept", "said", "wrote", "verdict"]
+    });
     let follow_up = serde_json::json!({
         "type": "OBJECT", "propertyOrdering": ["index", "raised", "assessment"],
         "properties": {
@@ -203,13 +238,14 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
     });
     serde_json::json!({
         "type": "OBJECT",
-        "propertyOrdering": ["codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"],
+        "propertyOrdering": ["conceptChecks", "codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"],
         "properties": {
+            "conceptChecks": { "type": "ARRAY", "minItems": 0, "maxItems": MAX_CONCEPT_CHECKS, "items": concept_check },
             "codingScore": { "type": "INTEGER", "minimum": 0, "maximum": 100 },
             "communicationScore": { "type": "INTEGER", "minimum": 0, "maximum": 100, "nullable": true },
             "decision": { "type": "STRING", "enum": ["HIRE", "NO_HIRE"] },
             "summary": text(), "codingFeedback": coding_feedback, "communicationFeedback": communication_feedback,
-            "improvementPlan": { "type": "ARRAY", "minItems": 0, "maxItems": 8, "items": plan },
+            "improvementPlan": { "type": "ARRAY", "minItems": 0, "maxItems": MAX_PLAN_ITEMS, "items": plan },
             "frameworkAssessment": {
                 "type": "OBJECT", "propertyOrdering": ["rubricVersion", "phases"],
                 "properties": {
@@ -229,7 +265,7 @@ pub fn report_response_schema(communication_assessed: bool) -> serde_json::Value
             },
             "followUps": { "type": "ARRAY", "minItems": 0, "maxItems": MAX_FOLLOW_UPS, "items": follow_up }
         },
-        "required": ["codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"]
+        "required": ["conceptChecks", "codingScore", "communicationScore", "decision", "summary", "codingFeedback", "communicationFeedback", "improvementPlan", "frameworkAssessment", "followUps"]
     })
 }
 
@@ -251,7 +287,11 @@ fn validate_report_candidate(
     judged: usize,
     communication_assessed: bool,
 ) -> Result<serde_json::Value, Vec<String>> {
-    let snapped = snap_plan_weaknesses(raw);
+    let mut snapped = snap_plan_weaknesses(raw);
+    if let Some(report) = snapped.as_object_mut() {
+        // The grader's working notes, never part of a report.
+        report.remove("conceptChecks");
+    }
     let raw = &snapped;
     let mut errors = Vec::new();
     let Some(object) = raw.as_object() else {
@@ -359,6 +399,24 @@ fn validate_report_candidate(
             serde_json::Value::Array(follow_ups.into_iter().map(|(_, entry)| entry).collect());
     }
     Ok(report)
+}
+
+/// How many definitions a response's notes call false and its coding list does
+/// not correct, out of as many as that list can hold. `None` when it is none.
+pub(crate) fn uncorrected_definitions(raw: &serde_json::Value) -> Option<usize> {
+    let count = |items: &serde_json::Value, wanted: fn(&serde_json::Value) -> bool| {
+        let items = items.as_array().map_or(&[][..], Vec::as_slice);
+        items.iter().filter(|item| wanted(item)).count()
+    };
+    let held =
+        count(&raw["conceptChecks"], |check| check["verdict"] == "false").min(MAX_FEEDBACK_ITEMS);
+    let corrected = count(&raw["codingFeedback"]["improvements"], |item| {
+        item.as_str().is_some_and(|text| {
+            (text.starts_with("You said") || text.starts_with("You wrote"))
+                && text.contains("which is false")
+        })
+    });
+    held.checked_sub(corrected).filter(|count| *count != 0)
 }
 
 /// The follow-ups the brief numbered, judged at most once each, and never
@@ -1078,8 +1136,16 @@ impl Fields<'_> {
             errors: self.errors,
         };
         fields.exact_keys(&["strengths", "improvements"], &[]);
-        fields.strings("strengths", (min, 4), 400);
-        fields.strings("improvements", (min, 4), 400);
+        fields.strings(
+            "strengths",
+            (min, MAX_FEEDBACK_ITEMS),
+            MAX_FEEDBACK_ITEM_CHARS,
+        );
+        fields.strings(
+            "improvements",
+            (min, MAX_FEEDBACK_ITEMS),
+            MAX_FEEDBACK_ITEM_CHARS,
+        );
     }
 }
 
@@ -1110,11 +1176,13 @@ fn validate_improvement_plan(
         errors.push("$.improvementPlan: expected array".to_string());
         return;
     };
-    if items.len() > 8 {
-        errors.push("$.improvementPlan: expected at most 8 items".to_string());
+    if items.len() > MAX_PLAN_ITEMS {
+        errors.push(format!(
+            "$.improvementPlan: expected at most {MAX_PLAN_ITEMS} items"
+        ));
     }
     let mut seen = std::collections::HashSet::new();
-    for (index, item) in items.iter().take(9).enumerate() {
+    for (index, item) in items.iter().take(MAX_PLAN_ITEMS + 1).enumerate() {
         let path = format!("$.improvementPlan[{index}]");
         let Some(object) = item.as_object() else {
             errors.push(format!("{path}: expected object"));
@@ -1139,7 +1207,7 @@ fn validate_improvement_plan(
             &[],
         );
         fields.one_of("phase", &IMPROVEMENT_PHASES);
-        if let Some(weakness) = fields.text("weakness", 400) {
+        if let Some(weakness) = fields.text("weakness", MAX_FEEDBACK_ITEM_CHARS) {
             if !weaknesses.contains(&weakness.as_str()) {
                 fields.refuse("weakness", "must exactly reference a feedback improvement");
             }

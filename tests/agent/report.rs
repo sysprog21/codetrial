@@ -1021,10 +1021,9 @@ fn report_validation_holds_its_bounds_and_its_ordering() {
 /// A plan may name eight things, and eight is allowed.
 ///
 /// Every entry has to answer to a feedback improvement, so a plan this long
-/// needs a report whose feedback is equally long. The limit sits one past what
-/// that can produce, which is why nothing had reached it: moved down by one it
-/// rejects a full report, and turned into an equality it stops refusing the
-/// long ones entirely.
+/// needs a report whose feedback is equally long. The limit is exactly what two
+/// full lists produce: moved down by one it rejects a full report, and turned
+/// into an equality it stops refusing the long ones entirely.
 #[test]
 fn an_improvement_plan_may_carry_eight_entries() {
     let improvements = [
@@ -1045,6 +1044,49 @@ fn an_improvement_plan_may_carry_eight_entries() {
         "eight is inside the limit: {:?}",
         validate_report_candidate(&report, get_problem(Some("two-sum"))).err()
     );
+
+    // The entry past the limit is still read, so its own error is reported.
+    let mut ninth = report["improvementPlan"][7].clone();
+    ninth["weakness"] = json!("Matches no improvement");
+    let plan = report["improvementPlan"].as_array_mut().unwrap();
+    plan.push(ninth);
+    let errors = validate_report_candidate(&report, get_problem(Some("two-sum"))).unwrap_err();
+    for expected in [
+        "$.improvementPlan: expected at most 8",
+        "$.improvementPlan[8].weakness",
+    ] {
+        assert!(
+            errors.iter().any(|error| error.starts_with(expected)),
+            "{expected}: {errors:?}"
+        );
+    }
+}
+
+/// Every feedback item has this limit, which the report rules name for a
+/// definition correction. A plan weakness copies its improvement, so it needs
+/// the same one.
+#[test]
+fn a_feedback_item_and_its_plan_weakness_hold_400_characters() {
+    let refused = |length: usize| {
+        let mut report = valid_strict_report();
+        let text = "x".repeat(length);
+        report["codingFeedback"]["strengths"][0] = json!(text);
+        report["codingFeedback"]["improvements"][0] = json!(text);
+        report["improvementPlan"][0]["weakness"] = json!(text);
+        validate_report_candidate(&report, get_problem(Some("two-sum"))).err()
+    };
+    assert_eq!(refused(400), None);
+    let errors = refused(401).unwrap();
+    for path in [
+        "$.codingFeedback.strengths[0]:",
+        "$.codingFeedback.improvements[0]:",
+        "$.improvementPlan[0].weakness:",
+    ] {
+        assert!(
+            errors.iter().any(|error| error.starts_with(path)),
+            "{path} {errors:?}"
+        );
+    }
 }
 
 /// A plan weakness that differs from its improvement only in case, spacing or
@@ -1359,4 +1401,18 @@ fn follow_up_assessment_keeps_round_rules_and_excludes_drawing_credit() {
         validate_report_for_round(&report, problem, rounds(true), InterviewMode::Coding, true)
             .unwrap();
     assert_eq!(accepted["followUps"].as_array().unwrap().len(), 1);
+}
+
+/// The grader's notes on each definition are accepted and never reach the
+/// candidate.
+#[test]
+fn concept_checks_are_dropped_from_the_report() {
+    let mut raw = valid_strict_report();
+    raw["conceptChecks"] = json!([{
+        "concept": "stack", "said": "first in, first out",
+        "wrote": "last in, first out", "verdict": "corrected",
+    }]);
+    let report = validate_report_candidate(&raw, get_problem(Some("two-sum")))
+        .expect("notes beside a valid report are not an error");
+    assert!(report.get("conceptChecks").is_none());
 }
