@@ -1408,6 +1408,9 @@ mod assets;
 #[path = "web/contract.rs"]
 mod contract;
 
+#[path = "web/judge_labels.rs"]
+mod judge_labels;
+
 #[path = "web/checks.rs"]
 mod checks;
 
