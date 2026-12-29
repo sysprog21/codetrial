@@ -5529,7 +5529,10 @@ function renderReport() {
   mountFinalCodeCopy(nodes.report, currentCode());
   void loadOriginalProblem(nodes.report, problem.page);
   localRecording.finish(nodes.report);
-  mountBehavioralReview(nodes.report, state.transcript.values());
+  // By the loop, not the round's status: the offline summary calls every
+  // behavioral round skipped, including one the candidate answered.
+  if (interviewLoop !== "coding_only")
+    mountBehavioralReview(nodes.report, state.transcript.values());
   state.categoryComparisonReady = updateCategoryComparison(state.report);
 }
 
