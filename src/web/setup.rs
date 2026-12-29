@@ -924,7 +924,16 @@ pub(super) async fn probe_credentials(
     )
     .await
     {
-        let reason = format!("livekitUrl, livekitApiKey or livekitApiSecret did not work: {error}");
+        let reason = match error {
+            crate::livekit::CredentialCheckError::NotTested(cause) => format!(
+                "The request to {} failed, so the keys were not tested: {cause}. \
+                 Check the LiveKit URL, the network and any proxy.",
+                crate::config::livekit_authority(value("LIVEKIT_URL"))
+            ),
+            crate::livekit::CredentialCheckError::Refused(reason) => {
+                format!("livekitUrl, livekitApiKey or livekitApiSecret did not work: {reason}")
+            }
+        };
         return Some(error_response(StatusCode::BAD_REQUEST, &reason));
     }
 
