@@ -196,6 +196,19 @@ async function connectedPage(
       }),
     );
     await page.route("**/*.vrm", (route) => route.abort());
+  } else {
+    // The detector takes the fake camera's moving picture for a face in some
+    // samples and not in others, and the preflight disables Start after each
+    // one without. Here it still samples, and an empty picture passes too.
+    const facePresence = read("web/face-presence.js");
+    const acceptsEmpty = facePresence.replace(
+      "ready: sample.count === 1,",
+      "ready: sample.count <= 1,",
+    );
+    assert.notEqual(acceptsEmpty, facePresence, "the face verdict line moved");
+    await page.route("**/face-presence.js", (route) =>
+      route.fulfill({ contentType: "text/javascript", body: acceptsEmpty }),
+    );
   }
   await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
   await page.waitForFunction(
@@ -203,7 +216,14 @@ async function connectedPage(
   );
   await clearPreflight(page);
   if (remindWhileMuted) await page.check("#muted-speech-consent");
-  await page.click("#audio-check-join");
+  // Start is also disabled from when the detector is made to its first sample,
+  // so it is checked and pressed in one task.
+  await page.waitForFunction(() => {
+    const join = document.querySelector("#audio-check-join");
+    if (join.disabled) return false;
+    join.click();
+    return true;
+  });
   await page.waitForFunction(
     () =>
       window.__microphone &&
