@@ -311,6 +311,7 @@ fn every_supported_arg_type_is_one_the_browser_matches() {
 
 #[test]
 fn static_problem_bank_and_judges_cover_each_problem() {
+    const ARROWS: &str = "minimum-number-of-arrows-to-burst-balloons";
     let problems = browser_problem_bank();
     let judges = browser_judges();
     let problems = problems.as_array().unwrap();
@@ -742,10 +743,10 @@ fn static_problem_bank_and_judges_cover_each_problem() {
             "insert-interval",
             "new block starts before the block it overlaps",
         ),
-        (
-            "minimum-number-of-arrows-to-burst-balloons",
-            "touching endpoints share check",
-        ),
+        (ARROWS, "touching endpoints share check"),
+        (ARROWS, "extreme signed 32-bit endpoints"),
+        (ARROWS, "windows at both signed 32-bit extremes"),
+        (ARROWS, "two windows opening at the 32-bit minimum"),
         ("simplify-path", "dot names are directories"),
         ("min-stack", "duplicate minimum survives one pop"),
         ("min-stack", "signed 32-bit bid boundaries"),

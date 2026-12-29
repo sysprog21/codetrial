@@ -6431,6 +6431,58 @@
           ]
         ],
         "expected": 1
+      },
+      {
+        "label": "extreme signed 32-bit endpoints",
+        "input": [
+          [
+            [
+              -2147483648,
+              1000000000
+            ],
+            [
+              10,
+              2147483647
+            ],
+            [
+              -2147483648,
+              -2000000000
+            ]
+          ]
+        ],
+        "expected": 2
+      },
+      {
+        "label": "windows at both signed 32-bit extremes",
+        "input": [
+          [
+            [
+              -2147483648,
+              -2147483647
+            ],
+            [
+              2147483646,
+              2147483647
+            ]
+          ]
+        ],
+        "expected": 2
+      },
+      {
+        "label": "two windows opening at the 32-bit minimum",
+        "input": [
+          [
+            [
+              -2147483648,
+              -2147483647
+            ],
+            [
+              -2147483648,
+              2
+            ]
+          ]
+        ],
+        "expected": 1
       }
     ],
     "paramNames": [
