@@ -47,50 +47,14 @@ jobs:
           fi
       - name: Track remediation
         if: ${{ !cancelled() && steps.audit.outputs.findings != '' }}
-        # pipefail: a failed `gh api` must stop the step, not reach jq as an
-        # empty list that reads as "no tracking issue yet".
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FINDINGS: ${{ steps.audit.outputs.findings }}
           AUDIT_TITLE: ${{ matrix.title }}
         run: |
-          title=$AUDIT_TITLE
-          fingerprint() { sed -n '/^Findings fingerprint:/p'; }
-          # gh refuses --slurp with --jq, so filter the slurped pages with jq.
-          # Closed issues count too: reopening keeps existing subscribers.
-          found=$(gh api --paginate --slurp --method GET "repos/$GH_REPO/issues" \
-            -f state=all -f 'creator=github-actions[bot]' -f per_page=100 \
-            | jq -r --arg title "$title" '[.[][] | select(.pull_request == null and .user.login == "github-actions[bot]" and .title == $title)][0] // empty | "\(.number) \(.state) \(.closed_at // "")"')
-          read -r issue state closed <<< "$found"
-          if [ "$FINDINGS" != true ]; then
-            # The clean body replaces the old fingerprint, so findings that
-            # return later count as a change and notify subscribers again.
-            if [ "$state" = open ]; then
-              gh issue edit "$issue" --body-file "$RUNNER_TEMP/audit.md"
-              gh issue close "$issue" --reason completed
-            fi
-            exit 0
+          clean=true
+          if [ "$FINDINGS" = true ]; then
+            clean=false
           fi
-          if [ -z "$issue" ]; then
-            gh issue create --title "$title" --body-file "$RUNNER_TEMP/audit.md"
-            exit 0
-          fi
-          current=$(fingerprint < "$RUNNER_TEMP/audit.md")
-          previous=$(gh issue view "$issue" --json body --jq .body | fingerprint)
-          # Keep the old fingerprint until notification succeeds so failures
-          # retry, but skip the comment if a failed edit left it posted. Only
-          # comments since a close count, so recurring findings notify again.
-          if [ "$previous" != "$current" ]; then
-            notified=$(gh api --paginate --slurp "repos/$GH_REPO/issues/$issue/comments" \
-              | jq -r --arg since "$closed" '[.[][] | select(.user.login == "github-actions[bot]" and .created_at > $since)] | last | .body // ""' \
-              | fingerprint)
-            if [ "$notified" != "$current" ]; then
-              gh issue comment "$issue" --body-file "$RUNNER_TEMP/audit.md"
-            fi
-          fi
-          gh issue edit "$issue" --body-file "$RUNNER_TEMP/audit.md"
-          if [ "$state" = closed ]; then
-            gh issue reopen "$issue"
-          fi
+          scripts/track-issue.sh "$AUDIT_TITLE" "$RUNNER_TEMP/audit.md" "$clean"
