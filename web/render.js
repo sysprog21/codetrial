@@ -346,6 +346,14 @@ export function reportSaveStatus(result) {
       message: "Temporary guest report. Download it before leaving.",
       className: "critical small",
     };
+  if (result.local === "partial")
+    return {
+      message:
+        result.account === "saved"
+          ? "Report saved to your account. Some code could not be restored on this device."
+          : "Report saved on this device only. Some code could not be restored.",
+      className: "critical small",
+    };
   if (result.account === "saved")
     return { message: "Saved to your account", className: "muted small" };
   if (result.local === "saved")
