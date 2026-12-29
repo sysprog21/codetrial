@@ -102,6 +102,8 @@ let problem;
 let selectionMode = "practice";
 let duration;
 let interviewLoop = "coding_behavioral";
+// The line for snippet errors also shows a refused Strict start.
+let snippetsRefused = false;
 /// Which surface the interview runs on; see the format row in index.html.
 let mode = "coding";
 /// The saved language attached to a problem selected through Try again.
@@ -247,6 +249,7 @@ const nodes = {
   groundingError: document.querySelector("#grounding-error"),
   durationNote: document.querySelector("#duration-note"),
   costNote: document.querySelector("#cost-note"),
+  groundingUnused: document.querySelector("#grounding-unused"),
   problemSearch: document.querySelector("#problem-search"),
   problemSearchModes: document.querySelectorAll('[name="problem-search-mode"]'),
   problemTopic: document.querySelector("#problem-topic"),
@@ -1304,14 +1307,19 @@ start.addEventListener("click", async () => {
     destination.searchParams.set("seniority", profile.seniority);
   if (profile.targetCompany)
     destination.searchParams.set("company", profile.targetCompany);
-  let packet;
+  let packet = null;
   try {
-    packet = groundingPanel.selectedPacket(nodes.groundingConsent.checked);
+    // A coding-only interview has no use for the snippets, so it neither sends
+    // them nor asks to. They stay checked for the other loop.
+    if (interviewLoop !== "coding_only")
+      packet = groundingPanel.selectedPacket(nodes.groundingConsent.checked);
   } catch (error) {
+    snippetsRefused = true;
     showGroundingError(error);
     return;
   }
 
+  snippetsRefused = false;
   nodes.groundingError.textContent = "";
   // Assumes a block on storage also refuses the session cookie, where signing in
   // here would reach the interview signed out and come straight back. A block on
@@ -1353,7 +1361,12 @@ start.addEventListener("click", async () => {
   if (!nodes.groundingConsent.checked) packet = null;
   try {
     if (strict) resetAssignments(tabStorage);
-    storeGroundingPacket(tabStorage, packet);
+    try {
+      storeGroundingPacket(tabStorage, packet);
+    } catch (error) {
+      snippetsRefused = true;
+      throw error;
+    }
     storeSharedFocus(tabStorage, focus?.weakness ?? null);
   } catch (error) {
     showGroundingError(error);
@@ -2417,6 +2430,9 @@ function setInterviewLoop(value) {
     "[data-loop]",
     document.querySelector(`[data-loop="${interviewLoop}"]`),
   );
+  nodes.groundingUnused.hidden = interviewLoop !== "coding_only";
+  if (interviewLoop === "coding_only" && snippetsRefused)
+    nodes.groundingError.textContent = "";
 }
 
 function setInterviewMode(value) {

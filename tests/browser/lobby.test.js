@@ -1744,6 +1744,26 @@ lobbyTest(
   },
 );
 
+lobbyTest(
+  "coding only clears snippets that could not be stored",
+  async (page) => {
+    await blockSessionStorage(page);
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    await page.fill("#grounding-jd", "Must know Rust");
+    await page.locator("#grounding-choices input").check();
+    await page.check("#grounding-consent");
+    await page.click("#start");
+    const error = page.locator("#grounding-error");
+    await error.filter({ hasText: "could not be stored" }).waitFor();
+    await page.click('[data-loop="coding_only"]');
+    assert.equal(await error.textContent(), "");
+    await page.click("#start");
+    await page.waitForURL("**/interview?**");
+  },
+);
+
 // Strict cannot run without the tab's storage, so it stays on the lobby. What is
 // pinned is that the reason is the one selection.js wrote for the candidate, not
 // the browser's own exception text.
@@ -1755,8 +1775,15 @@ lobbyTest("Strict names session storage when it is blocked", async (page) => {
   await page.waitForFunction(
     () => document.querySelector("#grounding-error").textContent !== "",
   );
+  const error = page.locator("#grounding-error");
   assert.match(
-    await page.locator("#grounding-error").textContent(),
+    await error.textContent(),
+    /Strict Interview needs session storage/,
+  );
+  // Coding only clears a refused snippet, and this is not one.
+  await page.click('[data-loop="coding_only"]');
+  assert.match(
+    await error.textContent(),
     /Strict Interview needs session storage/,
   );
   assert.equal(new URL(page.url()).pathname, "/");
@@ -5185,6 +5212,47 @@ lobbyTest(
     );
   },
 );
+
+lobbyTest("coding only leaves the document snippets out", async (page) => {
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  const note = page.locator("#grounding-unused");
+  assert.equal(await note.isVisible(), false);
+
+  await page.click('[data-loop="coding_only"]');
+  assert.equal(await note.isVisible(), true);
+
+  // The choice is remembered, so the next visit starts with the note.
+  await lobby(page);
+  await page.locator(".advanced-settings > summary").click();
+  await page.click("details.interview-context summary");
+  assert.equal(await note.isVisible(), true);
+
+  await page.click('[data-loop="coding_behavioral"]');
+  assert.equal(await note.isVisible(), false);
+
+  // The same checked snippet needs consent for one loop and not the other.
+  await page.fill("#grounding-jd", "Must know Rust");
+  const snippet = page.locator("#grounding-choices input");
+  await snippet.check();
+  await page.click("#start");
+  assert.match(
+    await page.locator("#grounding-error").textContent(),
+    /Agree to send/,
+  );
+  await page.click('[data-loop="coding_only"]');
+  assert.equal(await page.locator("#grounding-error").textContent(), "");
+  assert.equal(await snippet.isChecked(), true);
+  await page.click("#start");
+  await page.waitForURL("**/interview?**");
+  assert.equal(
+    await page.evaluate(() =>
+      sessionStorage.getItem("codetrial.interview-grounding.v1"),
+    ),
+    null,
+  );
+});
 
 /// A PDF built here rather than committed: one page per entry of `pages`, each
 /// line a text-showing operator in the standard Helvetica. What matters is
@@ -10311,12 +10379,13 @@ for (const trigger of ["Enter", "button"]) {
       assert.equal(query.get("role"), "Backend engineer");
       assert.equal(query.get("seniority"), "senior");
       assert.equal(query.get("company"), "Example");
-      const stored = await page.evaluate(() =>
-        JSON.parse(sessionStorage.getItem("codetrial.interview-grounding.v1")),
+      assert.equal(
+        await page.evaluate(() =>
+          sessionStorage.getItem("codetrial.interview-grounding.v1"),
+        ),
+        null,
+        "a coding-only start stored snippets",
       );
-      assert.deepEqual(stored.requirements, ["Must know SQL"]);
-      assert.deepEqual(stored.skills, ["Rust"]);
-      assert.deepEqual(stored.anchors, ["Built a parser"]);
       assert.equal(
         await page.evaluate(() =>
           sessionStorage.getItem("codetrial.sharedPracticeFocus"),
