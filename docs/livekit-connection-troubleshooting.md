@@ -7,16 +7,19 @@ the interview page falling back to offline practice mode.
 
 ## The symptom is not the diagnosis
 
-`connect` in `web/interview.js` puts the thrown message into the banner, so
-most failures do say why. The one that does not is the one that cost this
-session: a CSP refusal reaches the SDK as `Failed to fetch`, and the banner
-repeats it faithfully. A policy fault then reads as a network fault. The
+When the page cannot join the LiveKit room, the banner carries a fixed sentence
+and not the thrown message, so a wrong `LIVEKIT_URL`, a server that is down,
+blocked media ports and a CSP refusal all read the same there. `connect` in
+`web/interview.js` logs the thrown error as `codetrial connect_failed`. The
 console is where the cases separate, and the exact error string is what tells
 them apart:
 
 | Console error | Layer | Meaning |
 |---|---|---|
 | `Failed to fetch` on `/api/token` | this server | the Rust process is not running, or not reachable |
+| `could not establish signal connection: Failed to fetch` | network, or this server's CSP | `LIVEKIT_URL` gave no usable answer, or the policy refused it, which logs the CSP row below as well |
+| `could not establish pc connection` | network | LiveKit answered, but no media connection came up; usually its media ports are blocked |
+| `LiveKit closed the room before the page joined` | LiveKit | the server ended the join midway, for example because the room was deleted |
 | `Refused to connect ... Content Security Policy` | this server's CSP | the origin is not in `connect-src` |
 | `401 invalid token` | LiveKit | the API secret does not match the API key |
 | `401 invalid API key for domain` | LiveKit | the key belongs to a different project |
