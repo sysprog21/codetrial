@@ -596,6 +596,20 @@ test("device history is empty when local storage access is forbidden", () => {
   }
 });
 
+function refusedOnce(memory, refusedKey) {
+  let failed = false;
+  return {
+    getItem(key) {
+      if (key === refusedKey && !failed) {
+        failed = true;
+        throw new Error("temporary read failure");
+      }
+      return memory.getItem(key);
+    },
+    setItem: (key, value) => memory.setItem(key, value),
+  };
+}
+
 test("the device history keeps what the review budget dropped, once", () => {
   const storage = memoryStorage();
   const entries = Array.from({ length: 20 }, (_, index) => ({
@@ -1460,9 +1474,18 @@ test("a report the account kept stays on this device too", async () => {
   );
 });
 
+test("a refused review read leaves a deferred report on the device", async () => {
+  const memory = memoryStorage();
+  memory.setItem(historyKey, JSON.stringify([{ id: "keep" }]));
+  memory.setItem(reviewHistoryKey, "[]");
+  const storage = refusedOnce(memory, reviewHistoryKey);
+  const fetcher = async () => response({ signedIn: false });
+  assert.equal(await deleteReport("keep", { storage, fetcher }), "failed");
+  assert.deepEqual(readLocalHistory(memory), [{ id: "keep" }]);
+  assert.deepEqual(readReviewHistory(memory), []);
+});
+
 // A device copy that cannot be reached is a failed delete, not a missing report.
-// Guards the null `storageArea` answers: passed through, `storedList` reads it
-// as an empty store and the delete answers "missing".
 test("deleting a report says so when local storage cannot be reached", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {

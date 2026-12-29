@@ -17,9 +17,8 @@ const REVIEW_HISTORY_BYTES = 164 * 1024;
 // REQUEST_TIMEOUT_MS turns both into the failure they already know how to report.
 
 /// The store a caller passed, or this device's, and a throw where neither can be
-/// reached. `storageArea` answers null there, and `storedList` reads a null store
-/// as "no list stored", so carrying it on would let `deleteReport` claim a removal
-/// it never ran. The throw reaches each caller's catch, as the bare global's did.
+/// reached. A caller such as `deleteReport` must report that failure even
+/// when the account copy was removed.
 function deviceStorage(storage) {
   const store = storage || storageArea("localStorage");
   if (!store) throw new Error("local storage is unavailable");
@@ -35,18 +34,21 @@ export function readLocalHistory(storage) {
   return storedList(historyKey, storage) ?? [];
 }
 
-/// The list a store holds, or null when it holds anything else.
-///
-/// Null rather than an empty list because two callers have to tell "no list
-/// stored yet" from "a list that is empty": one rebuilds the review store in
-/// that case and one declines to rewrite a store that is not there. The rest
-/// fold both into an empty list at the call.
-///
-/// No fallback for a missing key: `JSON.parse(null)` answers null, which is
-/// not a list, and the shape check already turns that into one.
+/// Null also covers a read that threw. Callers that need to distinguish
+/// a refused read from a missing list must read the key themselves.
 function storedList(key, storage) {
   try {
-    const stored = JSON.parse(deviceStorage(storage).getItem(key));
+    return parseList(deviceStorage(storage).getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+/// Null lets the review store rebuild a missing or malformed list while
+/// preserving a deliberately empty one. A missing key already parses as null.
+function parseList(raw) {
+  try {
+    const stored = JSON.parse(raw);
     return Array.isArray(stored) ? stored : null;
   } catch {
     return null;
@@ -370,10 +372,13 @@ export async function deleteReport(
     let removed = fromAccount;
     try {
       storage = deviceStorage(storage);
-      // A missing review store is left missing: it is rebuilt from the short
-      // history on its first read, and that no longer holds the report.
-      for (const key of [historyKey, reviewHistoryKey]) {
-        const stored = storedList(key, storage);
+      // A deferred report may live only in the short history. Read both
+      // lists before removing it from either one.
+      const lists = [historyKey, reviewHistoryKey].map((key) => [
+        key,
+        parseList(storage.getItem(key)),
+      ]);
+      for (const [key, stored] of lists) {
         if (!stored) continue;
         // Compared as `normalizeProgressEntry` spells the id, which is where
         // the one the candidate clicked came from.
