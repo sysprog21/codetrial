@@ -74,7 +74,8 @@ That note applies only to arrays returned through `returnSize`.
 
 Applies to: `problem-bank/judges.json`, `web/judges/*.json`,
 `tests/golden/task-posed.json`, `tests/web/contract.rs`,
-`tests/browser/compiler-explorer*`, `scripts/problem_bank/rules.py`
+`tests/web/judge_labels.rs`, `tests/browser/compiler-explorer*`,
+`scripts/problem_bank/rules.py`
 
 A pull request that closes a hole in a judge (a wrong solution the cases let
 pass) is only as good as the wrong solutions it was checked against. Run every
@@ -88,7 +89,7 @@ solution. The label of each new case must not match `REVEALING_LABEL` (run
 never names the trick.
 The files the judge feeds move together: `web/judges/<page>.json`
 regenerated from `problem-bank/judges.json`, the digest in
-`tests/golden/task-posed.json`, and the tricky-case labels `tests/web/contract.rs`
+`tests/golden/task-posed.json`, and the labels `tests/web/judge_labels.rs`
 pins. The browser test runs the wrong implementations by name and looks each
 pinned case up by label, asserting the case exists and the wrong answer differs
 from `expected`; a `.some(...)` over all cases passes when one of three cases is
