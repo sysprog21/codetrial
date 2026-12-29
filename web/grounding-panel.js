@@ -25,6 +25,9 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
   };
 
   const grounding = { requirements: [], skills: [], anchors: [] };
+  /// How many snippets the document held for each group, before the cut to
+  /// what one interview can carry.
+  const found = { requirements: 0, skills: 0, anchors: 0 };
   /// The texts the candidate has checked, by group. A box is checked exactly
   /// when its text is here, so a read of the edited JD, of the resume chosen
   /// again, or of a model ranking checks the same texts where they still
@@ -123,6 +126,7 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
     if (parsed) {
       for (const group of groundingGroups[kind])
         grounding[group] = parsed[group];
+      Object.assign(found, parsed.found);
       setReviewDocument(kind, parsed);
       message = groundingGroups[kind].some((group) => parsed[group].length)
         ? "Parsed locally. Select only snippets you want to send."
@@ -153,7 +157,11 @@ export function mountGroundingPanel(root, recipients, tabStorage) {
       if (!grounding[group].length) continue;
       const fieldset = root.createElement("fieldset");
       const legend = root.createElement("legend");
-      legend.textContent = label;
+      const shown = grounding[group].length;
+      legend.textContent =
+        shown < found[group]
+          ? `${label} (showing ${shown} of ${found[group]})`
+          : label;
       fieldset.append(legend);
       grounding[group].forEach((snippet, index) => {
         const row = root.createElement("label");
