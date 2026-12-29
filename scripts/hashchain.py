@@ -39,6 +39,27 @@ def git(*args, data=None, check=True):
     ).stdout
 
 
+def is_partial_clone():
+    # A partialclone extension, a filter or any true promisor entry marks a
+    # partial clone. Read each promisor separately so a bad value cannot hide
+    # another remote.
+    keys = git(
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$",
+        check=False,
+    )
+    for key in set(keys.split(b"\0")) - {b""}:
+        if not key.endswith(b".promisor"):
+            return True
+        values = git("config", "--type=bool", "--get-all", key, check=False)
+        if b"true" in values.splitlines():
+            return True
+    return False
+
+
 def resolve(ref):
     return (
         git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
@@ -243,6 +264,8 @@ class MergeCheck:
             GIT_CONFIG_NOSYSTEM="1",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_ATTR_NOSYSTEM="1",
+            # The missing-object diagnostics below are Git's C-locale text.
+            LC_ALL="C",
             GIT_NO_REPLACE_OBJECTS="1",
             GIT_TERMINAL_PROMPT="0",
         )
@@ -279,6 +302,22 @@ class MergeCheck:
             stderr=subprocess.PIPE,
             env=env,
         )
+        # Only a clean merge (0) and a conflict (1) are verdicts.
+        if result.returncode not in (0, 1):
+            lines = result.stderr.decode(errors="replace").strip().splitlines()
+            if result.returncode < 0 or not lines:
+                lines.append(f"git merge-tree exited {result.returncode}")
+            reason = "; ".join(lines)
+            # A partial clone can fail for unrelated reasons, even at status 128.
+            # Rename detection can report the object ID without its type.
+            missing = re.search(
+                r"\b(?:Could not read|unable to read(?: blob object)?) [0-9a-f]{40,64}\b"
+                r"|\bunable to read tree \([0-9a-f]{40,64}\)",
+                reason,
+            )
+            if result.returncode > 0 and missing and is_partial_clone():
+                reason += "; this is a partial clone, so clone again without --filter"
+            raise ValueError(f"Could not recompute an integration commit: {reason}")
         if result.returncode or result.stdout.splitlines()[:1] != [tree.encode()]:
             raise ValueError(
                 "Integration commits must be clean two-parent Git merges without extra edits "

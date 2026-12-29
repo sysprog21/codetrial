@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -55,10 +56,10 @@ class HashchainTests(unittest.TestCase):
         self.run_command(["sh", "scripts/install-git-hooks.sh"])
         self.commit("Enable the fixture chain")
 
-    def run_command(self, args, *, data=None, check=True):
+    def run_command(self, args, *, data=None, check=True, cwd=None):
         return subprocess.run(
             args,
-            cwd=self.repo,
+            cwd=self.repo if cwd is None else cwd,
             env=self.env,
             input=data,
             text=True,
@@ -80,7 +81,7 @@ class HashchainTests(unittest.TestCase):
 
     def chain(self, *args, **kwargs):
         return self.run_command(
-            [sys.executable, "scripts/hashchain.py", *args], **kwargs
+            [sys.executable, self.repo / "scripts/hashchain.py", *args], **kwargs
         )
 
     def test_a_change_id_after_a_divider_line_is_no_trailer(self):
@@ -154,16 +155,17 @@ class HashchainTests(unittest.TestCase):
             "commit-tree", tree, "-p", main, "-p", topic, data=message
         ).stdout.strip()
 
-    def integration(self):
+    def integration(self, directory=""):
+        folder = self.repo / directory
         start = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("checkout", "-qb", "topic")
-        (self.repo / "topic.txt").write_text("topic\n")
-        self.git("add", "topic.txt")
+        (folder / "topic.txt").write_text("topic\n")
+        self.git("add", folder / "topic.txt")
         self.commit("Add the topic fixture")
         topic = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("checkout", "-qb", "integration", start)
-        (self.repo / "main.txt").write_text("main\n")
-        self.git("add", "main.txt")
+        (folder / "main.txt").write_text("main\n")
+        self.git("add", folder / "main.txt")
         self.commit("Advance the main fixture")
         main = self.git("rev-parse", "HEAD").stdout.strip()
         merged = self.merge(main, topic, "Merge the reviewed topic\n")
@@ -237,7 +239,7 @@ class HashchainTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("without extra edits", result.stderr)
 
-    def test_historical_merges_ignore_descendant_and_local_attribute_changes(self):
+    def merge_shared_file(self, *, rename=False):
         lines = [f"line {index}\n" for index in range(10)]
         path = self.repo / "shared.txt"
         path.write_text("".join(lines))
@@ -247,6 +249,8 @@ class HashchainTests(unittest.TestCase):
         self.git("checkout", "-qb", "attr-topic")
         path.write_text("topic\n" + "".join(lines[1:]))
         self.git("add", "shared.txt")
+        if rename:
+            self.git("mv", "shared.txt", "renamed.txt")
         self.commit("Change the first shared line")
         topic = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("checkout", "-qb", "attr-main", start)
@@ -257,6 +261,9 @@ class HashchainTests(unittest.TestCase):
         merged = self.merge(main, topic, "Merge disjoint changes to the shared file\n")
         self.git("reset", "--hard", merged)
         self.chain("verify")
+
+    def test_historical_merges_ignore_descendant_and_local_attribute_changes(self):
+        self.merge_shared_file()
         (self.repo / ".gitattributes").write_text("*.txt -merge\n")
         self.git("add", ".gitattributes")
         self.commit("Set attributes after the integration")
@@ -288,9 +295,10 @@ class HashchainTests(unittest.TestCase):
             data="Resolve a conflict in integration\n",
         ).stdout.strip()
         object_count = self.git("count-objects", "-v").stdout
-        self.assertNotEqual(
-            self.chain("verify", "--tip", forged, check=False).returncode, 0
-        )
+        conflict = self.chain("verify", "--tip", forged, check=False)
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("clean two-parent", conflict.stderr)
+        self.assertNotIn("Could not recompute", conflict.stderr)
         self.assertEqual(self.git("count-objects", "-v").stdout, object_count)
         octopus = self.git(
             "commit-tree",
@@ -306,6 +314,117 @@ class HashchainTests(unittest.TestCase):
         self.assertNotEqual(
             self.chain("verify", "--tip", octopus, check=False).returncode, 0
         )
+
+    def test_missing_tree_advice_depends_on_the_partial_clone_marks(self):
+        _, _, topic = self.integration()
+        tree = self.git("rev-parse", topic + "^{tree}").stdout.strip()
+        (self.repo / ".git/objects" / tree[:2] / tree[2:]).unlink()
+        for marks, partial in (
+            ({}, False),
+            ({"extensions.partialclonebackup": ["origin"]}, False),
+            ({"remote.origin.promisor": ["false"]}, False),
+            ({"remote.origin.promisor": ["no", "false"]}, False),
+            ({"remote.origin.promisor": ["true", "false"]}, True),
+            ({"extensions.partialclone": ["origin"]}, True),
+            ({"extensions.partialClone": [""]}, True),
+            ({"remote.origin.partialclonefilter": ["blob:none"]}, True),
+            ({"remote.upstream.promisor": ["yes"]}, True),
+            (
+                {"remote.aaa.promisor": ["invalid"], "remote.zzz.promisor": ["true"]},
+                True,
+            ),
+        ):
+            with self.subTest(marks=marks):
+                for key, values in marks.items():
+                    for value in values:
+                        self.git("config", "--add", key, value)
+                failed = self.chain("verify", check=False)
+                for key in marks:
+                    self.git("config", "--unset-all", key)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(f"Could not read {tree}", failed.stderr)
+                self.assertNotIn("clean two-parent", failed.stderr)
+                self.assertEqual("partial clone" in failed.stderr, partial)
+                self.assertEqual(
+                    "clone again without --filter" in failed.stderr, partial
+                )
+
+    def test_a_blobless_clone_needs_the_shared_file_and_a_full_clone_passes(self):
+        self.merge_shared_file()
+        self.check_filtered_merge("blob:none", r"unable to read blob object")
+
+    def test_a_blobless_clone_needs_blobs_to_detect_a_rename(self):
+        self.merge_shared_file(rename=True)
+        self.check_filtered_merge("blob:none", r"unable to read [0-9a-f]{40,64}\b")
+
+    def test_a_tree_filter_leaves_the_shared_subtree_missing(self):
+        folder = self.repo / "dir"
+        folder.mkdir()
+        for name in ("topic.txt", "main.txt"):
+            (folder / name).write_text("base\n")
+        self.git("add", "dir")
+        self.commit("Create a shared subtree")
+        self.integration("dir")
+        self.check_filtered_merge("tree:1", r"unable to read tree \([0-9a-f]{40,64}\)")
+
+    def check_filtered_merge(self, filter_spec, diagnostic):
+        self.git("config", "uploadpack.allowFilter", "true")
+
+        def clone_and_verify(*options):
+            with tempfile.TemporaryDirectory() as clone:
+                self.git("clone", "-q", *options, self.repo.as_uri(), clone)
+                return self.chain("verify", cwd=clone, check=False)
+
+        partial = clone_and_verify(f"--filter={filter_spec}")
+        self.assertNotEqual(partial.returncode, 0)
+        self.assertIn("Could not recompute an integration commit", partial.stderr)
+        self.assertRegex(partial.stderr, diagnostic)
+        self.assertTrue(
+            partial.stderr.rstrip().endswith(
+                "this is a partial clone, so clone again without --filter"
+            ),
+            partial.stderr,
+        )
+        self.assertNotIn("--refetch", partial.stderr)
+
+        full = clone_and_verify()
+        self.assertEqual(full.returncode, 0, full.stderr)
+
+    def test_other_merge_tree_failures_keep_the_reason_without_clone_advice(self):
+        self.integration()
+        real = shlex.quote(shutil.which("git"))
+        with tempfile.TemporaryDirectory() as scratch:
+            self.env["PATH"] = scratch + os.pathsep + self.env["PATH"]
+            for action, reason in (
+                (f"exec {real} merge-tree --no-such-option", "usage: git merge-tree"),
+                ("echo unrelated >&2; exit 128", "unrelated"),
+                ("echo first >&2; echo second >&2; exit 2", "first; second"),
+                ("exit 2", "git merge-tree exited 2"),
+                ("kill -9 $$", "git merge-tree exited -9"),
+                (
+                    f"echo 'Could not read {self.base}' >&2; kill -9 $$",
+                    f"Could not read {self.base}; git merge-tree exited -9",
+                ),
+            ):
+                support.write_executable(
+                    Path(scratch) / "git",
+                    "#!/bin/sh\n"
+                    'for arg in "$@"; do\n'
+                    f'    [ "$arg" != merge-tree ] || {{ {action}; }}\n'
+                    "done\n"
+                    f'exec {real} "$@"\n',
+                )
+                for promisor in ("false", "true"):
+                    with self.subTest(action=action, promisor=promisor):
+                        self.git("config", "remote.origin.promisor", promisor)
+                        done = self.chain("verify", check=False)
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn(
+                            "Could not recompute an integration commit", done.stderr
+                        )
+                        self.assertIn(reason, done.stderr)
+                        self.assertNotIn("clean two-parent", done.stderr)
+                        self.assertNotIn("partial clone", done.stderr)
 
     def test_rechain_preserves_integration_and_repairs_only_the_linear_suffix(self):
         merged, _, _ = self.integration()
