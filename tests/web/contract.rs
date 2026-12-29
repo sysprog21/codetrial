@@ -738,6 +738,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("set-matrix-zeroes", "first column marker"),
         ("game-of-life", "column turns into row"),
         ("ransom-note", "insufficient multiplicity"),
+        ("ransom-note", "later letter runs short"),
+        ("ransom-note", "unused letter between"),
         ("isomorphic-strings", "two sources one target"),
         ("word-pattern", "many pattern letters share one word"),
         ("valid-anagram", "same letters wrong multiplicity"),

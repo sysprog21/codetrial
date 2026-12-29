@@ -42,6 +42,22 @@
         "ab"
       ],
       "expected": false
+    },
+    {
+      "label": "later letter runs short",
+      "input": [
+        "azazazab",
+        "aaaaabzz"
+      ],
+      "expected": false
+    },
+    {
+      "label": "unused letter between",
+      "input": [
+        "caz",
+        "aabcz"
+      ],
+      "expected": true
     }
   ],
   "paramNames": [
