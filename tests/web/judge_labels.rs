@@ -609,6 +609,14 @@ fn browser_judges_cover_tricky_cases() {
             "find-minimum-in-rotated-sorted-array",
             "minimum in left half",
         ),
+        (
+            "find-minimum-in-rotated-sorted-array",
+            "four-entry wrap with minimum last",
+        ),
+        (
+            "find-minimum-in-rotated-sorted-array",
+            "five-entry wrap with minimum at midpoint",
+        ),
         ("maximal-square", "blocked diagonal corner"),
         ("maximal-square", "blocked left neighbour"),
         ("unique-paths-ii", "single row blocked path"),

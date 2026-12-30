@@ -89,6 +89,31 @@
         ]
       ],
       "expected": 1
+    },
+    {
+      "label": "four-entry wrap with minimum last",
+      "input": [
+        [
+          2,
+          3,
+          4,
+          1
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "five-entry wrap with minimum at midpoint",
+      "input": [
+        [
+          4,
+          5,
+          1,
+          2,
+          3
+        ]
+      ],
+      "expected": 1
     }
   ],
   "paramNames": [
