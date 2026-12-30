@@ -198,6 +198,26 @@ fn browser_judges_cover_tricky_cases() {
             "substring-with-concatenation-of-all-words",
             "duplicate words",
         ),
+        (
+            "substring-with-concatenation-of-all-words",
+            "two letters before the block",
+        ),
+        (
+            "substring-with-concatenation-of-all-words",
+            "one letter on each side of the block",
+        ),
+        (
+            "substring-with-concatenation-of-all-words",
+            "block at two neighbouring offsets",
+        ),
+        (
+            "substring-with-concatenation-of-all-words",
+            "two equal codes at neighbouring offsets",
+        ),
+        (
+            "substring-with-concatenation-of-all-words",
+            "two different codes at offsets three apart",
+        ),
         ("minimum-size-subarray-sum", "no qualifying window"),
         ("minimum-size-subarray-sum", "middle pair exceeds target"),
         (

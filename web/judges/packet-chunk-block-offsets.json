@@ -86,6 +86,73 @@
       "expected": [
         0
       ]
+    },
+    {
+      "label": "two letters before the block",
+      "input": [
+        "xyfoobar",
+        [
+          "foo",
+          "bar"
+        ]
+      ],
+      "expected": [
+        2
+      ]
+    },
+    {
+      "label": "one letter on each side of the block",
+      "input": [
+        "aabbab",
+        [
+          "ab",
+          "ba"
+        ]
+      ],
+      "expected": [
+        1
+      ]
+    },
+    {
+      "label": "block at two neighbouring offsets",
+      "input": [
+        "aaa",
+        [
+          "aa"
+        ]
+      ],
+      "expected": [
+        0,
+        1
+      ]
+    },
+    {
+      "label": "two equal codes at neighbouring offsets",
+      "input": [
+        "aaaaa",
+        [
+          "aa",
+          "aa"
+        ]
+      ],
+      "expected": [
+        0,
+        1
+      ]
+    },
+    {
+      "label": "two different codes at offsets three apart",
+      "input": [
+        "abbabba",
+        [
+          "ab",
+          "ba"
+        ]
+      ],
+      "expected": [
+        0,
+        3
+      ]
     }
   ],
   "paramNames": [
