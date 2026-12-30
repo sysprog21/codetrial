@@ -9,6 +9,7 @@ const WORD_END = "prefix reaches the end of the word";
 const INSERT_AFTER_MISS = "insert after a failed lookup";
 const SHORTER_FIRST = "shorter word stored first";
 const LONGER_FIRST = "longer word stored first";
+const SAME_WORD_TWICE = "same word registered twice";
 const PREFIX_BEFORE_SEARCH = "prefix lookup before word search";
 
 // Replay each case with one fault in insertion, prefix lookup or word membership.
@@ -33,7 +34,7 @@ const replay =
             node.children.set(letter, newNode());
           node = node.children.get(letter);
         }
-        node.isWord = true;
+        node.isWord = fault === "toggles the word ending" ? !node.isWord : true;
         return null;
       },
       search(word) {
@@ -101,6 +102,7 @@ for (const [fault, labels] of [
   ["only checks the last word", [INSERT_AFTER_MISS]],
   ["clears a shorter word", [SHORTER_FIRST]],
   ["replaces the last node", [LONGER_FIRST]],
+  ["toggles the word ending", [SAME_WORD_TWICE]],
   ["marks a prefix as a word", [PREFIX_BEFORE_SEARCH]],
   ["checks only the first letter of shorter prefixes", [NO_WORD]],
   ["accepts any one-letter prefix", [NO_WORD]],

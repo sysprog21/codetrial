@@ -13989,6 +13989,14 @@
           [[], ["apple"], ["app"], ["apple"], ["app"]]
         ],
         "expected": [null, null, null, true, true]
+      },
+      {
+        "label": "same word registered twice",
+        "input": [
+          ["Trie", "insert", "insert", "search"],
+          [[], ["cat"], ["cat"], ["cat"]]
+        ],
+        "expected": [null, null, null, true]
       }
     ]
   },

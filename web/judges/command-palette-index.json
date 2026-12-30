@@ -391,6 +391,35 @@
         true,
         true
       ]
+    },
+    {
+      "label": "same word registered twice",
+      "input": [
+        [
+          "CommandIndex",
+          "insert",
+          "insert",
+          "search"
+        ],
+        [
+          [],
+          [
+            "cat"
+          ],
+          [
+            "cat"
+          ],
+          [
+            "cat"
+          ]
+        ]
+      ],
+      "expected": [
+        null,
+        null,
+        null,
+        true
+      ]
     }
   ],
   "methodReturnTypes": {
