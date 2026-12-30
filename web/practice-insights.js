@@ -245,7 +245,10 @@ function planByPhase(plan) {
 /// reason `progress.js` breaks chart segments at version boundaries: a score
 /// under a revised rubric is not on the old scale. `improvementPlan` items are
 /// paired by their closed `phase` id rather than by `weakness` wording, which
-/// the report model writes afresh each session.
+/// the report model writes afresh each session. A phase with no item and no
+/// score was not assessed, which is not the same as `no_longer_flagged`.
+/// A report without a `frameworkAssessment` cannot tell the two apart and keeps
+/// `no_longer_flagged`.
 export function compareCategoryAttempt(entries, currentAttempt, categories) {
   if (!Array.isArray(entries)) return null;
   const current = unwrapAttempt(currentAttempt);
@@ -334,8 +337,11 @@ export function compareCategoryAttempt(entries, currentAttempt, categories) {
         phase,
         previousItems,
         currentItems,
-        status:
-          currentItems.length === 0 ? "no_longer_flagged" : "still_flagged",
+        status: currentItems.length
+          ? "still_flagged"
+          : current.report.frameworkAssessment && !currScores.has(phase)
+            ? "not_assessed"
+            : "no_longer_flagged",
       };
     });
 

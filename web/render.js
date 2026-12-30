@@ -500,14 +500,18 @@ function categoryComparisonView(report, categoryComparison, atBoard) {
       : [];
   const priorPhases = (categoryComparison.phaseComparisons || []).map(
     (item) => {
+      const unassessed = item.status === "not_assessed";
       const resolved =
-        item.status === "no_longer_flagged" || !item.currentItems?.length;
+        !unassessed &&
+        (item.status === "no_longer_flagged" || !item.currentItems?.length);
       return {
         label: phaseName(item.phase, atBoard),
         resolved,
-        badgeText: resolved
-          ? "No improvement item flagged in this phase"
-          : "Flagged in both attempts",
+        badgeText: unassessed
+          ? "Not assessed in this attempt"
+          : resolved
+            ? "No improvement item flagged in this phase"
+            : "Flagged in both attempts",
         previousItems: item.previousItems ?? [],
         currentItems: item.currentItems ?? [],
       };
@@ -570,7 +574,7 @@ export function categoryComparisonMarkup(
           const badgeClass = item.resolved ? "good" : "muted";
           const currentBody = item.currentItems.length
             ? renderPlanItems(item.currentItems)
-            : `<p class="muted small">No improvement item flagged in this phase.</p>`;
+            : `<p class="muted small">${item.badgeText}.</p>`;
           return `<div class="category-phase-item"><p class="category-phase-head"><strong>${escapeHtml(item.label)}</strong> <span class="${badgeClass} small">${item.badgeText}</span></p><div class="category-phase-compare"><div><h4>Previous attempt</h4>${renderPlanItems(item.previousItems)}</div><div><h4>This attempt</h4>${currentBody}</div></div></div>`;
         })
         .join("")}</div>`
@@ -614,7 +618,7 @@ function categoryComparisonMarkdown(
         ...view.priorPhases.flatMap((item) => {
           const currentBody = item.currentItems.length
             ? formatPlanItems(item.currentItems)
-            : "No improvement item flagged in this phase.";
+            : `${item.badgeText}.`;
           return [
             `- **${mdText(item.label)}** (${item.badgeText})`,
             `  - Previous attempt: ${formatPlanItems(item.previousItems)}`,
