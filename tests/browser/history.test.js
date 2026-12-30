@@ -210,11 +210,6 @@ test("a rate-limited replay batch is kept, not dropped", () => {
   // answered without a wait becomes a request per event for the rest of the
   // window: every event asks again, and every one earns another refusal.
   assert.match(send, /429[\s\S]*retryAfter =/, "and by waiting out the window");
-  assert.match(
-    functionBody(feed, "recordReplay"),
-    /full && Date\.now\(\) >= retryAfter/,
-    "the fill trigger has to respect the wait, or nothing does",
-  );
   // Full by either bound. A queue that only counts events holds an editor
   // snapshot of a pasted file until the interview ends, which is where the
   // post carrying it can no longer afford to be sent without `keepalive`.

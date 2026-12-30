@@ -1,0 +1,126 @@
+[
+  {
+    "name": "11,000 control characters that escaping expands past the limit",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 11000], "language": ["python", 1] },
+    "stored": false
+  },
+  {
+    "name": "a payload of exactly 65,536 bytes",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["x", 9] },
+    "stored": true
+  },
+  {
+    "name": "a payload one byte over",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["x", 10] },
+    "stored": false
+  },
+  {
+    "name": "a long plain buffer that the cut brings under the limit",
+    "kind": "editor",
+    "fields": { "code": ["x", 70000], "language": ["python", 1] },
+    "stored": true
+  },
+  {
+    "name": "a character across the cut, dropped whole, at the limit",
+    "kind": "editor",
+    "fields": {
+      "a": ["\u20ac", 6000],
+      "b": ["x", 20000],
+      "c": ["x", 20000],
+      "d": ["x", 16356]
+    },
+    "stored": true
+  },
+  {
+    "name": "a character across the cut, dropped whole, one byte over",
+    "kind": "editor",
+    "fields": {
+      "a": ["\u20ac", 6000],
+      "b": ["x", 20000],
+      "c": ["x", 20000],
+      "d": ["x", 16357]
+    },
+    "stored": false
+  },
+  {
+    "name": "strings that each fit but do not fit together",
+    "kind": "editor",
+    "fields": {
+      "a": ["x", 14000],
+      "b": ["x", 14000],
+      "c": ["x", 14000],
+      "d": ["x", 14000],
+      "e": ["x", 14000]
+    },
+    "stored": false
+  },
+  {
+    "name": "a stage heading that escaping expands past the limit",
+    "kind": "stage",
+    "fields": { "title": ["\u0001", 11000], "meta": ["Python", 1] },
+    "stored": false
+  },
+  {
+    "name": "a long stage heading that the cut brings under the limit",
+    "kind": "stage",
+    "fields": { "title": ["x", 70000], "meta": ["Python", 1] },
+    "stored": true
+  },
+  {
+    "name": "a data: string whose replacement is over the limit",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["data:", 1] },
+    "stored": false
+  },
+  {
+    "name": "a blob: string whose replacement is over the limit",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["blob:", 1] },
+    "stored": false
+  },
+  {
+    "name": "a data: string in mixed case",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["DaTa:", 1] },
+    "stored": false
+  },
+  {
+    "name": "a data: string after a space",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": [" ", 1, "data:"] },
+    "stored": false
+  },
+  {
+    "name": "a data: string after U+0085, which Rust trims",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["\u0085", 1, "data:"] },
+    "stored": false
+  },
+  {
+    "name": "a data: string after U+FEFF, which Rust keeps",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["\ufeff", 1, "data:"] },
+    "stored": true
+  },
+  {
+    "name": "a data: string on a later line, which the server keeps",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10917], "language": ["x\n", 1, "data:"] },
+    "stored": true
+  },
+  {
+    "name": "a long data: string whose replacement is at the limit",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10916], "language": ["data:", 5000] },
+    "stored": true
+  },
+  {
+    "name": "a data: string that starts past the cut",
+    "kind": "editor",
+    "fields": { "code": ["\u0001", 10916], "language": [" ", 17000, "data:"] },
+    "stored": true
+  }
+]

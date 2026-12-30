@@ -357,10 +357,10 @@ test("replay-producer envelope", () => {
     "a server that records nothing, an interview that does not exist yet, and a replay the server has stopped accepting",
   );
   assert.ok(
-    /const json = JSON\.stringify\(\{\s*v: replayVersion,\s*kind,\s*at: Date\.now\(\),\s*payload,\s*\}\);/.test(
+    /const json = JSON\.stringify\(\s*\{\s*v: replayVersion,\s*kind,\s*at: Date\.now\(\),\s*payload,?\s*\},\s*wellFormed,\s*\);/.test(
       record,
     ),
-    "one envelope, written once",
+    "one envelope, written once, in text the server can parse",
   );
   assert.ok(
     record.includes("replayQueue.push({ kind, json, bytes });"),

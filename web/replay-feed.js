@@ -34,18 +34,47 @@ const REPLAY_MAX_BATCH = 32;
 const REPLAY_RETRY_MS = 60_000;
 const REPLAY_RETRY_MAX_MS = 120_000;
 const REPLAY_KEEPALIVE_MAX_BYTES = 64 * 1024;
+// MAX_REPLAY_BATCH_BYTES, MAX_REPLAY_EVENT_BYTES and MAX_REPLAY_STRING in
+// src/recording/replay.rs.
+const REPLAY_SERVER_MAX_BYTES = 256 * 1024;
+const REPLAY_EVENT_MAX_BYTES = 64 * 1024;
+const REPLAY_STRING_MAX_BYTES = 16 * 1024;
 
 /// `ReplayClass::Restates` in `src/recording/replay.rs`, named again here
 /// because the browser cannot ask the server how it classifies a kind.
 const REPLAY_RESTATES_KINDS = new Set(["editor", "stage"]);
 
 const encoder = new TextEncoder();
+const cutString = new Uint8Array(REPLAY_STRING_MAX_BYTES);
 
 /// The size of a post of `count` events that take `bytes` between them. The
 /// separators are one fewer than the events, and a batch of exactly the budget
 /// must not be split.
 const bodyBytes = (bytes, count) =>
   '{"events":[]}'.length + bytes + Math.max(0, count - 1);
+
+/// A `JSON.stringify` replacer. The server cannot parse a body with a lone
+/// surrogate and refuses every event in it, so each becomes U+FFFD, as
+/// `cutText` in `web/lib.js` makes it.
+const wellFormed = (_key, value) =>
+  typeof value === "string" ? value.toWellFormed() : value;
+
+/// The start of a string `redact_replay_string` replaces. Rust trims
+/// `White_Space`, while `\s` also takes U+FEFF and leaves out U+0085.
+const MEDIA_TEXT = /^\p{White_Space}*(?:data|blob):/iu;
+
+/// Whether the server would store this event, which `parse_replay_event`
+/// decides after replacing media and cutting each long string. Measured from
+/// the recorded text, because the payload may have changed since.
+function serverStores({ json, bytes }) {
+  if (bodyBytes(bytes, 1) > REPLAY_SERVER_MAX_BYTES) return false;
+  const stored = JSON.stringify(JSON.parse(json).payload, (_key, value) => {
+    if (typeof value !== "string") return value;
+    if (MEDIA_TEXT.test(value)) return "[media removed]";
+    return value.slice(0, encoder.encodeInto(value, cutString).read);
+  });
+  return encoder.encode(stored).length <= REPLAY_EVENT_MAX_BYTES;
+}
 
 /// How often the clock and the problem heading are restated.
 ///
@@ -56,11 +85,17 @@ const bodyBytes = (bytes, count) =>
 const REPLAY_STAGE_MS = 15000;
 
 /// Each event as `{ kind, json, bytes }`: serialized and measured once, as it
-/// is recorded, however often a refused batch is sent again.
+/// is recorded, however often a refused batch is sent again. Compaction adds
+/// `supersedes`, whether the server would store the frame, when it first needs
+/// it. Only such a frame stays and replaces the earlier ones of its kind.
 let replayQueue = [];
 /// The sum of `bytes` over `replayQueue`, kept in step with every push, batch
 /// and put-back.
 let queuedBytes = 0;
+/// Whether an `editor` or `stage` frame was queued since the last compaction.
+/// Without one, another pass over the queue finds nothing to drop. A frame the
+/// server would refuse counts too, since only a pass finds and drops it.
+let restatedSinceCompaction = false;
 /// When the server's rate limit stops applying, as a wall-clock instant.
 let retryAfter = 0;
 let replayTimer = null;
@@ -77,23 +112,26 @@ let replayWindowOpen = false;
 /// stops when the server says it has heard enough.
 export function recordReplay(kind, payload) {
   if (!recordingEnabled || !state.interviewId || replayClosed) return;
-  const json = JSON.stringify({
-    v: replayVersion,
-    kind,
-    at: Date.now(),
-    payload,
-  });
+  const json = JSON.stringify(
+    { v: replayVersion, kind, at: Date.now(), payload },
+    wellFormed,
+  );
   const { length: bytes } = encoder.encode(json);
+  const held = Date.now() < retryAfter;
   replayQueue.push({ kind, json, bytes });
   queuedBytes += bytes;
-  const full =
+  if (REPLAY_RESTATES_KINDS.has(kind)) restatedSinceCompaction = true;
+  if (held) {
+    if (exceedsOnePost() && restatedSinceCompaction)
+      compactSupersededRestates();
+  } else if (
     replayQueue.length >= REPLAY_MAX_BATCH ||
-    queuedBodyBytes() > REPLAY_KEEPALIVE_MAX_BYTES;
-  if (full && Date.now() >= retryAfter) {
+    queuedBodyBytes() > REPLAY_KEEPALIVE_MAX_BYTES
+  ) {
     void flushReplay();
     return;
   }
-  scheduleFlush();
+  if (replayQueue.length) scheduleFlush();
 }
 
 function queuedBodyBytes() {
@@ -127,6 +165,7 @@ export function closeReplay() {
   replayClosed = true;
   replayQueue = [];
   queuedBytes = 0;
+  restatedSinceCompaction = false;
   clearTimeout(replayTimer);
   replayTimer = null;
 }
@@ -164,7 +203,12 @@ async function sendQueuedBatch() {
     scheduleFlush();
     return;
   }
-  compactSupersededRestates();
+  if (
+    queuedBodyBytes() > REPLAY_KEEPALIVE_MAX_BYTES &&
+    replayQueue.some((event) => event.kind === "lifecycle")
+  ) {
+    compactSupersededRestates();
+  }
   const { batch, bytes } = takeBatch();
   try {
     // Kept alive so a batch already on its way survives the tab closing. The
@@ -193,11 +237,11 @@ async function sendQueuedBatch() {
     // everything after this, and a producer that kept posting would spend the
     // rest of the interview being told so.
     //
-    // The other 413 is `replay_batch_too_large`, which is about this batch and
-    // not about the interview: one oversized editor payload used to close the
-    // feed for good, so a candidate who pasted a large file lost the rest of
-    // their replay. That batch is already gone from the queue, and the smaller
-    // events behind it are still worth sending.
+    // The other 413s, `replay_batch_too_large` and `replay_event_too_large`,
+    // are about this batch and not about the interview: one oversized editor
+    // payload used to close the feed for good, so a candidate who pasted a
+    // large file lost the rest of their replay. That batch is already gone from
+    // the queue, and the smaller events behind it are still worth sending.
     if (response.status === 404) {
       closeReplay();
       return;
@@ -226,6 +270,8 @@ async function sendQueuedBatch() {
       queuedBytes += bytes;
       retryAfter =
         Date.now() + retryDelayMs(response.headers.get("Retry-After"));
+      // More events may have arrived while the refused post was in flight.
+      if (exceedsOnePost()) compactSupersededRestates();
     }
   } catch {
     // Offline. The interview is what matters and it is still running.
@@ -240,10 +286,9 @@ async function sendQueuedBatch() {
 /// snapshots are several hundred kilobytes, and a post that size is sent with
 /// no flag and dies with the page.
 ///
-/// The first event goes whatever its size. The server's own body limit is four
-/// times this budget, so an oversized single event is still storable, while a
-/// batch of none would hand the queue back to the timer that would take none
-/// again.
+/// The first event goes whatever its size. A single event over the keepalive
+/// budget may still fit the server limit. Taking none would leave the timer
+/// retrying the same queue forever.
 function takeBatch() {
   let bytes = 0;
   let count = 0;
@@ -257,11 +302,24 @@ function takeBatch() {
   return { batch: replayQueue.splice(0, count), bytes };
 }
 
-/// Drop the queued `editor` and `stage` frames that a later queued frame of the
-/// same kind already restates, and nothing else.
+function exceedsOnePost() {
+  return (
+    replayQueue.length > REPLAY_MAX_BATCH ||
+    queuedBodyBytes() > REPLAY_KEEPALIVE_MAX_BYTES
+  );
+}
+
+/// Drop every queued `editor` and `stage` frame except the newest of each kind
+/// that the server would store, and nothing else. A post for a frame it would
+/// refuse stores nothing and can draw another 429 that holds the end back. If
+/// that empties the queue, the timer goes too.
 ///
-/// Only when the lifecycle events are queued behind more than one post's worth
-/// of replay. `ended` and `rounds_final` are flushed as the candidate reaches
+/// Compact when a queue held by Retry-After exceeds one post and gained such a
+/// frame since the last pass, or when a refused batch put back leaves more than
+/// one post. Outside a hold, compact only when a lifecycle event is queued and
+/// the queue exceeds the keepalive budget. The event count does not matter there.
+///
+/// `ended` and `rounds_final` are flushed as the candidate reaches
 /// the report, which is when the tab goes, so they have to travel in a post
 /// small enough to be sent with `keepalive`; a second batch behind them waits
 /// on the first batch's response and never leaves at all. Sending it without
@@ -269,25 +327,17 @@ function takeBatch() {
 /// read orders by it, so a small post that wins the race would hide the events
 /// of the larger one behind an `ended` row that `responseWindows` stops at.
 ///
-/// Narrow on purpose, and not a way to make any queue fit. These two kinds
-/// restate a whole value and a review read keeps only the newest of each, so
-/// what goes here is what no reader of the finished replay would have been
-/// shown; the one reader that loses anything is tailing the interview live as
-/// it ends. Every transcript line, test run, avatar transition and lifecycle
-/// row is kept, in order, and a queue that still does not fit is split into
-/// posts rather than compacted any further.
+/// A finished replay needs only the latest snapshot of each kind. Live
+/// readers can miss intermediate frames at the end or mid-interview during
+/// throttling. Keep every other event in order, even across multiple posts.
 function compactSupersededRestates() {
-  if (queuedBodyBytes() <= REPLAY_KEEPALIVE_MAX_BYTES) return;
-  if (!replayQueue.some((event) => event.kind === "lifecycle")) return;
-  // Backwards, because the frame that supersedes is the later one: the first
-  // of a kind met on the way back is the newest, and everything of that kind
-  // before it has been restated by it.
+  // Walk backwards so only a later frame can replace an earlier one.
   const newest = new Set();
   const kept = [];
   for (let index = replayQueue.length - 1; index >= 0; index -= 1) {
     const event = replayQueue[index];
     if (REPLAY_RESTATES_KINDS.has(event.kind)) {
-      if (newest.has(event.kind)) {
+      if (newest.has(event.kind) || !supersedes(event)) {
         queuedBytes -= event.bytes;
         continue;
       }
@@ -297,6 +347,16 @@ function compactSupersededRestates() {
   }
   kept.reverse();
   replayQueue = kept;
+  restatedSinceCompaction = false;
+  if (!kept.length) {
+    clearTimeout(replayTimer);
+    replayTimer = null;
+  }
+}
+
+function supersedes(event) {
+  event.supersedes ??= serverStores(event);
+  return event.supersedes;
 }
 
 /// The problem heading, as the recording shows it.
