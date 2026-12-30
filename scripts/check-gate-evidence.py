@@ -100,6 +100,7 @@ RUST_READ_FILES = frozenset(
         "web/interview.js",
         "web/lib.js",
         "web/problem-pages.json",
+        "web/replay-feed.js",
         "web/runners.js",
         "web/styles.css",
         "web/vendor/livekit-client.js",

@@ -40,6 +40,66 @@ fn browser_every_problem_card_has_a_difficulty_the_filter_offers() {
     }
 }
 
+#[test]
+fn browser_replay_batch_limits_match_the_server() {
+    use codetrial::recording::{
+        MAX_REPLAY_BATCH, MAX_REPLAY_BATCH_BYTES, MAX_REPLAY_EVENT_BYTES, MAX_REPLAY_STRING,
+    };
+
+    let feed = fs::read_to_string("web/replay-feed.js").unwrap();
+    let limit = |name: &str| -> usize {
+        let prefix = format!("const {name} = ");
+        feed.lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("web/replay-feed.js no longer defines {name}"))
+            .trim_end_matches(';')
+            .split('*')
+            .map(|factor| factor.trim().parse::<usize>().unwrap())
+            .product()
+    };
+    assert_eq!(limit("REPLAY_MAX_BATCH"), MAX_REPLAY_BATCH);
+    assert_eq!(limit("REPLAY_SERVER_MAX_BYTES"), MAX_REPLAY_BATCH_BYTES);
+    assert_eq!(limit("REPLAY_EVENT_MAX_BYTES"), MAX_REPLAY_EVENT_BYTES);
+    assert_eq!(limit("REPLAY_STRING_MAX_BYTES"), MAX_REPLAY_STRING);
+}
+
+/// `tests/browser/replay-feed.test.js` gives these payloads to the feed, which
+/// may drop an earlier frame only for one stored here.
+#[test]
+fn browser_replay_event_limits_match_the_server() {
+    use codetrial::recording::{REPLAY_VERSION, ReplayRejection, parse_replay_event};
+
+    let cases: Vec<serde_json::Value> = serde_json::from_str(
+        &fs::read_to_string("tests/fixtures/replay-event-limits.json").unwrap(),
+    )
+    .unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let payload: serde_json::Map<_, _> = case["fields"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, field)| {
+                let count = usize::try_from(field[1].as_u64().unwrap()).unwrap();
+                let ending = field.get(2).map_or("", |ending| ending.as_str().unwrap());
+                let mut text = field[0].as_str().unwrap().repeat(count);
+                text.push_str(ending);
+                (key.clone(), serde_json::Value::String(text))
+            })
+            .collect();
+        let refusal = parse_replay_event(&serde_json::json!({
+            "v": REPLAY_VERSION, "kind": case["kind"], "at": 0, "payload": payload,
+        }))
+        .err();
+        let expected = (case["stored"] == false).then_some(ReplayRejection::Oversize);
+        assert_eq!(refusal, expected, "{}", case["name"]);
+    }
+    assert!(
+        serde_json::from_str::<serde_json::Value>(r#""\ud83d""#).is_err(),
+        "a body with a lone surrogate is refused before any event is read"
+    );
+}
+
 // browser-check long-interview validation
 //
 // Validation-only fixtures for BROWSER_CHECK_FLOW=long-interview. Each case
