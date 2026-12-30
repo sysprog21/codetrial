@@ -2,15 +2,19 @@
 
 import assert from "node:assert/strict";
 
-import { closeSetupCheck } from "./source.js";
+import {
+  codePacketCount,
+  countInputEvents,
+  editorState,
+  interviewPage,
+  replaceCode,
+  waitForLocations,
+} from "./diagnostic-navigation-fixture.js";
 import {
   FAKE_MEDIA,
-  browser,
   browserSuite,
-  fakeRoom,
   it,
-  joinRoom,
-  gotoInterview,
+  waitForText,
   waitForWords,
 } from "./suite.js";
 
@@ -72,89 +76,12 @@ function javaLocationsIn(source, names) {
   return reply;
 }
 
-async function interviewPage(
-  t,
-  language,
-  problem = "marquee-letter-tiles",
-  { connected = false } = {},
-) {
-  const page = await browser.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  if (connected) {
-    await fakeRoom(page);
-  }
-  await gotoInterview(page, `problem=${problem}&language=${language}`);
-  // The first judge case's input, shown once the page has loaded the judge,
-  // is the readiness signal. This wait has timed out at Playwright's 30 s
-  // default on a busy gate; 120 s is headroom, not a measured load time.
-  await page.waitForFunction(
-    () => document.querySelector("#candidate-case-input").placeholder !== "",
-    undefined,
-    { timeout: 120_000 },
-  );
-  if (connected) {
-    await joinRoom(page);
-  } else {
-    await closeSetupCheck(page);
-  }
-  assert.equal(await page.locator("#language-select").inputValue(), language);
-  return { page, errors };
-}
-
-async function replaceCode(page, code) {
-  return page.evaluate((value) => {
-    const editor = document.querySelector("#editor");
-    const before = editor.value;
-    editor.value = value;
-    editor.setSelectionRange(value.length, value.length);
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    return before;
-  }, code);
-}
-
-const editorState = (page) =>
-  page.evaluate(() => {
-    const editor = document.querySelector("#editor");
-    return {
-      value: editor.value,
-      start: editor.selectionStart,
-      end: editor.selectionEnd,
-      focused: document.activeElement === editor,
-      activeLine: document
-        .querySelector(".editor-stack")
-        .style.getPropertyValue("--active-line"),
-      scrolls: [
-        editor.scrollTop,
-        document.querySelector("#editor-highlight").scrollTop,
-        document.querySelector("#editor-lines").scrollTop,
-      ],
-      inputEvents: Number(editor.dataset.navigationInputEvents || 0),
-    };
-  });
-
-const codePacketCount = (page) =>
-  page.evaluate(
-    () =>
-      (window.__published || []).filter((item) => item.topic === "code_update")
-        .length,
-  );
-
-async function waitForLocations(page, count) {
-  await page.waitForFunction(
-    (expected) =>
-      document.querySelectorAll("[data-diagnostic-line]").length === expected,
-    count,
-  );
-}
-
 it("multiple C diagnostics navigate by keyboard without editing or publishing code", async (t) => {
   compilerReply = (source) =>
     locationsIn(source, ["missing_first", "missing_second"]);
   const { page, errors } = await interviewPage(t, "c", "marquee-letter-tiles", {
     connected: true,
   });
-  t.after(() => page.close());
   const code = [
     "bool canSpellFromTiles(char* message, char* tiles) {",
     ...Array.from({ length: 60 }, (_, index) => `  // filler ${index}`),
@@ -165,15 +92,7 @@ it("multiple C diagnostics navigate by keyboard without editing or publishing co
     "}",
   ].join("\n");
   const starter = await replaceCode(page, code);
-  await page.evaluate(() => {
-    const editor = document.querySelector("#editor");
-    editor.dataset.navigationInputEvents = "0";
-    editor.addEventListener("input", () => {
-      editor.dataset.navigationInputEvents = String(
-        Number(editor.dataset.navigationInputEvents) + 1,
-      );
-    });
-  });
+  await countInputEvents(page);
 
   await page.click("#run-tests");
   await waitForLocations(page, 2);
@@ -282,8 +201,9 @@ it("Java locations without columns use the pending run snapshot and newer runs r
         name: "<source>:3, go to editor line 3",
       })
       .click();
-    assert.equal(
-      await page.locator("[data-diagnostic-navigation-status]").textContent(),
+    await waitForText(
+      page,
+      "[data-diagnostic-navigation-status]",
       "Code or language has changed. Run tests again to navigate to this location.",
     );
     const afterStaleActivation = await editorState(page);
@@ -318,8 +238,9 @@ it("Java locations without columns use the pending run snapshot and newer runs r
         name: "<source>:4, go to editor line 4",
       })
       .click();
-    assert.equal(
-      await page.locator("[data-diagnostic-navigation-status]").textContent(),
+    await waitForText(
+      page,
+      "[data-diagnostic-navigation-status]",
       "Code or language has changed. Run tests again to navigate to this location.",
     );
     const afterLanguageMismatch = await editorState(page);
@@ -328,6 +249,5 @@ it("Java locations without columns use the pending run snapshot and newer runs r
     assert.deepEqual(errors, []);
   } finally {
     release();
-    await page.close();
   }
 });

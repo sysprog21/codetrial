@@ -710,6 +710,33 @@ test("renderValue output is well formed whichever path made its text", () => {
   }
 });
 
+test("testPayload sends no error line the page made operable", () => {
+  const failing = {
+    label: "bad",
+    pass: false,
+    input: "[1]",
+    expected: "1",
+    got: "-",
+    error: "ValueError: x (line 3, in f)",
+  };
+  const summary = {
+    passed: 0,
+    total: 1,
+    language: "python",
+    code: "x = 1",
+    cases: [failing, { ...failing, label: "mine", candidate: true }],
+  };
+  const lined = {
+    ...summary,
+    cases: summary.cases.map((item) => ({ ...item, errorLine: 3 })),
+  };
+  // When the payload was built is not what this compares.
+  const wire = (value) => ({ ...testPayload(value), at: 0 });
+  assert.deepEqual(wire(lined), wire(summary));
+  const setup = { ...summary, setupError: "SyntaxError: x (line 2)" };
+  assert.deepEqual(wire({ ...setup, setupErrorLine: 2 }), wire(setup));
+});
+
 test("testPayload keeps the agent wire contract and caps failures at four", () => {
   const summary = {
     passed: 1,

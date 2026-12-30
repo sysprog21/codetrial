@@ -16,6 +16,7 @@ import {
   pythonSkip,
   runPythonDriver as runDriver,
   runPythonDriverRuns,
+  errorLineOf,
 } from "./source.js";
 
 const skip = pythonSkip();
@@ -463,6 +464,49 @@ test(
   },
 );
 
+test(
+  "a frame of an earlier run's code names no line of the next run's",
+  { skip },
+  () => {
+    // Pyodide keeps one interpreter, so the hook run 1 added raises from run 1's code, at its line 11, inside run 2's parse; run 2's editor holds other code, whose line 11 is unrelated.
+    const hook = candidateSource("python-driver/audit-hook-claiming-a-line.py");
+    const other = [
+      "class Solution:",
+      "    def matchDisputedCharge(self, nums, target):",
+      "        seen = {}",
+      "        for index, value in enumerate(nums):",
+      "            if target - value in seen:",
+      "                return [seen[target - value], index]",
+      "            seen[value] = index",
+      "        return []",
+      ...Array.from({ length: 8 }, (_, index) => `# note ${index}`),
+      "",
+    ].join("\n");
+    const [, second] = runPythonDriverRuns([hook, other], twoCases);
+    assert.match(second.setupError, /^Forged: forged/);
+    assert.equal(second.setupErrorLine, undefined);
+  },
+);
+
+test(
+  "what prints while the code is parsed still reaches the real stdout",
+  { skip },
+  () => {
+    // An audit hook of an earlier run prints inside the next run's parse and fails it; the top level's output is flushed whichever step failed. Only a failed host shows the real stdout, so a third run fails it.
+    const hook = candidateSource("python-driver/audit-hook-printing-once.py");
+    assert.throws(
+      () =>
+        runPythonDriverRuns(
+          [hook, hook, "def count(value):\n    raise KeyboardInterrupt\n"],
+          countToThree,
+        ),
+      (error) =>
+        /KeyboardInterrupt/.test(error.message) &&
+        /^from the hook$/m.test(error.message),
+    );
+  },
+);
+
 test("a run does not print what the run before it did", { skip }, () => {
   // Only a failed host shows what went to the real stdout.
   assert.throws(
@@ -479,6 +523,59 @@ test("a run does not print what the run before it did", { skip }, () => {
   );
 });
 
+test(
+  "a parse that fails with no SyntaxError is a setup error with no line",
+  { skip },
+  () => {
+    // Code too deeply nested for the parser fails from C with the driver's frame alone, as a parse error does, but as a MemoryError, which has no file name or line to read.
+    const reply = runDriver(
+      `x = ${"-".repeat(200_000)}1\ndef count(value):\n    return value\n`,
+      countToThree,
+    );
+    assert.match(reply.setupError, /^MemoryError: /);
+    assert.equal(reply.setupErrorLine, undefined);
+  },
+);
+
+test(
+  "an audit hook on the frames the driver reads fails only its case",
+  { skip },
+  () => {
+    // CPython audits reading a traceback's frame and a frame's code, so a hook of the code's runs while the driver finds the line; what it raises costs that case its line, never the run.
+    const reply = runDriver(
+      candidateSource("python-driver/audit-hook-refusing-frame-reads.py"),
+      twoCases,
+    );
+    assert.equal(reply.results[0].error, "ValueError: boom");
+    assert.equal(reply.results[0].errorLine, undefined);
+    assert.deepEqual(reply.results[1].actual, [0, 1]);
+  },
+);
+
+test("a SyntaxError a case's builtin raises names no line", { skip }, () => {
+  // The entry is compile itself, so the case's SyntaxError comes from C with the driver's frame alone and the file name the code chose, as the driver's own parse error does; only that parse may name the line it holds.
+  const reply = runDriver(
+    'import functools\nsolve = functools.partial(compile, "x y", "<candidate>")\n',
+    { kind: "function", entry: "solve", cases: [{ input: ["exec"] }] },
+  );
+  assert.match(reply.results[0].error, /^SyntaxError: /);
+  assert.equal(reply.results[0].errorLine, undefined);
+});
+
+test(
+  "a parse error with no line, from a null byte, names none",
+  { skip },
+  () => {
+    // The parser's own error for a null byte carries lineno None, which a paste can put in the editor.
+    const reply = runDriver(
+      "x = 1\u0000\ndef count(value):\n    return value\n",
+      countToThree,
+    );
+    assert.match(reply.setupError, /^SyntaxError: /);
+    assert.equal(reply.setupErrorLine, undefined);
+  },
+);
+
 test("exiting at the top level is a setup error", { skip }, () => {
   // No exit status here: the message is then empty and the exit is named by
   // its type alone, as any exception raised without one is.
@@ -490,7 +587,10 @@ def count(value):
 `,
     countToThree,
   );
-  assert.deepEqual(reply, { setupError: "SystemExit (line 1)" });
+  assert.deepEqual(reply, {
+    setupError: "SystemExit (line 1)",
+    setupErrorLine: 1,
+  });
 
   // Cut to 400 characters with its line, as a case's error is, so a long
   // message cannot flood the Tests panel.
@@ -508,6 +608,7 @@ def count(value):
         0,
         ERROR_LENGTH - " (line 1)".length,
       ) + " (line 1)",
+    setupErrorLine: 1,
   });
 
   // An exit status whose __str__ raises, or itself exits, still reports the
@@ -529,6 +630,7 @@ def count(value):
     );
     assert.deepEqual(unprintable, {
       setupError: "SystemExit: <exception str() failed> (line 7)",
+      setupErrorLine: 7,
     });
   }
 });
@@ -775,6 +877,11 @@ const twoCases = {
 
 const errorLines = [
   {
+    name: "a message that reads like a location keeps the driver's line apart",
+    code: candidateSource("python-driver/message-reading-like-a-location.py"),
+    error: "ValueError: boom (line 99) (line 3, in matchDisputedCharge)",
+  },
+  {
     name: "a Python error names the candidate's innermost line and function",
     code: candidateSource("python-driver/error-in-helper.py"),
     error: "IndexError: list index out of range (line 2, in helper)",
@@ -827,38 +934,58 @@ const errorLines = [
     second: [0, 1],
   },
   {
-    name: "an attribute an exception refuses costs the line, not the run",
+    name: "an attribute an exception refuses costs its message, not its line or the run",
     spec: twoCases,
     code: candidateSource(
       "python-driver/syntax-error-with-hidden-attributes.py",
     ),
-    error: "HiddenSyntax: <exception str() failed>",
+    error:
+      "HiddenSyntax: <exception str() failed> (line 8, in matchDisputedCharge)",
     second: [0, 1],
   },
   {
-    name: "a SyntaxError names the line it claims only when it is a positive int",
-    spec: {
-      kind: "function",
-      entry: "matchDisputedCharge",
-      cases: [1, 2, 3, 4].map((n) => ({ input: [[n], 0] })),
-    },
+    name: "a SyntaxError raised at the top level names its raise, not the line it claims",
+    spec: twoCases,
+    code: 'x = 1\n\nraise SyntaxError("claimed", ("<candidate>", 1, 1, ""))\n',
+    setupError: "SyntaxError: claimed (line 3)",
+  },
+  {
+    // Only a SyntaxError from parsing the code names the line it holds: one
+    // the code raises names the line that raised it, whatever line it claims.
+    name: "a SyntaxError the code raises names its raise, not the line it claims",
+    spec: twoCases,
     code: candidateSource("python-driver/syntax-error-claiming-a-line.py"),
     errors: [
-      "SyntaxError: claimed (line 4, in matchDisputedCharge)",
-      "SyntaxError: claimed (line 4, in matchDisputedCharge)",
-      "SyntaxError: claimed (line 2)",
-      "SyntaxError: claimed (line 4, in matchDisputedCharge)",
+      "SyntaxError: claimed (line 3, in matchDisputedCharge)",
+      "SyntaxError: claimed (line 3, in matchDisputedCharge)",
     ],
   },
   {
-    // The code has four lines, the last one empty, so a claim of line 5 is past it.
+    // A traceback the code builds pairs its own frame with line 6; the code
+    // has five lines, the last one empty, so that line is past it and the
+    // raise names the error. Counted twice, each CRLF would make line 6 look
+    // like one of the code's.
     name: "code with CRLF line endings is counted once per line",
     spec: twoCases,
-    code: "class Solution:\r\n    def matchDisputedCharge(self, nums, target):\r\n        raise SyntaxError('claimed', ('<candidate>', 5, 1, ''))\r\n",
+    code: "import sys, types\r\nclass Solution:\r\n    def matchDisputedCharge(self, nums, target):\r\n        raise ValueError(1).with_traceback(types.TracebackType(None, sys._getframe(), 0, 6))\r\n",
     errors: [
-      "SyntaxError: claimed (line 3, in matchDisputedCharge)",
-      "SyntaxError: claimed (line 3, in matchDisputedCharge)",
+      "ValueError: 1 (line 4, in matchDisputedCharge)",
+      "ValueError: 1 (line 4, in matchDisputedCharge)",
     ],
+  },
+  {
+    // The entry is exec itself, so the error comes from code exec compiled,
+    // no frame of this run's own: its text ends in line 2, which the code
+    // has, and the driver names no line.
+    name: "a message ending in an in-range location from no frame of the code names no line",
+    spec: {
+      kind: "function",
+      entry: "solve",
+      cases: [{ input: ["raise ValueError('x (line 2)')"] }],
+    },
+    code: "solve = exec\n\n\n",
+    error: "ValueError: x (line 2)",
+    line: null,
   },
   {
     name: "code with bare CR line endings keeps its line",
@@ -887,21 +1014,23 @@ const errorLines = [
   {
     // KeyboardInterrupt is neither an Exception nor SystemExit; raised while
     // the driver formats the error, it must still fail only this case.
-    name: "an attribute read that interrupts costs the line, not the run",
+    name: "an attribute read that interrupts costs the message, not the line or the run",
     spec: twoCases,
     code: candidateSource(
       "python-driver/syntax-error-interrupting-on-attribute-reads.py",
     ),
-    error: "InterruptingSyntax: <exception str() failed>",
+    error:
+      "InterruptingSyntax: <exception str() failed> (line 9, in matchDisputedCharge)",
     second: [0, 1],
   },
   {
-    name: "an attribute read that exits costs the line, not the run",
+    name: "an attribute read that exits costs the message, not the line or the run",
     spec: twoCases,
     code: candidateSource(
       "python-driver/syntax-error-exiting-on-attribute-reads.py",
     ),
-    error: "ExitingSyntax: <exception str() failed>",
+    error:
+      "ExitingSyntax: <exception str() failed> (line 11, in matchDisputedCharge)",
     second: [0, 1],
   },
   {
@@ -911,6 +1040,17 @@ const errorLines = [
       "python-driver/exception-raising-on-attribute-reads.py",
     ),
     error: "Refusing: boom (line 8, in matchDisputedCharge)",
+    second: [0, 1],
+  },
+  {
+    // A function the code rebuilt, here under a file name that compares by
+    // its own code, is no code object the driver compiled: its frame is
+    // skipped without reading that name, so the error names the caller and
+    // the run goes on.
+    name: "a frame whose file name is a str subclass costs neither the run nor the line",
+    spec: twoCases,
+    code: candidateSource("python-driver/file-name-as-str-subclass.py"),
+    error: "ValueError: x (line 18, in matchDisputedCharge)",
     second: [0, 1],
   },
   {
@@ -989,10 +1129,12 @@ class Solution:
     second: [0, 1],
   },
   {
-    name: "a function name that is a str subclass keeps the line",
+    // The helper's code object is one the code rebuilt, which could claim any
+    // line, so the nearest frame the driver compiled names the error.
+    name: "a function the code rebuilt is named by the nearest frame of its own code",
     spec: twoCases,
     code: candidateSource("python-driver/function-name-as-str-subclass.py"),
-    error: "ValueError: deep (line 6, in helper)",
+    error: "ValueError: deep (line 12, in matchDisputedCharge)",
     second: [0, 1],
   },
   {
@@ -1111,6 +1253,7 @@ for (const {
   errors,
   setupError,
   second,
+  line,
 } of errorLines) {
   test(name, { skip }, () => {
     const reply = runDriver(code, spec);
@@ -1121,9 +1264,107 @@ for (const {
         reply.results.map((result) => result.error),
         errors,
       );
+    // The line is a field of its own, so a message cannot make one up; with
+    // none, the reply carries no line field at all.
+    assert.equal(reply.setupErrorLine, errorLineOf(setupError));
+    const shown = errors ?? (error === undefined ? [] : [error]);
+    // A row's own line, where given, stands for every case's: null where
+    // the text ends in a location the driver did not name.
+    shown.forEach((text, index) =>
+      assert.equal(
+        reply.results[index].errorLine,
+        line === undefined ? errorLineOf(text) : (line ?? undefined),
+        text,
+      ),
+    );
     if (second !== undefined) assert.deepEqual(reply.results[1].actual, second);
   });
 }
+
+test(
+  "an exec rebound in one run still runs the next run's code",
+  { skip },
+  () => {
+    // The driver runs the code with its own copy of exec, bound before any code ran.
+    const replies = runPythonDriverRuns(
+      [
+        candidateSource("python-driver/builtins-exec-replaced.py"),
+        candidateSource("python-driver/builtins-exec-replaced.py"),
+      ],
+      twoCases,
+    );
+    for (const reply of replies) {
+      assert.equal(reply.setupError, undefined);
+      assert.deepEqual(reply.results[0].actual, [0, 1]);
+    }
+  },
+);
+
+for (const [name, code] of [
+  [
+    "ends no later run",
+    candidateSource("python-driver/builtins-compile-replaced.py"),
+  ],
+  [
+    "names no line of its choosing",
+    candidateSource("python-driver/builtins-compile-claiming-a-line.py"),
+  ],
+])
+  test(`a compile rebound in one run ${name}`, { skip }, () => {
+    // The later run's code is parsed by the driver's own compile, so a
+    // SyntaxError of the earlier code's making can neither end that run nor
+    // name a line of its choosing.
+    const replies = runPythonDriverRuns([code, code], twoCases);
+    for (const reply of replies) {
+      assert.equal(reply.setupError, undefined);
+      assert.equal(reply.setupErrorLine, undefined);
+      assert.deepEqual(reply.results[0].actual, [0, 1]);
+    }
+  });
+
+for (const [name, code] of [
+  ["exits", candidateSource("python-driver/audit-hook-exiting-compile.py")],
+  [
+    "raises an error that cannot be read",
+    candidateSource("python-driver/audit-hook-unreadable-syntax-error.py"),
+  ],
+  [
+    "claims a line",
+    candidateSource("python-driver/audit-hook-claiming-a-line.py"),
+  ],
+  [
+    "raises a SyntaxError whose class compares equal to any",
+    candidateSource(
+      "python-driver/audit-hook-syntax-error-with-a-metaclass.py",
+    ),
+  ],
+  [
+    "raises a plain SyntaxError claiming a line",
+    candidateSource("python-driver/audit-hook-raising-a-plain-syntax-error.py"),
+  ],
+  [
+    "raises a SyntaxError past the code",
+    candidateSource(
+      "python-driver/audit-hook-claiming-a-line-past-the-code.py",
+    ),
+  ],
+  [
+    "raises a SyntaxError whose file name compares by its own code",
+    candidateSource("python-driver/audit-hook-file-name-comparing-badly.py"),
+  ],
+])
+  test(
+    `an audit hook that ${name} on the next parse fails only that run's setup, with no line`,
+    { skip },
+    () => {
+      // An audit hook outlives the run that added it and fires inside the driver's own compile, so what it raises there is the candidate's: it fails the later run's setup and never ends the run itself.
+      const [first, second] = runPythonDriverRuns([code, code], twoCases);
+      assert.deepEqual(first.results[0].actual, [0, 1]);
+      assert.equal(typeof second.setupError, "string");
+      // Neither the line its error claims nor the hook's raise: the hook is run 1's code, and run 2's editor may hold other code.
+      assert.equal(second.setupErrorLine, undefined);
+    },
+  );
 
 test(
   "a builtin rebound in one run reaches no later run's error text",

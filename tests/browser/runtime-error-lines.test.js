@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { base, browser, browserSuite, it, openPage } from "./suite.js";
+import { errorLineOf } from "./source.js";
 import { ERROR_LENGTH, ERROR_NAME_WIDTH } from "../../web/runners.js";
 
 // U+1F600 takes two UTF-16 units, so a cut can fall inside it.
@@ -409,6 +410,56 @@ function matchDisputedCharge(nums, target) {
     error: "custom text (line 7)",
   },
   {
+    name: "a frame at line 0 is passed over for the next one",
+    code: `function matchDisputedCharge(nums, target) {
+  const error = new Error("x");
+  error.stack = "Error: x\\n    at " + self.location.href + ":0:1\\n    at " + self.location.href + ":3:5";
+  throw error;
+}
+`,
+    error: "Error: x (line 3)",
+  },
+  {
+    // Call sites of the code's own, whose line is no number: posting one back
+    // to the page would fail the whole run, so the case fails alone, even with
+    // the worker's Number.isSafeInteger replaced first.
+    name: "a stack of made-up call sites with a line that is not a number names none",
+    code: `Number.isSafeInteger = () => true;
+function matchDisputedCharge(nums, target) {
+  if (nums.length === 4)
+    throw {
+      stack: [
+        {
+          getFileName: () => self.location.href,
+          getLineNumber: () => ({ valueOf: () => 1 }),
+          getColumnNumber: () => 1,
+        },
+      ],
+    };
+  return [0, 1];
+}
+`,
+    error: "[object Object]",
+    second: true,
+  },
+  {
+    name: "a thrown string that reads like a location names no line",
+    code: `function matchDisputedCharge(nums, target) {
+  throw "boom (line 99)";
+}
+`,
+    error: "boom (line 99)",
+    line: null,
+  },
+  {
+    name: "an error whose message reads like a location names the runner's line",
+    code: `function matchDisputedCharge(nums, target) {
+  throw new Error("boom (line 99)");
+}
+`,
+    error: "Error: boom (line 99) (line 2)",
+  },
+  {
     name: "a throw from the runner's own top level names no line",
     code: `"use strict";
 Object.defineProperty(self, "__codetrialEntry", { value: null });
@@ -622,6 +673,8 @@ for (const {
   code,
   error,
   setupError,
+  // A fixture whose message only reads like a location sets `line: null`.
+  line = errorLineOf(error ?? setupError),
   second,
   passes,
 } of javascript) {
@@ -637,10 +690,88 @@ for (const {
     );
     assert.equal(summary.setupError, setupError);
     if (error !== undefined) assert.equal(summary.cases[0].error, error);
+    // The line is a field of its own, so a message cannot make one up.
+    assert.equal(
+      setupError === undefined
+        ? summary.cases[0].errorLine
+        : summary.setupErrorLine,
+      // No line leaves the field out, rather than set to nothing.
+      line ?? undefined,
+    );
     if (second) assert.equal(summary.cases[1].pass, true);
     if (passes) assert.equal(summary.cases[0].pass, true);
   });
 }
+
+it("a top-level error thrown inside the console capture names not its line", async (t) => {
+  // The console capture shares line 1 with the comment. A stack overflow
+  // under a log call is thrown inside it on this engine, a column of the
+  // capture's; where the stack runs out can move with the engine, so only
+  // the capture's own line is ruled out.
+  const page = await openPage(t);
+  await page.goto(`${base}/observer.html`);
+  const summary = await page.evaluate(async () => {
+    const { runBrowserTests } = await import("/runners.js");
+    return runBrowserTests(
+      "runtime-error-lines",
+      "// note\nfunction f(n) { console.log(n); return f(n + 1); }\nf(0);\nfunction matchDisputedCharge(nums, target) {\n  return [];\n}\n",
+      "javascript",
+    );
+  });
+  assert.match(
+    summary.setupError,
+    /^RangeError: Maximum call stack size exceeded/,
+  );
+  assert.notEqual(summary.setupErrorLine, 1);
+  assert.doesNotMatch(summary.setupError, /\(line 1\)$/);
+});
+
+it("a line the worker reports is kept only as a positive integer", async (t) => {
+  const page = await openPage(t);
+  await page.goto(`${base}/observer.html`);
+  // The candidate's code shares the worker and can post a reply of its own,
+  // so the page takes the line only in the one shape a runner gives it, and leaves any other out rather than passing it on as null.
+  const kept = await page.evaluate(async () => {
+    const { runBrowserTests } = await import("/runners.js");
+    const run = async (reply) => {
+      self.Worker = class {
+        postMessage() {
+          setTimeout(() => this.onmessage({ data: reply }));
+        }
+        terminate() {}
+      };
+      return runBrowserTests(
+        "runtime-error-lines",
+        "function matchDisputedCharge(nums, target) {}\n",
+        "javascript",
+      );
+    };
+    const values = [2, "2", 0, -1, 2.5, null, true];
+    const cases = [];
+    const setups = [];
+    for (const value of values) {
+      const error = "Error: x (line 2)";
+      const ran = await run({
+        results: [
+          { error, errorLine: value, timeMs: 0 },
+          { actual: [0, 1], timeMs: 0 },
+        ],
+      });
+      cases.push(
+        Object.hasOwn(ran.cases[0], "errorLine")
+          ? ran.cases[0].errorLine
+          : "none",
+      );
+      const setup = await run({ setupError: error, setupErrorLine: value });
+      setups.push(
+        Object.hasOwn(setup, "setupErrorLine") ? setup.setupErrorLine : "none",
+      );
+    }
+    return { cases, setups };
+  });
+  const expected = [2, "none", "none", "none", "none", "none", "none"];
+  assert.deepEqual(kept, { cases: expected, setups: expected });
+});
 
 it("an uncaught error event with no line names none", async (t) => {
   const page = await openPage(t);

@@ -22,6 +22,7 @@ import {
   reportSaveStatus,
   resultsMarkup,
   runnerStatusMarkup,
+  runtimeErrorMarkup,
   showOriginalProblem,
 } from "../../web/render.js";
 import {
@@ -1015,6 +1016,163 @@ test("C and C++ diagnostics expose every independently remapped location", () =>
     cpp,
     /In file included from <button[^>]+data-diagnostic-line="3"/,
   );
+});
+
+const lineButton = (line) =>
+  `<button type="button" class="diagnostic-location" data-diagnostic-line="${line}" aria-label="line ${line}, go to editor line ${line}">line ${line}</button>`;
+
+test("a runtime error links only the line its runner named", () => {
+  assert.equal(
+    runtimeErrorMarkup(
+      "IndexError: list index out of range (line 2, in helper)",
+      2,
+      5,
+    ),
+    `IndexError: list index out of range (${lineButton(2)}, in helper)`,
+  );
+  assert.equal(
+    runtimeErrorMarkup("TypeError: bad <b> (line 3)", 3, 5),
+    `TypeError: bad &lt;b&gt; (${lineButton(3)})`,
+  );
+  // The name after the line is the code's too, and Python's own hold <>.
+  assert.equal(
+    runtimeErrorMarkup("ValueError: x (line 2, in <lambda>)", 2, 5),
+    `ValueError: x (${lineButton(2)}, in &lt;lambda&gt;)`,
+  );
+  assert.equal(
+    runtimeErrorMarkup("NameError: x (line 1)", 1, 1),
+    `NameError: x (${lineButton(1)})`,
+  );
+  // The candidate writes the message, so a location in it is text: only the
+  // suffix the runner named, at the end, becomes a button.
+  assert.equal(
+    runtimeErrorMarkup("Error: boom (line 4) (line 3)", 3, 5),
+    `Error: boom (line 4) (${lineButton(3)})`,
+  );
+  assert.equal(
+    runtimeErrorMarkup("ValueError: x (line 3, in g) (line 3, in f)", 3, 5),
+    `ValueError: x (line 3, in g) (${lineButton(3)}, in f)`,
+  );
+  for (const [text, line, lineCount] of [
+    // No line from the runner: a thrown string that only reads like one.
+    ["x (line 99)", undefined, 100],
+    ["x (line 2)", null, 5],
+    // The runner's line and the suffix disagree.
+    ["Error: x (line 3)", 2, 5],
+    // Not a line of the snapshot the run executed.
+    ["Error: x (line 6)", 6, 5],
+    ["Error: x (line 0)", 0, 5],
+    ["Error: x (line 2)", 2.5, 5],
+    ["Error: x (line 2)", "2", 5],
+    ["Error: x (line 2)", 2, undefined],
+    // A suffix not at the end, or one whose name holds a parenthesis.
+    ["Error: x (line 2) and more", 2, 5],
+    ["ValueError: x (line 2, in f(g))", 2, 5],
+  ])
+    assert.equal(
+      runtimeErrorMarkup(text, line, lineCount),
+      text,
+      `${text} with line ${line} of ${lineCount}`,
+    );
+});
+
+test("results link the runner's line in a case and in a setup error", () => {
+  const { body } = resultsMarkup(
+    {
+      passed: 0,
+      total: 2,
+      cases: [
+        {
+          label: "Case 1",
+          pass: false,
+          input: "[1]",
+          error: "IndexError: out of range (line 2, in helper)",
+          errorLine: 2,
+          timeMs: 1,
+        },
+        {
+          label: "Case 2",
+          pass: false,
+          input: "[2]",
+          error: "x (line 3)",
+          timeMs: 1,
+        },
+      ],
+    },
+    "done",
+    false,
+    { lineCount: 4 },
+  );
+  assert.equal((body.match(/class="diagnostic-location"/g) ?? []).length, 1);
+  assert.ok(
+    body.includes(
+      `input [1]\nIndexError: out of range (${lineButton(2)}, in helper)`,
+    ),
+  );
+  assert.match(body, /input \[2\]\nx \(line 3\)/);
+  assert.match(body, /data-diagnostic-navigation-status/);
+
+  const setup = resultsMarkup(
+    {
+      setupError: "SyntaxError: invalid syntax (line 4)",
+      setupErrorLine: 4,
+    },
+    "done",
+    false,
+    { lineCount: 4 },
+  ).body;
+  assert.ok(setup.includes(`SyntaxError: invalid syntax (${lineButton(4)})`));
+  assert.match(setup, /data-diagnostic-navigation-status/);
+
+  // Without the snapshot the run executed (another candidate's results, say)
+  // the line stays text.
+  const plain = resultsMarkup({
+    setupError: "SyntaxError: invalid syntax (line 4)",
+    setupErrorLine: 4,
+  }).body;
+  assert.doesNotMatch(plain, /diagnostic-location|navigation-status/);
+});
+
+test("results with no operable location carry no navigation status", () => {
+  const context = { lineCount: 4 };
+  const passed = resultsMarkup(
+    {
+      passed: 1,
+      total: 1,
+      cases: [{ label: "Case 1", pass: true, timeMs: 1 }],
+    },
+    "done",
+    false,
+    context,
+  ).body;
+  const unnamed = resultsMarkup(
+    {
+      passed: 0,
+      total: 1,
+      cases: [
+        {
+          label: "Case 1",
+          pass: false,
+          input: "[1]",
+          // A thrown value that names a line in text alone, which the user
+          // writes, so its quote is escaped and cannot read as a button's.
+          error: 'x (line 2) data-diagnostic-line="2"',
+          timeMs: 1,
+        },
+      ],
+    },
+    "done",
+    false,
+    context,
+  ).body;
+  const setup = resultsMarkup(
+    { setupError: "Error: x (line 2)" },
+    "done",
+    false,
+    context,
+  ).body;
+  for (const body of [passed, unnamed, setup])
+    assert.doesNotMatch(body, /navigation-status|diagnostic-location/);
 });
 
 test("setup errors stay escaped and plain without a compiler snapshot", () => {

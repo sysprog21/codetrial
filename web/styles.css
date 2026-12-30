@@ -1533,8 +1533,8 @@ p {
   white-space: pre-wrap;
 }
 
-/* A compiler location reads as a link inside the diagnostic, not as a
-   button, so it keeps the surrounding monospace run. */
+/* A compiler location or a runtime error's line reads as a link inside the
+   output, not as a button, so it keeps the surrounding monospace run. */
 .diagnostic-location {
   border: 0;
   padding: 0;

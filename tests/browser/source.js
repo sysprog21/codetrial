@@ -260,11 +260,14 @@ module = ast.parse(request["driver"])
 last = module.body.pop()
 scope = {"_CODETRIAL_SPEC": request["spec"]}
 replies = []
+# Bound before any run, since a run's code may rebind the builtins: the host
+# must run the driver again for every run, as Pyodide does.
+run, build, evaluate = exec, compile, eval
 with contextlib.redirect_stdout(sys.stderr):
     for code in request["codes"]:
         scope["_CODETRIAL_CODE"] = code
-        exec(compile(module, "<driver>", "exec"), scope)
-        replies.append(eval(compile(ast.Expression(last.value), "<driver>", "eval"), scope))
+        run(build(module, "<driver>", "exec"), scope)
+        replies.append(evaluate(build(ast.Expression(last.value), "<driver>", "eval"), scope))
 print("\\n".join(replies))
 `;
 
@@ -290,6 +293,15 @@ export function runPythonDriverRuns(codes, spec) {
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
+}
+
+/// The line a runner names beside an error's text, read from the suffix it
+/// ends the text with, " (line N)" or Python's " (line N, in name)": the
+/// expected value of the line field the runner gives beside that text, read
+/// from a test's literal rather than from the runner under test.
+export function errorLineOf(text) {
+  const match = text?.match(/ \(line (\d+)(?:, in [^()\n]*)?\)$/);
+  return match ? Number(match[1]) : undefined;
 }
 
 export function runPythonDriver(code, spec) {
