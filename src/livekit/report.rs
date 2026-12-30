@@ -1244,9 +1244,9 @@ fn report_prompt_text(
     // Passed apart from the rolling assessment, which the report prompt wraps
     // as untrusted material; the prompt owns the ledger's heading and its
     // place. An interview nothing was observed in gives no line.
-    let evidence = state
-        .prompt_evidence(crate::agent::ViewFor::Report)
-        .join("\n");
+    let mut evidence = state.prompt_evidence(crate::agent::ViewFor::Report);
+    evidence.extend(crate::agent::report_run_provenance(state));
+    let evidence = evidence.join("\n");
     let lines = crate::agent::report_transcript_lines(state);
     let transcript = transcript_for_report(&lines);
     let test_summary = if state.code_execution_disabled {
@@ -1318,3 +1318,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/unit/livekit/report_startup.rs"]
 mod startup_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/livekit/report_run_provenance.rs"]
+mod run_provenance_tests;

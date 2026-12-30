@@ -81,10 +81,10 @@ pub use prompts::{
     log_hint_text, numbered, numbered_from, open_question_note, owed_reply, phase_judge_prompt,
     phase_judge_system_instruction, phase_judgment_note, proactive_review, read_board_text,
     read_editor_text, received_test_note, released_follow_ups, report_prompt,
-    report_system_instruction, resumed_context, rolling_assessment, round_skipped, round_started,
-    silence_nudge, spoken_language, test_results_reaction, test_runner_outage_reaction,
-    test_runner_unavailable_reaction, test_setup_error_reaction, time_warning,
-    uncredited_test_results_reaction, unlogged_help_note, unrecorded_earlier_phases,
+    report_run_provenance, report_system_instruction, resumed_context, rolling_assessment,
+    round_skipped, round_started, silence_nudge, spoken_language, test_results_reaction,
+    test_runner_outage_reaction, test_runner_unavailable_reaction, test_setup_error_reaction,
+    time_warning, uncredited_test_results_reaction, unlogged_help_note, unrecorded_earlier_phases,
     unvoiced_record_note, with_owed_reply, wrap_up,
 };
 pub(crate) use prompts::{
@@ -238,9 +238,9 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 54;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 55;
 pub const LIVE_PROMPT_VERSION: u32 = 40;
-pub const REPORT_PROMPT_VERSION: u32 = 30;
+pub const REPORT_PROMPT_VERSION: u32 = 31;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
 

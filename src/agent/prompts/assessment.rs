@@ -607,6 +607,17 @@ The labeled images attached to this message are the whiteboard at the REACTO pha
     format!("{board}\n{phases}")
 }
 
+/// The report brief's line for a latest test run of other code than the final
+/// code. The run is quoted from the browser inside a fence, so only the
+/// server-derived evidence beside it can say so.
+pub fn report_run_provenance(state: &RuntimeState) -> Option<String> {
+    crate::agent::latest_test_report_provenance_note(state).map(|note| {
+        format!(
+            "tests: {note} That report is the TEST-CASE EXECUTION block below: do not cite its passes or failures as results of the final code. It is evidence only about the code that was run."
+        )
+    })
+}
+
 /// What happened in this interview: the brief the reviewer reads before the
 /// rules, and the only half of the prompt that interpolates anything. It is the
 /// request; `report_system_instruction` carries the rest.

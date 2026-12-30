@@ -721,6 +721,19 @@ fn prompt_samples() -> Value {
     for (key, prompt) in report_grounding::phase_judge_repeat_samples(problem) {
         prompts[key] = json!(prompt);
     }
+    for (key, ran) in [
+        ("reportRunOfOtherCode", Some("return []")),
+        ("reportRunOfUnknownCode", None),
+    ] {
+        prompts[key] = json!(report_run_provenance(&RuntimeState {
+            last_test_run: Some(sample_test_run.clone()),
+            last_test_run_code: ran.map(|code| TestedCode {
+                language: "python".to_string(),
+                code: code.to_string(),
+            }),
+            ..working_state.clone()
+        }));
+    }
     prompts["openQuestionNote"] = json!(codetrial::agent::open_question_note(3));
     prompts["earlyCloseCorrection"] =
         json!(codetrial::agent::early_close_correction(&RuntimeState {

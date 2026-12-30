@@ -16,7 +16,7 @@ pub use assessment::{
     BehavioralRound, InterimReviewInput, PhaseJudgeInput, RepeatCue, ReportPromptInput,
     interim_review_prompt, interim_system_instruction, phase_judge_prompt,
     phase_judge_system_instruction, phase_judgment_note, received_test_note, report_prompt,
-    report_system_instruction, rolling_assessment, unvoiced_record_note,
+    report_run_provenance, report_system_instruction, rolling_assessment, unvoiced_record_note,
 };
 pub use instructions::{RuntimeOptions, build_instructions_for_plan};
 #[cfg(test)]
