@@ -429,6 +429,20 @@ function outage(setupError) {
   return { runnerUnavailable: true, setupError };
 }
 
+/// What a run that used up its budget reports. `running` is the case the worker
+/// last said it was starting, or null when the code had not reached one. Every
+/// case shares the budget, so this is where it ran out, not proof that this
+/// case alone is slow. The input is shown as a failing case shows its own,
+/// because a run that timed out has no case rows.
+function timeoutText(spec, running) {
+  const testCase = spec.cases[running];
+  const where = testCase
+    ? ` while running case ${running + 1} (${testCase.label})`
+    : "";
+  const input = testCase ? `\ninput ${renderValue(testCase.input)}` : "";
+  return `Execution timed out after ${testTimeoutMs / 1000}s${where} - check for an infinite loop.${input}`;
+}
+
 /// The contract and case labels every runner receives, without mutating judge data.
 export function runnerSpec(spec, candidateCases = []) {
   const candidates = candidateCases.map((testCase, index) => ({
@@ -1306,6 +1320,7 @@ const JS_RUNNER_SOURCE = `
       const takePrinted = self.__codetrialPrinted ?? (() => "");
       const results = [];
       for (const testCase of spec.cases) {
+        self.postMessage({ running: results.length });
         takePrinted();
         let started = performance.now();
         let elapsed;
@@ -1417,12 +1432,11 @@ function runWorker(code, spec) {
       }),
     );
     const worker = new Worker(url);
+    let running = null;
     const timer = setTimeout(() => {
       worker.terminate();
       URL.revokeObjectURL(url);
-      const error = new Error(
-        `Execution timed out after ${testTimeoutMs / 1000}s - check for an infinite loop.`,
-      );
+      const error = new Error(timeoutText(spec, running));
       // Named as a timeout rather than tagged with a diagnostic, so it reaches
       // the same branch the catch below takes for `AbortSignal.timeout`.
       error.name = "TimeoutError";
@@ -1430,6 +1444,10 @@ function runWorker(code, spec) {
       reject(error);
     }, testTimeoutMs);
     worker.onmessage = (event) => {
+      if (Number.isInteger(event.data?.running)) {
+        running = event.data.running;
+        return;
+      }
       clearTimeout(timer);
       worker.terminate();
       URL.revokeObjectURL(url);
@@ -1861,7 +1879,7 @@ def _flush_stdout():
 
 # In place before the code runs, so that a reference to sys.stdout the code
 # takes at its top level writes here too.
-def _codetrial_main(user_code, spec_json):
+def _codetrial_main(user_code, spec_json, on_case):
     # A handler the last run added would log each line once more, and keep
     # basicConfig from taking the answer's changed arguments. Handlers the
     # answer set to something else are left as they are, and so is a logging
@@ -1878,11 +1896,11 @@ def _codetrial_main(user_code, spec_json):
     real_stdout, printed = sys.stdout, _Printed()
     sys.stdout = own_stdout = printed.as_stdout()
     try:
-        return _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed)
+        return _codetrial_run(user_code, spec_json, on_case, real_stdout, own_stdout, printed)
     finally:
         sys.stdout = real_stdout
 
-def _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed):
+def _codetrial_run(user_code, spec_json, on_case, real_stdout, own_stdout, printed):
     spec = json.loads(spec_json)
     node_class = QuadNode if spec.get("outputType") == "quadTree" else (GraphNode if "graphNode" in (spec.get("argTypes") or []) or spec.get("outputType") == "graphNode" else (NextNode if "nextTree" in (spec.get("argTypes") or []) or spec.get("outputType") == "nextTree" else Node))
     ns = {"ListNode": ListNode, "TreeNode": TreeNode, "Node": node_class, "List": List, "Optional": Optional}
@@ -1927,6 +1945,7 @@ def _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed):
     # The answer may have deleted sys.stdout; its cases then print nowhere.
     top_stdout = _getattr(sys, "stdout", None)
     for case in spec["cases"]:
+        on_case(_len(results))
         # What the answer prints is kept for the case it ran in, which the Tests
         # panel shows. A stdout the code set at the top level stays, since the
         # answer may read it back; one a case left behind, or detached, does not.
@@ -2003,7 +2022,7 @@ def _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed):
             results[-1]["output"] = output.decode("utf-8", "replace")
     return json.dumps({"results": results})
 
-_codetrial_main(_CODETRIAL_CODE, _CODETRIAL_SPEC)
+_codetrial_main(_CODETRIAL_CODE, _CODETRIAL_SPEC, _CODETRIAL_ON_CASE)
 `;
 
 /// Python runs in a Worker for the same reason JavaScript does: `while True:
@@ -2021,6 +2040,7 @@ async function runPython(code, spec, reportStatus = null) {
   reportStatus?.("running");
   return new Promise((resolve) => {
     let timer = null;
+    let running = null;
     // A timeout, a crash or the end of the runtime leaves the worker unusable.
     // A setupError alone (for instance, a syntax error) does not.
     const finish = (value, fatal = false) => {
@@ -2036,13 +2056,16 @@ async function runPython(code, spec, reportStatus = null) {
     timer = setTimeout(() => {
       finish(
         {
-          setupError: `Execution timed out after ${testTimeoutMs / 1000}s - check for an infinite loop.`,
+          setupError: timeoutText(spec, running),
           diagnostic: DIAGNOSTIC.timeout,
         },
         true,
       );
     }, testTimeoutMs);
-    worker.onmessage = (event) => finish(event.data, event.data?.fatal);
+    worker.onmessage = (event) => {
+      if (Number.isInteger(event.data?.running)) running = event.data.running;
+      else finish(event.data, event.data?.fatal);
+    };
     worker.onerror = (event) =>
       finish(
         { setupError: event.message || "The Python runtime crashed." },
@@ -2082,6 +2105,7 @@ async function startPythonWorker() {
         const pyodide = await ready;
         pyodide.globals.set("_CODETRIAL_CODE", event.data.code);
         pyodide.globals.set("_CODETRIAL_SPEC", event.data.spec);
+        pyodide.globals.set("_CODETRIAL_ON_CASE", (running) => self.postMessage({ running }));
         self.postMessage(JSON.parse(pyodide.runPython(${JSON.stringify(pythonDriver)})));
       } catch (error) {
         // Pyodide marks the error that ends its runtime (os._exit, a stack
