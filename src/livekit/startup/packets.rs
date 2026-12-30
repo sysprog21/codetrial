@@ -415,6 +415,8 @@ pub(in crate::livekit) async fn apply_data_packet(
             floor::Event::Reset,
         );
     }
+    // Before the reply that ends a hold, which would answer without it.
+    tell_unreacted_run(context.gemini, context.state, context.activity, packet_at).await;
     let effects = settle_hold(context, &result, &mut reply, packet_at, grace).await;
     if effects.cut_off {
         close_turns(room, context);
@@ -519,6 +521,29 @@ pub(in crate::livekit) async fn apply_data_packet(
         return Ok(ControlFlow::Continue(()));
     };
     finish_interview(room, context, interview, reason).await
+}
+
+/// Tells the model about a run the reaction cooldown kept quiet. Context cuts
+/// off a reply being generated, so it waits for a quiet socket or candidate
+/// speech, which has already stopped that reply. A failed write is retried.
+pub(in crate::livekit) async fn tell_unreacted_run(
+    gemini: &mut GeminiLiveSession,
+    state: &mut RuntimeState,
+    activity: &RuntimeActivity,
+    now: Instant,
+) {
+    let replying = gemini.busy() || activity.reply_unfinished();
+    if replying && !activity.incoming_speech_active(now) {
+        return;
+    }
+    if let Some(text) = crate::agent::unreacted_test_run(state) {
+        if let Err(error) = session::send_plain_context(gemini, state, &text).await {
+            eprintln!("Gemini test run context failed ({error}); waiting for the close");
+            return;
+        }
+        state.test_run_untold = false;
+        state.code_shown.clone_from(&state.code);
+    }
 }
 
 async fn finish_interview(

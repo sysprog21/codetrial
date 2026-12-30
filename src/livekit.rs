@@ -721,7 +721,7 @@ async fn on_watch_tick(
         return Ok(ControlFlow::Continue(()));
     }
     maybe_refresh_context(room, context).await;
-
+    packets::tell_unreacted_run(context.gemini, context.state, context.activity, tick_at).await;
     if let Some(body) = context
         .activity
         .pending_silent_editor(context.state, tick_at)

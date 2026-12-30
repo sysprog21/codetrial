@@ -126,6 +126,7 @@ impl Default for RuntimeState {
             turn_monitor: turn_monitor::TurnMonitor::default(),
             last_test_run: None,
             last_test_run_code: None,
+            test_run_untold: false,
             test_runs: 0,
             tested_code: None,
             tested_passed: None,

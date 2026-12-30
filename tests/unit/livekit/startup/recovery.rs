@@ -477,8 +477,10 @@ async fn a_tool_call_consumed_while_a_prompt_is_owed_keeps_the_original_obligati
     rig.receive_tool_call("call-1").await;
     assert!(!rig.turn.activity.owes_prompt(), "the call answered it");
     assert!(rig.turn.activity.socket.tool_response_outstanding);
+    rig.turn.state.test_run_untold = true;
     let server = tokio::spawn(recording_fresh_gemini(fresh, vec![FreshStep::Ready]));
     assert!(rig.run().await.is_continue());
+    assert!(!rig.turn.state.test_run_untold, "the briefing told it");
     let _ = rig.old_frames().await;
     let seen = server.await.unwrap();
     assert_eq!(seen.len(), 1);

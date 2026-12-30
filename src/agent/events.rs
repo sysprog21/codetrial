@@ -625,10 +625,15 @@ fn apply_test_results(
         state.tested_code = None;
         state.tested_passed = None;
     }
-    state.last_test_run_code = submitted.map(|(code, language)| super::TestedCode {
+    let run_code = submitted.map(|(code, language)| super::TestedCode {
         language: language.to_string(),
         code: code.to_string(),
     });
+
+    // Exact, unlike `since_previous`, whose bound ignores a one-character fix.
+    let repeated =
+        state.last_test_run.as_ref() == Some(payload) && state.last_test_run_code == run_code;
+    state.last_test_run_code = run_code;
     state.last_test_run = Some(payload.clone());
     state.test_runs += 1;
     let real_runs = &mut state.hint_attempt.real_test_runs;
@@ -664,6 +669,7 @@ fn apply_test_results(
         credited: since_previous,
     });
     if !react {
+        state.test_run_untold |= !repeated;
         return DataEventResult {
             test_run: note,
             ..DataEventResult::default()
@@ -673,6 +679,7 @@ fn apply_test_results(
     // Fenced like every other candidate-derived block: the failure labels and
     // values come from the candidate's own program, and the prompt tells the
     // model that test summaries are fenced as untrusted.
+    state.test_run_untold = false;
     let summary = super::untrusted_block(
         "TEST RUN",
         "",

@@ -3,7 +3,7 @@
 //! list at the gate, and only those reach the report.
 
 use super::*;
-use codetrial::agent::{FollowUpRelease, follow_up_release};
+use codetrial::agent::{FollowUpRelease, follow_up_release, unreacted_test_run};
 
 /// The release the early pass appends to its reaction, by its wording.
 const EARLY: &str = "you may raise this follow-up";
@@ -281,4 +281,52 @@ fn a_quick_fix_inside_the_cooldown_still_releases_the_first_follow_up() {
     // Once released, a later pass inside the cooldown is not reacted to.
     let reply = apply_data_event(&mut state, TOPIC_TEST_RESULTS, &packet, 5.0);
     assert!(reply.generate_reply.is_none());
+}
+
+/// A run the cooldown keeps quiet waits to be told, and only the latest is. A
+/// rerun is no news once the model has heard it, and still is until then.
+#[test]
+fn a_run_inside_the_cooldown_waits_to_be_told() {
+    let mut state = two_sum();
+    let run = |state: &mut RuntimeState, code: &str, got: &str, seconds: f64| {
+        let packet = json!({"language": "python", "passed": 0, "total": 3, "code": code,
+            "failures": [{"label": "Case 1", "expected": "[0,1]", "got": got}]});
+        let result = apply_data_event(state, TOPIC_TEST_RESULTS, &packet, seconds);
+        assert_eq!(result.generate_reply.is_some(), seconds > 20.0);
+        unreacted_test_run(state)
+    };
+    let code = state.code.clone();
+    assert_eq!(run(&mut state, &code, "[0,0]", 99.0), None, "reacted to");
+    assert_eq!(run(&mut state, &code, "[0,0]", 5.0), None, "a repeat");
+    let edited = format!("{code}\n# again");
+    type_code(&mut state, "python", &edited);
+    run(&mut state, &edited, "[1,1]", 5.0);
+    run(&mut state, &edited, "[2,2]", 5.0);
+    let told = run(&mut state, &edited, "[2,2]", 5.0).unwrap();
+    for part in ["run #5", "[2,2]", "# again", "on screen", "no reply"] {
+        assert!(told.contains(part), "{told}");
+    }
+    assert!(!told.contains("[1,1]"), "{told}");
+    state.runner_unavailable = Some("python".into());
+    let outage = unreacted_test_run(&state).unwrap();
+    assert!(outage.contains("not the candidate's error"), "{outage}");
+
+    // Another result for the same code is news, and so is the reverse.
+    state.test_run_untold = false;
+    assert!(run(&mut state, &edited, "[3,3]", 5.0).is_some());
+    state.test_run_untold = false;
+    let told = run(&mut state, &code, "[3,3]", 5.0).unwrap();
+    assert!(told.contains("different source or language"), "{told}");
+    // Kept through a hold, and never told once coding is over.
+    let since = std::time::Instant::now();
+    state.thinking_hold = ThinkingHold::Held { since };
+    assert_eq!(unreacted_test_run(&state), None);
+    state.thinking_hold = ThinkingHold::Off;
+    for over in 0..4 {
+        state.ended = over == 0;
+        state.end_requested = over == 1;
+        state.behavioral_round_started = over == 2;
+        assert_eq!(unreacted_test_run(&state).is_some(), over == 3, "{over}");
+    }
+    assert_eq!(run(&mut state, &code, "[4,4]", 99.0), None, "reacted to");
 }

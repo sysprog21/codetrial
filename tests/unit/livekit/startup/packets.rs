@@ -279,4 +279,29 @@ async fn a_follow_up_released_into_a_delivered_reaction_stands() {
         context.state.early_follow_up,
         "released by this packet and delivered"
     );
+
+    // A run inside the cooldown is told by its packet, if the write succeeds,
+    // and one a hold kept is told before the reply that ends the hold.
+    let run = serde_json::json!({"language": "python", "passed": 1, "total": 3});
+    let resume = serde_json::json!({"type": "thinking", "thinking": false});
+    for (closed, held) in [(true, false), (false, false), (false, true)] {
+        let server;
+        (*context.gemini, server) = crate::livekit::tests::fake_recording_socket(None, 1).await;
+        *context.activity = RuntimeActivity::new(Instant::now());
+        context.activity.last_test_reaction = Instant::now();
+        let (mut topic, mut packet) = (crate::runtime::TOPIC_TEST_RESULTS, &run);
+        if closed {
+            context.gemini.shutdown().await.unwrap();
+        }
+        if held {
+            context.state.declare_thinking(Instant::now(), 1);
+            context.state.test_run_untold = true;
+            (topic, packet) = (TOPIC_CONTROL, &resume);
+        }
+        let flow = apply_data_packet(&room, &mut context, interview, topic, packet, true).await;
+        assert!(flow.unwrap().is_continue());
+        assert_eq!(context.state.test_run_untold, closed);
+        let first = server.await.unwrap().pop().unwrap_or_default();
+        assert_eq!(first.to_string().contains("1/3 cases"), !closed, "{first}");
+    }
 }

@@ -40,7 +40,7 @@ pub use progress::{
     LanguageChoiceContext, SincePrevious, greeting, greeting_with_language, language_choice,
     released_follow_ups, spoken_language, test_results_reaction, test_runner_outage_reaction,
     test_runner_unavailable_reaction, test_setup_error_reaction, uncredited_test_results_reaction,
-    unrecorded_earlier_phases,
+    unreacted_test_run, unrecorded_earlier_phases,
 };
 pub(crate) use progress::{early_follow_up, evidenced_among};
 pub use recovery::{

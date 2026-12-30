@@ -510,3 +510,30 @@ fn configured_handoff_quiet_and_recovery_deadlines_have_exact_boundaries() {
     }
     assert_eq!(cases, 216);
 }
+
+/// Context cuts off a reply being generated, so a run the cooldown kept quiet
+/// waits while one is owed, unless speech has stopped that reply already.
+#[tokio::test]
+async fn a_tick_tells_an_unreacted_run_without_cutting_off_a_reply() {
+    for speaking in [false, true] {
+        let mut fixture = TickFixture::new(1500, 5).await;
+        fixture.gemini.shutdown().await.unwrap();
+        (fixture.gemini, fixture.server) = fake_recording_socket(None, 3).await;
+        fixture.gemini.send_text("Asked.").await.unwrap();
+        let activity = &mut fixture.turn.activity;
+        *activity = RuntimeActivity::new(Instant::now());
+        if speaking {
+            activity.note_candidate_voice_activity(true, Instant::now());
+            activity.note_candidate_voice(Instant::now());
+        }
+        let state = &mut fixture.turn.state;
+        state.code = "def solve(): return 2".into();
+        state.last_test_run = Some(serde_json::json!({"passed": 1, "total": 3}));
+        state.test_run_untold = true;
+        fixture.tick().await;
+        fixture.tick().await;
+        assert_eq!(fixture.turn.state.test_run_untold, !speaking);
+        assert_eq!(fixture.turn.state.code_shown.contains("return 2"), speaking);
+        assert_eq!(fixture.finish().await.len(), 1 + usize::from(speaking));
+    }
+}
