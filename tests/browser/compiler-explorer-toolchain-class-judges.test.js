@@ -167,6 +167,30 @@ ${minStack}`,
       assert.equal(await cppStatusOnFullStdout("min-stack", minStack), 1),
   );
 
+  for (const imports of ["import java.awt.List;", "import java.awt.*;"])
+    it(
+      `Java harness runs an answer with ${imports}`,
+      { skip: noJava },
+      async () => {
+        const spec = judges["word-break"];
+        const code = `${imports}
+class Solution {
+    public boolean ${spec.entry}(String s, java.util.List<String> words) {
+        boolean[] ends = new boolean[s.length() + 1];
+        ends[0] = true;
+        for (int i = 0; i < s.length(); i++)
+            for (String word : words)
+                if (ends[i] && s.startsWith(word, i)) ends[i + word.length()] = true;
+        return ends[s.length()];
+    }
+}`;
+        assert.deepEqual(
+          (await runJudge("java", "word-break", code)).map((r) => r.actual),
+          spec.cases.map((testCase) => testCase.expected),
+        );
+      },
+    );
+
   // javac ends a line at CR, LF or both, and nowhere else.
   it("Java harness reads line ends above and after imports as javac does", () => {
     const harness = (code) => generateHarness("java", judges["two-sum"], code);
@@ -200,12 +224,6 @@ ${minStack}`,
       "two-sum",
       "import java.util.*\nclass Solution {}",
       "<source>:1: error: ';' expected\nimport java.util.*\n                  ^\n",
-    ],
-    [
-      "an import that hides a name the node types use",
-      "two-sum",
-      "import java.awt.List;\nclass Solution {}",
-      "<source>:1: error: type List does not take parameters\nimport java.awt.List;\n                     ^\n",
     ],
     [
       "a class on the line of a tab-indented import",

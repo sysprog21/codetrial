@@ -45,7 +45,7 @@ test("type mapper covers bank function types for C, C++ and Java", () => {
   );
   assert.equal(
     compilerType("list<list<string>>", "java"),
-    "List<List<String>>",
+    "java.util.List<java.util.List<String>>",
   );
 
   for (const type of bankFunctionTypes()) {
