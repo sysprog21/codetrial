@@ -13945,10 +13945,10 @@
       {
         "label": "prefix no word begins with",
         "input": [
-          ["Trie", "insert", "startsWith", "startsWith", "startsWith", "startsWith", "startsWith"],
-          [[], ["car"], ["cat"], ["ar"], ["cor"], ["bar"], ["cat"]]
+          ["Trie", "insert", "startsWith", "startsWith", "startsWith", "startsWith", "startsWith", "startsWith", "startsWith"],
+          [[], ["car"], ["cat"], ["ar"], ["cor"], ["bar"], ["cat"], ["co"], ["b"]]
         ],
-        "expected": [null, null, false, false, false, false, false]
+        "expected": [null, null, false, false, false, false, false, false, false]
       },
       {
         "label": "prefix reaches the end of the word",
@@ -13957,6 +13957,38 @@
           [[], ["dog"], ["dog"], ["dogs"], ["d"]]
         ],
         "expected": [null, null, true, false, true]
+      },
+      {
+        "label": "insert after a failed lookup",
+        "input": [
+          ["Trie", "insert", "startsWith", "insert", "startsWith", "startsWith"],
+          [[], ["car"], ["do"], ["dog"], ["do"], ["ca"]]
+        ],
+        "expected": [null, null, false, null, true, true]
+      },
+      {
+        "label": "shorter word stored first",
+        "input": [
+          ["Trie", "insert", "insert", "search"],
+          [[], ["app"], ["apple"], ["app"]]
+        ],
+        "expected": [null, null, null, true]
+      },
+      {
+        "label": "prefix lookup before word search",
+        "input": [
+          ["Trie", "insert", "startsWith", "search"],
+          [[], ["car"], ["ca"], ["ca"]]
+        ],
+        "expected": [null, null, true, false]
+      },
+      {
+        "label": "longer word stored first",
+        "input": [
+          ["Trie", "insert", "insert", "search", "search"],
+          [[], ["apple"], ["app"], ["apple"], ["app"]]
+        ],
+        "expected": [null, null, null, true, true]
       }
     ]
   },
