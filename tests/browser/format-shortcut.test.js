@@ -656,18 +656,17 @@ it("a result is not announced over a buffer that changed before the frame", asyn
   const { page, errors } = await interviewPage(t);
   await setBuffer(page, MESSY);
   // The edit lands after the result was applied and before the frame that
-  // writes the status.
-  await page.evaluate(() => {
+  // writes the status. The button is also not busy before the chord, when a
+  // repaint can still be due, so the formatted text is what marks the moment.
+  await page.evaluate((formatted) => {
     const frame = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (callback) =>
       frame((time) => {
-        if (
-          !document.querySelector("#editor-format").classList.contains("busy")
-        )
-          document.querySelector("#editor").value += "// later";
+        const editor = document.querySelector("#editor");
+        if (editor.value === formatted) editor.value += "// later";
         callback(time);
       });
-  });
+  }, tidy);
   await page.keyboard.press(CHORD);
   await page.waitForFunction(() =>
     document.querySelector("#editor").value.endsWith("// later"),
@@ -684,17 +683,15 @@ it("a result is not announced over an editor locked before the frame", async (t)
   await setBuffer(page, MESSY);
   // The lock lands after the result was applied and before the frame that
   // writes the status, as the behavioral round or the end of coding can.
-  await page.evaluate(() => {
+  await page.evaluate((formatted) => {
     const frame = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (callback) =>
       frame((time) => {
-        if (
-          !document.querySelector("#editor-format").classList.contains("busy")
-        )
-          document.querySelector("#editor").disabled = true;
+        const editor = document.querySelector("#editor");
+        if (editor.value === formatted) editor.disabled = true;
         callback(time);
       });
-  });
+  }, tidy);
   await page.keyboard.press(CHORD);
   await page.waitForFunction(() => document.querySelector("#editor").disabled);
   assert.equal(await buffer(page), tidy);
