@@ -814,6 +814,7 @@ test("only changed editor text dismisses Jim", async (t) => {
     flushPendingLanguagePublish: () => events.push("language"),
     scheduleEditorPaint: () => events.push("paint"),
     flushPendingEditorPublish: () => events.push("publish"),
+    roundAnswerOwed: () => false,
     codePublishTimer: null,
     CODE_PUBLISH_DEBOUNCE_MS: 300,
     setTimeout,
