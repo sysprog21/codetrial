@@ -365,7 +365,10 @@ function remapDiagnostics(text, { offset, lineCount }) {
       afterLocation && JAVAC_CARET.test(inputLines[index + 1] ?? "");
     afterLocation = false;
     if (excerpt) {
-      if (!inHarness) lines.push(line);
+      if (inHarness) continue;
+      const [code, caret] = withoutNodeTypes(line, inputLines[index + 1]);
+      inputLines[index + 1] = caret;
+      lines.push(code);
       continue;
     }
     if (SCOPE.test(line)) {
@@ -878,6 +881,39 @@ function cppPrefixGuard(spec, lengthName) {
   return `if (${lengthName} < 0 || ${lengthName} > (int)${name}.size()) throw runtime_error("Return value must be an integer length for the kept prefix.");`;
 }
 
+const JAVA_LIST_TYPES =
+  "class ListNode { int val; ListNode next; ListNode() { this(0, null); } ListNode(int val) { this(val, null); } ListNode(int val, ListNode next) { this.val = val; this.next = next; } } class TreeNode { int val; TreeNode left; TreeNode right; TreeNode() { this(0, null, null); } TreeNode(int val) { this(val, null, null); } TreeNode(int val, TreeNode left, TreeNode right) { this.val = val; this.left = left; this.right = right; } }";
+const JAVA_NODE_TYPE =
+  "class Node { public int val; public boolean isLeaf; public Node next; public Node random; public List<Node> neighbors; public Node left; public Node right; public Node topLeft; public Node topRight; public Node bottomLeft; public Node bottomRight; public Node() { this(0); } public Node(int val) { this.val = val; this.neighbors = new ArrayList<>(); } public Node(int val, boolean isLeaf) { this(val); this.isLeaf = isLeaf; } public Node(boolean val, boolean isLeaf) { this(val ? 1 : 0, isLeaf); } public Node(int val, ArrayList<Node> neighbors) { this.val = val; this.neighbors = neighbors; } public Node(int val, Node left, Node right, Node next) { this(val); this.left = left; this.right = right; this.next = next; } public Node(int val, boolean isLeaf, Node topLeft, Node topRight, Node bottomLeft, Node bottomRight) { this(val, isLeaf); this.topLeft = topLeft; this.topRight = topRight; this.bottomLeft = bottomLeft; this.bottomRight = bottomRight; } public Node(boolean val, boolean isLeaf, Node topLeft, Node topRight, Node bottomLeft, Node bottomRight) { this(val ? 1 : 0, isLeaf, topLeft, topRight, bottomLeft, bottomRight); } }";
+
+/// Java takes imports only before the first class, so the node types follow
+/// the answer's own. They come before the rest of it so that an answer that
+/// defines `Node` again gets the error on its own line, and they add no line,
+/// which keeps every answer at one offset.
+function javaPrelude(types, candidateCode) {
+  const source = `import java.util.*;\n${candidateCode}`;
+  let end = 0;
+  for (const { 0: token, index } of source.matchAll(
+    /\s+|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|import\b[^;\n\r/]*;?/gy,
+  ))
+    if (token.startsWith("import")) end = index + token.length;
+  return source.slice(0, end) + types + source.slice(end);
+}
+
+/// javac's excerpt of a line that javaPrelude put the types on, and the caret
+/// under it, as they would be without them. An error in the types themselves
+/// points at the end of the import they follow.
+function withoutNodeTypes(line, caret) {
+  const start = line.indexOf(JAVA_LIST_TYPES);
+  if (start < 0) return [line, caret];
+  let end = start + JAVA_LIST_TYPES.length;
+  if (line.startsWith(JAVA_NODE_TYPE, end)) end += JAVA_NODE_TYPE.length;
+  const under =
+    caret.slice(0, start) +
+    (caret.slice(end) || (caret.length > start ? "^" : ""));
+  return [line.slice(0, start) + line.slice(end), under];
+}
+
 /// The Java harnesses below stay on Java 8 syntax, which is why `jsonAny` tests
 /// types with a plain `instanceof` and a cast rather than the pattern matching
 /// that reads better. Compiler Explorer runs a current JDK, so the modern form
@@ -890,11 +926,7 @@ function javaHarness(spec, candidateCode) {
     /\bpublic(?=\s+class\s+Solution\b)/g,
     "",
   );
-  return `import java.util.*;
-class ListNode { int val; ListNode next; ListNode() { this(0, null); } ListNode(int val) { this(val, null); } ListNode(int val, ListNode next) { this.val = val; this.next = next; } }
-class TreeNode { int val; TreeNode left; TreeNode right; TreeNode() { this(0, null, null); } TreeNode(int val) { this(val, null, null); } TreeNode(int val, TreeNode left, TreeNode right) { this.val = val; this.left = left; this.right = right; } }
-class Node { public int val; public boolean isLeaf; public Node next; public Node random; public List<Node> neighbors; public Node left; public Node right; public Node topLeft; public Node topRight; public Node bottomLeft; public Node bottomRight; public Node() { this(0); } public Node(int val) { this.val = val; this.neighbors = new ArrayList<>(); } public Node(int val, boolean isLeaf) { this(val); this.isLeaf = isLeaf; } public Node(boolean val, boolean isLeaf) { this(val ? 1 : 0, isLeaf); } public Node(int val, ArrayList<Node> neighbors) { this.val = val; this.neighbors = neighbors; } public Node(int val, Node left, Node right, Node next) { this(val); this.left = left; this.right = right; this.next = next; } public Node(int val, boolean isLeaf, Node topLeft, Node topRight, Node bottomLeft, Node bottomRight) { this(val, isLeaf); this.topLeft = topLeft; this.topRight = topRight; this.bottomLeft = bottomLeft; this.bottomRight = bottomRight; } public Node(boolean val, boolean isLeaf, Node topLeft, Node topRight, Node bottomLeft, Node bottomRight) { this(val ? 1 : 0, isLeaf, topLeft, topRight, bottomLeft, bottomRight); } }
-${candidateCode}
+  return `${javaPrelude(JAVA_LIST_TYPES + JAVA_NODE_TYPE, candidateCode)}
 class Main {
   private static final class HarnessCheck extends java.lang.RuntimeException {
     HarnessCheck(String message) { super(message); }
@@ -945,10 +977,7 @@ function javaClassHarness(spec, candidateCode) {
     new RegExp(`\\bpublic(?=\\s+class\\s+${spec.className}\\b)`, "g"),
     "",
   );
-  return `import java.util.*;
-class ListNode { int val; ListNode next; ListNode() { this(0, null); } ListNode(int val) { this(val, null); } ListNode(int val, ListNode next) { this.val = val; this.next = next; } }
-class TreeNode { int val; TreeNode left; TreeNode right; TreeNode() { this(0, null, null); } TreeNode(int val) { this(val, null, null); } TreeNode(int val, TreeNode left, TreeNode right) { this.val = val; this.left = left; this.right = right; } }
-${candidateCode}
+  return `${javaPrelude(JAVA_LIST_TYPES, candidateCode)}
 class Main {
   static String json(String value) { StringBuilder out = new StringBuilder("\\""); for (char c : value.toCharArray()) { if (c == '\\\\' || c == '"') out.append('\\\\').append(c); else if (c < 0x20) out.append(String.format("\\\\u%04x", (int) c)); else out.append(c); } return out.append('"').toString(); }
   static String json(boolean value) { return value ? "true" : "false"; }
