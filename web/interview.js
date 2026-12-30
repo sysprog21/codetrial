@@ -3645,8 +3645,11 @@ function startingLanguage() {
 /// buffer to switch, only the language the token will name.
 function chooseLanguage(language) {
   languageChoiceCommitted = true;
-  if (problem) setLanguage(language);
-  else if (languages.includes(language)) state.language = language;
+  // The behavioral round freezes the tab with the code: the agent grades the
+  // one it opened on, and the report has to show the same one.
+  if (problem) {
+    if (frameworkRound === "coding") setLanguage(language);
+  } else if (languages.includes(language)) state.language = language;
   nodes.languageSelect.value = state.language;
   nodes.preflightLanguage.value = state.language;
 }
@@ -3711,7 +3714,9 @@ function applyLanguages(spec) {
       ? option.dataset.label + " (unavailable: " + availability.reason + ")"
       : option.dataset.label;
     option.title = availability?.message ?? "";
-    option.disabled = availability !== null;
+    option.disabled =
+      availability !== null ||
+      (frameworkRound === "behavioral" && option.value !== state.language);
   }
   nodes.languageSelect.title =
     languageAvailability(state.language, spec)?.message ?? "";
@@ -4038,7 +4043,7 @@ function receiveControl(bytes, participant, room) {
         frameworkRound = "behavioral";
         if (whiteboard) paintBoard();
         else exampleBoard?.refresh();
-        updateRunAvailability();
+        applyLanguages(appliedJudge);
         renderFrameworkProgress();
         // The card sits above the ending overlay, which hides it on the way
         // in; a notice the agent retried after End must not bring it back.
