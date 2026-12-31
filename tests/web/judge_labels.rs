@@ -419,6 +419,8 @@ fn browser_judges_cover_tricky_cases() {
         ),
         ("binary-search-tree-iterator", "left skew bst"),
         ("count-complete-tree-nodes", "partial final level"),
+        ("count-complete-tree-nodes", "full last level"),
+        ("count-complete-tree-nodes", "every value zero"),
         (
             "lowest-common-ancestor-of-a-binary-tree",
             "ancestor is one target",
