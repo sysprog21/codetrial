@@ -104,7 +104,7 @@ features = ["test"]
 default-features = false
 
 [target.'cfg(target_os = "linux")'.dependencies.zbus]
-version = "6.9"
+version = "6.10"
 features = [
     "default-rt",
     "service",
