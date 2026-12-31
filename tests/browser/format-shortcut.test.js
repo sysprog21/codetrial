@@ -28,6 +28,7 @@ const PROBLEM = "chargeback-pair-match";
 const MESSY =
   "function matchDisputedCharge(nums,target){const seen=new Map();for(let i=0;i<nums.length;i++){const want=target-nums[i];if(seen.has(want))return [seen.get(want),i];seen.set(nums[i],i)}return []}\n";
 const CHORD = "Shift+Alt+F";
+const FIND = process.platform === "darwin" ? "Meta+F" : "Control+F";
 
 let tidy = "";
 
@@ -181,17 +182,17 @@ async function assertPainted(page, code, message) {
 it("Format is available for JavaScript and Python only", async (t) => {
   const { page, errors, formatterRequests, ruffRequests } =
     await interviewPage(t);
-  // Formatting is named only on JavaScript; completion works on every tab.
+  // Formatting is named only on JavaScript; the others work on every tab.
   assert.equal(
     await page.locator("#editor").getAttribute("aria-keyshortcuts"),
-    "Alt+/ Shift+Alt+F",
+    `Alt+/ ${FIND} Shift+Alt+F`,
   );
   assert.match(await formatButton(page).getAttribute("title"), /in the editor/);
   await page.locator("#language-select").selectOption("python");
   assert.equal(await pythonFormatButton(page).isDisabled(), false);
   assert.equal(
     await page.locator("#editor").getAttribute("aria-keyshortcuts"),
-    "Alt+/",
+    `Alt+/ ${FIND}`,
   );
   for (const language of ["c", "cpp", "java"]) {
     await page.locator("#language-select").selectOption(language);
@@ -274,7 +275,7 @@ it("Python, C, C++ and Java keep the chord", async (t) => {
     );
     assert.equal(
       await page.locator("#editor").getAttribute("aria-keyshortcuts"),
-      "Alt+/",
+      `Alt+/ ${FIND}`,
       language,
     );
   }

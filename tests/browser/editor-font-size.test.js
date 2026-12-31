@@ -1,9 +1,9 @@
 // Run with: node --test tests/browser/editor-font-size.test.js
 //
 // The code font size is a candidate's choice kept between visits. What can
-// break is the agreement between the textarea, the highlight overlay and the
-// gutter: one layer at a different size or offset and the caret drifts away
-// from the glyphs it edits, so every offered size is checked in a real browser.
+// break is the agreement between the textarea, its overlays and the gutter: one
+// layer at a different size or offset and the caret drifts away from the glyphs
+// it edits, so every offered size is checked in a real browser.
 
 import assert from "node:assert/strict";
 
@@ -30,22 +30,77 @@ async function openEditor(page) {
 /// size. Refilled after every reload, because the buffer is not kept. Set with
 /// one input event rather than `page.fill`, which takes half a minute to type
 /// this many lines.
-const fillLongBuffer = (page) =>
-  page.evaluate(() => {
+const fillLongBuffer = (page, endOf = () => "") =>
+  page.evaluate(
+    (lines) => {
+      const editor = document.querySelector("#editor");
+      editor.value = lines.join("\n");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+    Array.from({ length: 1200 }, (_, i) => `x = ${i}${endOf(i)}`),
+  );
+
+/// The long buffer with every hundredth line too long to fit, and the find
+/// panel open on text that stands on both sides of the wrap. The emoji come
+/// from a font of their own, at a width the code font does not set.
+async function markLongBuffer(page) {
+  await fillLongBuffer(page, (i) =>
+    i % 100 ? "" : `  # ${"\u{1f600} word ".repeat(40)}x = 1`,
+  );
+  await page.locator("#editor").press("ControlOrMeta+f");
+  await page.locator("#editor-find-query").fill("x = 1");
+}
+
+/// How far any find mark stands from the same text in the highlight, in px,
+/// with the textarea scrolled and the layers left to follow it.
+const marksDrift = (page) =>
+  page.evaluate(async () => {
     const editor = document.querySelector("#editor");
-    editor.value = Array.from({ length: 1200 }, (_, i) => `x = ${i}`).join(
-      "\n",
+    editor.scrollTop = editor.scrollHeight / 2;
+    editor.scrollLeft = 300;
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done)),
     );
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    const texts = document.createTreeWalker(
+      document.querySelector("#editor-highlight"),
+      NodeFilter.SHOW_TEXT,
+    );
+    let node = texts.nextNode();
+    let offset = 0;
+    let from = 0;
+    let drift = 0;
+    const marks = document.querySelectorAll("#editor-marks mark");
+    for (const mark of marks) {
+      const at = editor.value.indexOf("x = 1", from);
+      from = at + 5;
+      while (offset + node.length <= at) {
+        offset += node.length;
+        node = texts.nextNode();
+      }
+      const glyph = document.createRange();
+      glyph.setStart(node, at - offset);
+      glyph.setEnd(node, at - offset + 1);
+      const [a] = glyph.getClientRects();
+      const [b] = mark.getClientRects();
+      drift = Math.max(drift, Math.abs(a.left - b.left));
+      drift = Math.max(drift, Math.abs(a.top - b.top));
+    }
+    const scrolled = [editor.scrollTop, editor.scrollLeft];
+    return { marks: marks.length, drift, scrolled };
   });
 
 const editorMetrics = (page) =>
   page.evaluate(() => {
-    const layers = ["#editor", "#editor-highlight", "#editor-lines"].map((id) =>
-      document.querySelector(id),
-    );
-    const [editor, , gutter] = layers;
+    const layers = [
+      "#editor",
+      "#editor-highlight",
+      "#editor-lines",
+      "#editor-marks",
+    ].map((id) => document.querySelector(id));
+    const [editor, , gutter, marks] = layers;
     return {
+      wrap: editor.parentElement.classList.contains("wrap"),
+      marksLeft: marks.getBoundingClientRect().left,
       sizes: layers.map((node) => getComputedStyle(node).fontSize),
       lineHeights: layers.map((node) => getComputedStyle(node).lineHeight),
       gutterRight: gutter.getBoundingClientRect().right,
@@ -75,6 +130,9 @@ function assertLayersAgree(metrics, label) {
     `${label}: ${metrics.lineHeights}`,
   );
   assert.equal(metrics.editorLeft, metrics.highlightLeft, label);
+  assert.equal(metrics.editorLeft, metrics.marksLeft, label);
+  // Wrapping puts the gutter away.
+  if (metrics.wrap) return;
   assert.equal(metrics.editorLeft, metrics.gutterRight, label);
   assert.equal(metrics.gutterOverflows, false, `${label}: gutter overflows`);
 }
@@ -89,6 +147,13 @@ async function stepThrough(page, direction, sizes) {
     const metrics = await editorMetrics(page);
     assert.equal(metrics.sizes[0], size, `${direction} to ${size}`);
     assertLayersAgree(metrics, `${direction} ${size}`);
+    const { marks, drift, scrolled } = await marksDrift(page);
+    const label = `wrap ${metrics.wrap}, ${size}`;
+    // 1, 10 to 19, 100 to 199, 1000 to 1199 and the twelve long lines' ends.
+    assert.equal(marks, 323, label);
+    assert.ok(drift < 0.5, `${label}: a mark is ${drift}px off its text`);
+    assert.ok(scrolled[0] > 0, `${label}: scrolled down`);
+    assert.equal(scrolled[1] > 0, !metrics.wrap, `${label}: scrolled across`);
     assert.equal(
       metrics[disabled],
       index === sizes.length - 1,
@@ -114,6 +179,7 @@ it("every offered code font size keeps the editor layers in line, and is remembe
   assert.equal(initial.largerDisabled, false);
   assertLayersAgree(initial, "default");
 
+  await markLongBuffer(page);
   await stepThrough(page, "larger", ["16px", "18px", "20px", "24px"]);
 
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -123,7 +189,12 @@ it("every offered code font size keeps the editor layers in line, and is remembe
   assert.equal(returning.sizes[0], "24px", "the choice is remembered");
   assert.equal(returning.largerDisabled, true);
 
-  await stepThrough(page, "smaller", ["20px", "18px", "16px", "14px", "12px"]);
+  const down = ["20px", "18px", "16px", "14px", "12px"];
+  await markLongBuffer(page);
+  await stepThrough(page, "smaller", down);
+  await page.click("#editor-wrap-toggle");
+  await stepThrough(page, "larger", ["14px", "16px", "18px", "20px", "24px"]);
+  await stepThrough(page, "smaller", down);
 
   await page.click("#editor-font-larger");
   const back = await editorMetrics(page);

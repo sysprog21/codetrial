@@ -400,6 +400,29 @@ export function shortcutKey(event) {
   return event.key;
 }
 
+/// Whether the platform's own command key is held, Cmd on a Mac and Ctrl
+/// elsewhere, without the other or Alt.
+function isPrimaryChord(event, mac) {
+  return (
+    (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+    !event.altKey
+  );
+}
+
+/// "undo" or "redo" for the platform's own history chords, or null.
+export function historyKeystroke(event, mac) {
+  if (!isPrimaryChord(event, mac)) return null;
+  const key = shortcutKey(event);
+  if (key === "z") return event.shiftKey ? "redo" : "undo";
+  return !mac && key === "y" && !event.shiftKey ? "redo" : null;
+}
+
+export function isFindKeystroke(event, mac) {
+  return (
+    isPrimaryChord(event, mac) && !event.shiftKey && shortcutKey(event) === "f"
+  );
+}
+
 // Shift+Alt+F, the chord VS Code formats with. Ctrl and Meta are refused
 // because AltGr reports as Ctrl+Alt on Windows and types a character of its
 // own; a composition is the input method's.

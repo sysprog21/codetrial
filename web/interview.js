@@ -19,6 +19,7 @@ import {
   rememberAssignment,
   resetAssignments,
 } from "./selection.js";
+import { mountEditorFind } from "./editor-find.js";
 import { createEditorHistory, editorSnapshot } from "./editor-history.js";
 import { createReportRecovery } from "./report-recovery.js";
 import { createAudioPlayback } from "./audio-playback.js";
@@ -257,6 +258,7 @@ let exampleBoard = null;
 let drawingTurn = null;
 let editorInitialized = false;
 let editorCompletion = null;
+let editorFind = null;
 /// The room and token of a start the server is holding an interviewer for,
 /// until the candidate has joined it. A start the page gives up on before then
 /// hands that interviewer back instead of leaving it to wait out its no-show
@@ -723,6 +725,8 @@ const nodes = {
   languageSelect: document.querySelector("#language-select"),
   preflightLanguage: document.querySelector("#preflight-language"),
   editorHighlight: document.querySelector("#editor-highlight"),
+  editorMarks: document.querySelector("#editor-marks"),
+  editorFind: document.querySelector("#editor-find"),
   editorLines: document.querySelector("#editor-lines"),
   editorStack: document.querySelector(".editor-stack"),
   editorFontSmaller: document.querySelector("#editor-font-smaller"),
@@ -1271,18 +1275,17 @@ function announceRestore(message, stillTrue) {
   });
 }
 
+/// Whether the code may no longer be changed, by a control or by typing.
+function editorLocked() {
+  return codingClosed() || nodes.editor.disabled || nodes.editor.readOnly;
+}
+
 // Restoring is one ordinary, undoable edit in the current language.
 function restoreStarter() {
   clearRestoreStatus();
   clearFormatStatus();
   const starter = problem?.starterCode[state.language];
-  if (
-    codingClosed() ||
-    nodes.editor.disabled ||
-    nodes.editor.readOnly ||
-    starter === undefined
-  )
-    return;
+  if (editorLocked() || starter === undefined) return;
   if (nodes.editor.value === starter) {
     editorEdits += 1;
     editorHistory.markStarter();
@@ -1334,9 +1337,7 @@ function announceFormat(message, code) {
 function formatAvailable() {
   return (
     (state.language === "javascript" || state.language === "python") &&
-    !codingClosed() &&
-    !nodes.editor.disabled &&
-    !nodes.editor.readOnly
+    !editorLocked()
   );
 }
 
@@ -1426,7 +1427,7 @@ function renderFormatButton() {
 }
 
 function renderEditorShortcuts() {
-  const shortcuts = ["Alt+/"];
+  const shortcuts = ["Alt+/", mac ? "Meta+F" : "Control+F"];
   if (state.language === "javascript") shortcuts.push("Shift+Alt+F");
   nodes.editor.setAttribute("aria-keyshortcuts", shortcuts.join(" "));
 }
@@ -1692,7 +1693,14 @@ function bindEvents() {
       onEdit: workspaceEdited,
       indentFor,
       formatCode: formatJavaScriptShortcut,
+      openFind: () => editorFind.open(),
     },
+  });
+  editorFind = mountEditorFind(nodes, {
+    applyEdit: applyEditorEdit,
+    restoreHistory: restoreEditorHistory,
+    locked: editorLocked,
+    mac,
   });
   editorCompletion = mountEditorCompletion(
     nodes.editor,
@@ -5153,6 +5161,7 @@ function endInterview(reason) {
     }
   }
   if (strict) updateRunAvailability();
+  editorFind.syncLock();
   mutedSpeech.stop();
   // The reminder is about being heard in the interview, which is over.
   nodes.mutedSpeechReminder.hidden = true;
@@ -5521,6 +5530,7 @@ function syncPracticeFocusButtons() {
 
 function renderReport() {
   if (strict) updateRunAvailability();
+  editorFind.syncLock();
   // The interview is over. Both report paths, agent-sent and offline, land
   // here, so this is the one place that has to stop the render loop and the
   // one place that has to release the devices. Only the agent-sent path used
@@ -6186,6 +6196,8 @@ function scheduleEditorPaint() {
 /// candidate does and none of it changes the numbers down the side.
 ///
 function paintEditor(showMatch = document.activeElement === nodes.editor) {
+  // First, so the scroll sync that ends the paint finds the new marks in place.
+  editorFind?.refresh();
   paintWorkspace(
     {
       nodes,
