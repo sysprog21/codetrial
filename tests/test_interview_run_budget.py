@@ -2718,12 +2718,13 @@ irb = importlib.util.module_from_spec(spec)
 sys.modules["irb"] = irb
 spec.loader.exec_module(irb)
 real = irb.file_sha256
+now = [time.monotonic()]
 def slow(path):
-    time.sleep(0.6)
+    now[0] += 0.6
     return real(path)
 original = irb.PermitService.__init__
 def init(self, *args, **kwargs):
-    kwargs["hasher"] = slow
+    kwargs.update(hasher=slow, clock=lambda: now[0])
     original(self, *args, **kwargs)
 irb.PermitService.__init__ = init
 sys.exit(irb.main(sys.argv[2:]))
@@ -2854,6 +2855,18 @@ class JoinPermitHashTests(Scratch):
         self.assertEqual(over.fault, "join_hash_too_slow")
         self.assertFalse(self.ask(over, "candidate_join", 1)["granted"])
 
+    def test_the_default_clock_counts_the_time_a_hash_waits(self):
+        # Real time is safe here: a late wake only makes the hash slower.
+        def hasher(path):
+            time.sleep(0.06)
+            return self.pin
+
+        _, service = self.build(hasher, limit=0.05)
+        reply = self.ask(service, "candidate_join", 1)
+        self.assertEqual(
+            (reply["granted"], reply["reason"]), (False, "join_hash_too_slow")
+        )
+
     def test_a_hash_that_crosses_the_deadline_does_not_grant_the_join(self):
         now = [9.9]
 
@@ -2867,21 +2880,25 @@ class JoinPermitHashTests(Scratch):
         self.assertEqual((reply["granted"], reply["reason"]), (False, "draining"))
         self.assertTrue(self.ask(service, "end", 1)["granted"])
 
-    def serve(self, hasher):
-        _, service = self.build(hasher)
+    def serve(self, seconds_per_hash, wait=0):
+        # The service reads a clock that only the hasher moves, so a late wake
+        # cannot push a hash over the ceiling. `wait` is real time per hash.
+        now = [0.0]
+
+        def hasher(path):
+            now[0] += seconds_per_hash
+            time.sleep(wait)
+            return self.pin
+
+        _, service = self.build(hasher, clock=lambda: now[0])
         self.socket_path = str(self.root / "p.sock")
         service.start(self.socket_path)
         self.addCleanup(service.stop)
         return service
 
     def test_a_join_permit_at_the_ceiling_still_answers_inside_the_client_timeout(self):
-        # Two binaries sleeping 0.3 s each: 0.6 s of real hashing, under the
-        # 0.7 s ceiling, against the client's real 1 s deadline.
-        def hasher(path):
-            time.sleep(0.3)
-            return self.pin
-
-        service = self.serve(hasher)
+        # The client's 1 s deadline is real, so the 0.6 s of hashing is too.
+        service = self.serve(seconds_per_hash=0.3, wait=0.3)
         guard = irb.WorkerGuard(self.socket_path, "run-test-1", HEX)
         started = time.monotonic()
         guard.permit("candidate_join")
@@ -2892,17 +2909,11 @@ class JoinPermitHashTests(Scratch):
         self.assertIsNone(guard.dead)
 
     def test_a_join_permit_over_the_ceiling_is_denied_not_granted_late(self):
-        def hasher(path):
-            time.sleep(0.4)
-            return self.pin
-
-        service = self.serve(hasher)
+        service = self.serve(seconds_per_hash=0.4)
         guard = irb.WorkerGuard(self.socket_path, "run-test-1", HEX)
-        started = time.monotonic()
         with self.assertRaises(irb.PermitDenied) as caught:
             guard.permit("candidate_join")
         self.assertIn("join_hash_too_slow", str(caught.exception))
-        self.assertLess(time.monotonic() - started, irb.PERMIT_TIMEOUT_S)
         self.assertEqual(len(service.granted), 0)
         self.assertNotIn('"grant"', Path(self.ledger).read_text())
 
