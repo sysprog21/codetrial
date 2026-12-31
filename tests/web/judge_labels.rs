@@ -195,6 +195,20 @@ fn browser_judges_cover_tricky_cases() {
         ),
         ("minimum-window-substring", "duplicate required"),
         (
+            "minimum-window-substring",
+            "read as long as the markers but a copy short",
+        ),
+        (
+            "minimum-window-substring",
+            "shorter spans lack a required copy",
+        ),
+        ("minimum-window-substring", "an earlier span is shorter"),
+        ("minimum-window-substring", "a span keeps a spare marker"),
+        (
+            "minimum-window-substring",
+            "a shorter span lies between longer spans",
+        ),
+        (
             "substring-with-concatenation-of-all-words",
             "duplicate words",
         ),

@@ -50,6 +50,46 @@
         "ABC"
       ],
       "expected": "CAB"
+    },
+    {
+      "label": "read as long as the markers but a copy short",
+      "input": [
+        "ABB",
+        "AAB"
+      ],
+      "expected": ""
+    },
+    {
+      "label": "shorter spans lack a required copy",
+      "input": [
+        "AAACAB",
+        "AAB"
+      ],
+      "expected": "ACAB"
+    },
+    {
+      "label": "an earlier span is shorter",
+      "input": [
+        "ABCA",
+        "AB"
+      ],
+      "expected": "AB"
+    },
+    {
+      "label": "a span keeps a spare marker",
+      "input": [
+        "ABBC",
+        "ABC"
+      ],
+      "expected": "ABBC"
+    },
+    {
+      "label": "a shorter span lies between longer spans",
+      "input": [
+        "AXXBXXABXXAXXB",
+        "AB"
+      ],
+      "expected": "AB"
     }
   ],
   "paramNames": [
