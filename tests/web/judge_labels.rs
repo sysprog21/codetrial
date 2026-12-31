@@ -470,6 +470,10 @@ fn browser_judges_cover_tricky_cases() {
         ("evaluate-division", "one unit linked to two others"),
         ("evaluate-division", "a later pair joins a linked unit"),
         ("evaluate-division", "a loop apart from another pair"),
+        (
+            "evaluate-division",
+            "dead end before an indirect destination",
+        ),
         ("course-schedule", "long loop"),
         ("course-schedule", "cycle in a separate group of modules"),
         ("course-schedule", "paths converge without a cycle"),
