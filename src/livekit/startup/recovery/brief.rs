@@ -32,6 +32,7 @@ impl Driver<'_, '_, '_> {
             initial_owed = owed;
             let prompt = self.context.activity.prompt_text.clone();
             let code = self.context.state.code.clone();
+            let told = self.context.state.told_test_run.clone();
             let editor = (
                 self.context.state.evidence_ledger.code.substantive_revision,
                 self.context.state.language.clone(),
@@ -51,6 +52,11 @@ impl Driver<'_, '_, '_> {
                     prepare_recovery_brief(state, replacement, prompt.as_deref())
                 }
             };
+            if shows_editor {
+                // It shows the latest run too. Counted before the write, so
+                // that one landing during it stands on its own.
+                self.context.state.note_test_run_told();
+            }
             let mut earlier = self
                 .action
                 .take_if(|action| action.sequence == sequence)
@@ -96,6 +102,7 @@ impl Driver<'_, '_, '_> {
                 }
             } else {
                 self.restore_steps(earlier);
+                self.context.state.told_test_run = told;
                 if !resumed || handoff.is_some() {
                     self.context.state.needs_cold_brief = true;
                 }

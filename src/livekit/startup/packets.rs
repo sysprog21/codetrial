@@ -541,7 +541,7 @@ pub(in crate::livekit) async fn tell_unreacted_run(
             eprintln!("Gemini test run context failed ({error}); waiting for the close");
             return;
         }
-        state.test_run_untold = false;
+        state.note_test_run_told();
         state.code_shown.clone_from(&state.code);
     }
 }

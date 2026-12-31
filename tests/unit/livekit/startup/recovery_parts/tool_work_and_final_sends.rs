@@ -672,7 +672,8 @@ async fn a_failed_final_send_settles_nothing_it_did_not_deliver() {
 }
 
 /// A cold briefing that fails when nothing was owed must demand a cold brief
-/// again and must not invent a reply the candidate was never owed.
+/// again and must not invent a reply the candidate was never owed. The test
+/// run it carried is still to be told.
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_cold_brief_with_nothing_owed_owes_no_reply() {
     if isolated("a_failed_cold_brief_with_nothing_owed_owes_no_reply") {
@@ -683,9 +684,11 @@ async fn a_failed_cold_brief_with_nothing_owed_owes_no_reply() {
     rig.gemini.input_cause = Some("tool");
     let old = rig.gemini.inspect_reader_for_test().unwrap();
     wait_for_received_usage(&old).await;
+    rig.turn.state.last_test_run = Some(serde_json::json!({"passed": 1, "total": 3}));
     let run = gated_final_send(&mut rig, listener, "recovery_brief", Some(0), |_| {}).await;
     assert!(run.flow.is_continue());
     assert!(rig.turn.state.needs_cold_brief);
+    assert!(rig.turn.state.test_run_untold());
     assert!(!rig.turn.activity.owes_prompt());
     session_usage(&mut rig);
     session_usage(&mut rig);

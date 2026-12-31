@@ -271,7 +271,6 @@ pub(in crate::livekit) fn prepare_recovery_brief(
     owed_prompt: Option<&str>,
 ) -> session::RecoveryBrief {
     let Replacement { resumed, owed } = replacement;
-    state.test_run_untold = false; // Either briefing carries the latest run.
     let held = state.interviewer_silenced();
     if owed && held {
         state.hold_owed_reply(owed_prompt);

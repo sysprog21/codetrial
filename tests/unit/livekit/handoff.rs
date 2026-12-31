@@ -529,10 +529,9 @@ async fn a_tick_tells_an_unreacted_run_without_cutting_off_a_reply() {
         let state = &mut fixture.turn.state;
         state.code = "def solve(): return 2".into();
         state.last_test_run = Some(serde_json::json!({"passed": 1, "total": 3}));
-        state.test_run_untold = true;
         fixture.tick().await;
         fixture.tick().await;
-        assert_eq!(fixture.turn.state.test_run_untold, !speaking);
+        assert_eq!(fixture.turn.state.test_run_untold(), !speaking);
         assert_eq!(fixture.turn.state.code_shown.contains("return 2"), speaking);
         assert_eq!(fixture.finish().await.len(), 1 + usize::from(speaking));
     }

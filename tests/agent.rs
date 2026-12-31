@@ -900,6 +900,34 @@ fn prompt_samples() -> Value {
         "Compiler Explorer returned HTTP 503.",
         None
     ));
+
+    // A run the reaction cooldown kept quiet, told as context.
+    let ran = "def two_sum(nums, target):\n    return []\n";
+    for (name, code, unavailable) in [
+        ("testsUnreacted", ran, false),
+        ("testsUnreactedOtherSource", "def two_sum(", false),
+        ("testsUnreactedOutage", ran, true),
+    ] {
+        let run = if unavailable {
+            json!({"setupError": "Compiler Explorer returned HTTP 503."})
+        } else {
+            json!({"language": "python", "passed": 2, "total": 3})
+        };
+        let state = RuntimeState {
+            language: "python".into(),
+            code: code.into(),
+            code_shown: code.into(),
+            last_test_run: Some(run),
+            last_test_run_code: Some(TestedCode {
+                language: "python".into(),
+                code: ran.into(),
+            }),
+            test_runs: 2,
+            runner_unavailable: unavailable.then(|| "python".into()),
+            ..RuntimeState::default()
+        };
+        prompts[name] = json!(codetrial::agent::unreacted_test_run(&state));
+    }
     for (name, prompt) in follow_ups::golden_samples() {
         prompts[name] = json!(prompt);
     }

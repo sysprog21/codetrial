@@ -684,9 +684,9 @@ pub struct RuntimeState {
     /// Submitted source belonging to the displayed report, including runs that
     /// earned no Test credit. Missing submission leaves provenance unknown.
     pub last_test_run_code: Option<TestedCode>,
-    /// The reaction cooldown kept the latest run quiet, and the model has not
-    /// been told of it yet; see `unreacted_test_run`.
-    pub test_run_untold: bool,
+    /// The run the model was last told of and the source it ran. The latest run
+    /// is news until the two match; see `unreacted_test_run`.
+    pub told_test_run: Option<(serde_json::Value, Option<TestedCode>)>,
     pub test_runs: u32,
     /// The language and code of the latest run that executed cases against code
     /// the candidate wrote, as the browser submitted it to the runner. Test is

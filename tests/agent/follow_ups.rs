@@ -311,10 +311,17 @@ fn a_run_inside_the_cooldown_waits_to_be_told() {
     let outage = unreacted_test_run(&state).unwrap();
     assert!(outage.contains("not the candidate's error"), "{outage}");
 
+    // Back to the result the model was last told is no news either, though
+    // another run came between.
+    let mut again = two_sum();
+    assert_eq!(run(&mut again, &code, "[0,0]", 99.0), None, "reacted to");
+    assert!(run(&mut again, &code, "[1,1]", 5.0).is_some());
+    assert_eq!(run(&mut again, &code, "[0,0]", 5.0), None, "already told");
+
     // Another result for the same code is news, and so is the reverse.
-    state.test_run_untold = false;
+    state.note_test_run_told();
     assert!(run(&mut state, &edited, "[3,3]", 5.0).is_some());
-    state.test_run_untold = false;
+    state.note_test_run_told();
     let told = run(&mut state, &code, "[3,3]", 5.0).unwrap();
     assert!(told.contains("different source or language"), "{told}");
     // Kept through a hold, and never told once coding is over.

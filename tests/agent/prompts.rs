@@ -235,7 +235,7 @@ fn prompt_golden_digest_matches_versions() {
     // the failure worth catching is a version bumped with the golden left
     // alone, which a digest comparison on its own reads as fine.
     let recorded_versions = (41, 30);
-    let recorded_digest = "126813e534db45893bf6d0b2fbe5498cb50a10f9395fd4ce4ae3746eff93c69a";
+    let recorded_digest = "273633c2349a0c6b995a1191032452961e0d60eb033bd7a90e53817d1164b892";
 
     assert_eq!(
         (LIVE_PROMPT_VERSION, REPORT_PROMPT_VERSION),

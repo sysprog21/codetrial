@@ -636,7 +636,7 @@ pub fn test_runner_outage_reaction(summary_text: &str, excerpt: Option<&str>) ->
 /// reply. `None` once told or once coding is over; a hold keeps it for later.
 pub fn unreacted_test_run(state: &RuntimeState) -> Option<String> {
     let over = state.ended || state.end_requested || state.behavioral_round_started;
-    if !state.test_run_untold || over || state.interviewer_silenced() {
+    if !state.test_run_untold() || over || state.interviewer_silenced() {
         return None;
     }
     let run = format_test_run_for_reaction(state.last_test_run.as_ref()?, state.test_runs);
