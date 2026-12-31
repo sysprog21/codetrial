@@ -514,6 +514,14 @@ fn browser_judges_cover_tricky_cases() {
             "implement-trie-prefix-tree",
             "prefix reaches the end of the word",
         ),
+        ("implement-trie-prefix-tree", "insert after a failed lookup"),
+        ("implement-trie-prefix-tree", "shorter word stored first"),
+        (
+            "implement-trie-prefix-tree",
+            "prefix lookup before word search",
+        ),
+        ("implement-trie-prefix-tree", "longer word stored first"),
+        ("implement-trie-prefix-tree", "same word registered twice"),
         (
             "design-add-and-search-words-data-structure",
             "dot matches exactly one letter",
