@@ -835,17 +835,7 @@ for (const card of cards) {
     // Keep keyboard focus on a visible control.
     focusProblemPicker();
 
-    // Scroll to the selected problem after the picker collapses.
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        nodes.recommendation.scrollIntoView({
-          behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
-            ? "auto"
-            : "smooth",
-          block: "center",
-        });
-      }),
-    );
+    scrollToSelection();
   });
 }
 
@@ -2689,6 +2679,20 @@ function focusProblemPicker() {
     .focus();
 }
 
+/// Two frames let a picker that just closed collapse before the note is measured.
+function scrollToSelection() {
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      nodes.recommendation.scrollIntoView({
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth",
+        block: "center",
+      });
+    }),
+  );
+}
+
 function weakTopicFocused() {
   return Boolean(
     document.activeElement &&
@@ -2964,7 +2968,19 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
         savedDuration !== null && duration !== savedDuration
           ? ` Previous duration: ${savedDuration} minutes; adjusted to ${duration} minutes for the available lengths and current limit.`
           : "";
+      // Focus reads the note, so the live region stays quiet until focus leaves,
+      // or a screen reader would say it twice.
+      nodes.recommendation.setAttribute("aria-live", "off");
+      nodes.recommendation.addEventListener(
+        "blur",
+        () => nodes.recommendation.setAttribute("aria-live", "polite"),
+        { once: true },
+      );
       nodes.recommendation.textContent = `Selected problem: ${title(card)}.${adjustment}`;
+      // The note rather than the picker's summary, which a repeated Enter would
+      // open over the problem it just selected.
+      nodes.recommendation.focus({ preventScroll: true });
+      scrollToSelection();
     });
     item.append(line, open, download);
     if (retry) item.append(retry);

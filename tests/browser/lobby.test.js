@@ -403,6 +403,25 @@ async function saveSetup(page, name, status = `Saved ${name}.`) {
   await page.locator("#session-preset-status").getByText(status).waitFor();
 }
 
+// Observe the request without replacing native scrolling. Capture state at the
+// call so a scroll issued before the picker collapses cannot pass a check.
+const recordSelectionScrolls = (recommendation) =>
+  recommendation.evaluate((node) => {
+    node.selectionScrolls = [];
+    const scroll = node.scrollIntoView;
+    node.scrollIntoView = function (options) {
+      this.selectionScrolls.push({
+        options,
+        open: document.querySelector("details.problem-picker").open,
+        note: this.textContent,
+        summaryFocused:
+          document.activeElement ===
+          document.querySelector("details.problem-picker summary"),
+      });
+      return scroll.call(this, options);
+    };
+  });
+
 const storedSetups = (page) =>
   page.evaluate(() =>
     JSON.parse(localStorage.getItem("codetrial.sessionPresets")),
@@ -3800,23 +3819,7 @@ for (const [activation, viewport, reducedMotion] of [
         }
       };
 
-      // Observe the request without replacing native scrolling. Capture state
-      // at the call so a scroll issued before collapse cannot pass this check.
-      await recommendation.evaluate((node) => {
-        node.selectionScrolls = [];
-        const scroll = node.scrollIntoView;
-        node.scrollIntoView = function (options) {
-          this.selectionScrolls.push({
-            options,
-            open: document.querySelector("details.problem-picker").open,
-            note: this.textContent,
-            summaryFocused:
-              document.activeElement ===
-              document.querySelector("details.problem-picker summary"),
-          });
-          return scroll.call(this, options);
-        };
-      });
+      await recordSelectionScrolls(recommendation);
 
       const other = MEDIUM.find((id) => id !== initial.card);
       const first = MEDIUM.find((id) => id !== other);
@@ -7597,17 +7600,6 @@ for (const failure of ["network failure", "invalid JSON"]) {
   );
 }
 
-lobbyTest("try again selects the problem", async (page) => {
-  reports = [savedAttempt(EASY[0])];
-  await lobby(page);
-  await page.getByRole("button", { name: "Try again" }).click();
-  assert.equal((await snapshot(page)).card, EASY[0]);
-  assert.match(
-    await page.locator("#recommendation").textContent(),
-    /Selected problem:/,
-  );
-});
-
 lobbyTest(
   "past attempts explain when a problem cannot be retried",
   async (page) => {
@@ -7848,6 +7840,98 @@ lobbyTest(
     assert.equal(storedId, "two-sum");
   },
 );
+
+for (const [activation, viewport, reducedMotion] of [
+  ["click", { width: 1280, height: 800 }, "no-preference"],
+  ["Enter", { width: 820, height: 1180 }, "reduce"],
+  ["Space", { width: 375, height: 667 }, "no-preference"],
+]) {
+  lobbyTest(
+    `try again brings the selected problem into view with ${activation} at ${viewport.width}px (${reducedMotion})`,
+    async (page) => {
+      // One full page, newest first, so the oldest attempt has the last button.
+      const now = Date.now();
+      reports = Array.from({ length: 10 }, (_, index) => {
+        const report = savedAttempt(EASY[index === 9 ? 1 : 0]);
+        report.id = report.payload.id = `attempt-${index}`;
+        report.payload.date = new Date(now - index * 60_000).toISOString();
+        return report;
+      });
+      await lobby(page);
+      await awaitReady(page);
+      const recommendation = page.locator("#recommendation");
+      const retry = page
+        .locator("#attempt-history")
+        .getByRole("button", retryName)
+        .last();
+      await recordSelectionScrolls(recommendation);
+      const inView = () => {
+        const rect = document
+          .querySelector("#recommendation")
+          .getBoundingClientRect();
+        return rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight;
+      };
+
+      await retry.focus();
+      assert.equal(await page.evaluate(inView), false);
+      // Focusing the note must leave the movement to the scroll recorded below.
+      await recommendation.evaluate((node) => {
+        const focus = node.focus;
+        node.focus = function (options) {
+          const before = scrollY;
+          focus.call(this, options);
+          this.focusScrolledBy = scrollY - before;
+        };
+      });
+      if (activation === "click") await retry.click();
+      else await page.keyboard.press(activation);
+
+      await page.waitForFunction(inView);
+      assert.equal(await isFocused(recommendation), true);
+      assert.equal(
+        await recommendation.evaluate((node) => node.focusScrolledBy),
+        0,
+      );
+      const selected = await snapshot(page);
+      const title = await page
+        .locator(`[data-problem="${EASY[1]}"] .problem-title`)
+        .textContent();
+      assert.equal(selected.card, EASY[1]);
+      assert.equal(selected.note, `Selected problem: ${title}.`);
+      await page.waitForFunction(
+        () => document.querySelector("#recommendation").selectionScrolls.length,
+      );
+      assert.deepEqual(
+        await recommendation.evaluate((node) => node.selectionScrolls),
+        [
+          {
+            options: {
+              behavior: reducedMotion === "reduce" ? "auto" : "smooth",
+              block: "center",
+            },
+            open: false,
+            note: selected.note,
+            summaryFocused: false,
+          },
+        ],
+      );
+
+      // A repeated key press must not open the picker over the selection.
+      await page.keyboard.press("Enter");
+      assert.equal(
+        await page.locator("details.problem-picker").evaluate((n) => n.open),
+        false,
+      );
+
+      // Focus reads the note, so its live region is quiet until focus leaves.
+      assert.equal(await recommendation.getAttribute("aria-live"), "off");
+      await page.keyboard.press("Tab");
+      assert.equal(await isFocused(recommendation), false);
+      assert.equal(await recommendation.getAttribute("aria-live"), "polite");
+    },
+    { viewport, reducedMotion },
+  );
+}
 
 for (const filter of ["difficulty", "topic"]) {
   lobbyTest(
