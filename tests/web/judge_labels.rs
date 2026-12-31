@@ -664,6 +664,7 @@ fn browser_judges_cover_tricky_cases() {
         ("find-peak-element", "crest right after the start"),
         ("maximal-square", "blocked diagonal corner"),
         ("maximal-square", "blocked left neighbour"),
+        ("minimum-path-sum", "staircase of ones"),
         ("unique-paths-ii", "single row blocked path"),
         ("unique-paths-ii", "single column blocked path"),
         ("unique-paths-ii", "shelf below the start in two columns"),
