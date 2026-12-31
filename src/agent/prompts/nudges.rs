@@ -4,8 +4,9 @@
 
 use super::instructions::DECLINED_PROBE;
 use super::progress::{
-    candidate_code_presence_given, coding_only_continuation, coding_only_ending, coding_progress,
-    coding_progress_without_presence, record_unrecorded, verified_outcome,
+    NOT_THE_RUNNER, build_failure_request, candidate_code_presence_given, coding_only_continuation,
+    coding_only_ending, coding_progress, coding_progress_without_presence, record_unrecorded,
+    verified_outcome,
 };
 use crate::agent::{
     FrameworkPhase, InterviewLoop, InterviewMode, RuntimeState, SILENCE_THRESHOLD_S, TestSource,
@@ -51,22 +52,58 @@ fn evidence_section(evidence: &str) -> String {
 /// to go and test it, and a candidate who had finished complexity and edge
 /// cases in the silence that followed was sent back to the Test step.
 pub fn silence_nudge(state: &RuntimeState, evidence: &str, excerpt: Option<&str>) -> String {
-    let setup_error = state
-        .last_test_run
-        .as_ref()
-        .is_some_and(crate::agent::evidence::run_failed_to_start);
-    let with_code = match coding_progress_without_presence(state) {
-        Some(progress) if coding_continues_past_gate(state) => {
-            progress
+    // A failed run in another language says nothing about the code on screen: a
+    // candidate who switched back holds the code their credited run executed.
+    // Nor does one in the same language once its edit was undone, so that the
+    // editor again holds exactly the code of the credited run.
+    let failed_run = state.last_test_run.as_ref().filter(|_| {
+        state.last_test_run_code.as_ref().is_none_or(|run| {
+            run.language == state.language
+                && (crate::agent::latest_test_report_is_exact(state)
+                    || !crate::agent::tested_code_is_exact(state))
+        })
+    });
+    let setup_error = failed_run.is_some_and(crate::agent::evidence::run_failed_to_start);
+
+    // A build failure is the candidate's code whatever else the nudge says,
+    // ahead of any progress line in every arm below. Its compiler error
+    // describes the code on screen only while that is the code the run built: a
+    // candidate who fixed it and went quiet before running again is asked to
+    // run, not sent back to an error their code no longer has.
+    let build_failure = failed_run
+        .is_some_and(crate::agent::evidence::run_failed_to_build)
+        .then(|| {
+            let request = build_failure_request(crate::agent::latest_test_report_is_exact(state));
+            format!(
+                "The latest attempt did not compile, not completed tests: {request}, without supplying the cause, location, or fix. {NOT_THE_RUNNER}"
+            )
+        });
+    let with_code = match (coding_progress_without_presence(state), build_failure) {
+        (Some(progress), Some(build))
+            if coding_continues_past_gate(state) || !crate::agent::coding_round_complete(state) =>
+        {
+            format!("{build} {progress}")
         }
-        Some(progress) if crate::agent::coding_round_complete(state) => format!(
+        (Some(progress), None) if coding_continues_past_gate(state) => progress,
+
+        // The finished-round text says not to ask for another run, which is
+        // what a build failure needs: wrapping up would leave code on screen
+        // that does not build. The build sentence already says whether that
+        // takes an edit or only a run, so this one adds neither. The first arm
+        // takes every other build failure, so a finished round is all that
+        // reaches this one.
+        (Some(_), Some(build)) => format!(
+            "{build} Test and Optimizations are recorded, but keep the round open until a run builds, without repeating complexity or edge-case questions already answered."
+        ),
+        (Some(progress), None) if crate::agent::coding_round_complete(state) => format!(
             "{progress} Ask whether they have anything to add, or wrap up the coding discussion under the round plan."
         ),
-        Some(progress) => {
+        (Some(progress), None) => {
             format!("{progress} Ask about the next step they have not covered.")
         }
-        None if setup_error => "The latest attempt hit a runner setup error, not completed tests: ask what they will verify before a retry, which needs no code change, without supplying the cause or fix.".to_string(),
-        None => "Ask them to narrate or test their code.".to_string(),
+        (None, Some(build)) => build,
+        (None, None) if setup_error => "The latest attempt hit a runner setup error, not completed tests: ask what they will verify before a retry, which needs no code change, without supplying the cause or fix.".to_string(),
+        (None, None) => "Ask them to narrate or test their code.".to_string(),
     };
     let written = crate::agent::code_written(state);
     let with_code = match candidate_code_presence_given(state, written) {

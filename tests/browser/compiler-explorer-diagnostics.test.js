@@ -66,17 +66,21 @@ test("compiler output helpers parse results and map failures to setupError", () 
   assert.deepEqual(
     mapCompilerResponse({
       didExecute: false,
-      buildResult: { stderr: [{ text: "\u001b[31mbuild failed\u001b[0m" }] },
+      buildResult: {
+        code: 1,
+        stderr: [{ text: "\u001b[31mbuild failed\u001b[0m" }],
+      },
     }),
     {
       setupError: "build failed",
-      diagnostic: { category: "other" },
+      diagnostic: { category: "compile" },
     },
   );
   assert.deepEqual(
     mapCompilerResponse({
       didExecute: false,
       buildResult: {
+        code: 1,
         stderr: [
           { text: "<source>:3: error: ';' expected" },
           { text: "        return 1" },
@@ -87,7 +91,7 @@ test("compiler output helpers parse results and map failures to setupError", () 
     {
       setupError:
         "<source>:3: error: ';' expected\n        return 1\n                ^",
-      diagnostic: { category: "other" },
+      diagnostic: { category: "compile" },
     },
   );
   assert.deepEqual(mapCompilerResponse({ stdout: "not json" }), {
@@ -152,6 +156,82 @@ test("compiler location parser ignores Java excerpts and keeps include chains", 
   assert.equal(runtime.diagnostic.category, "runtime_signal");
 });
 
+// A build that exited non-zero is the candidate's code failing to compile, and
+// the agent tells the interviewer so. A build that succeeded and was not run,
+// with no executor for the target, is the service's and keeps `other`, with
+// the service's own message. A timeout and a crash after the build get
+// categories of their own, and a missing response or output with no results
+// in it gets none (#1115).
+test("a build that never ran is named a compile failure, apart from runner failures", () => {
+  const build = mapCompilerResponse(
+    {
+      didExecute: false,
+      buildResult: { code: 1, stderr: [] },
+      stderr: [{ text: "<source>:3:5: error: expected ';'" }],
+    },
+    { offset: 0, lineCount: 4 },
+  );
+  assert.equal(build.diagnostic.category, "compile");
+  assert.equal(build.setupError, "<source>:3:5: error: expected ';'");
+
+  const failed = mapCompilerResponse({
+    didExecute: false,
+    buildResult: { code: 1, stderr: [] },
+    stderr: [],
+  });
+  assert.equal(failed.diagnostic.category, "compile");
+  assert.equal(
+    failed.setupError,
+    "Compilation failed before the tests could run.",
+  );
+
+  const unrun = mapCompilerResponse({
+    didExecute: false,
+    buildResult: { code: 0, stderr: [] },
+    stderr: [{ text: "No execution available for x86_64-pc-linux-gnu" }],
+    okToCache: false,
+  });
+  assert.equal(unrun.diagnostic.category, "other");
+  assert.equal(
+    unrun.setupError,
+    "No execution available for x86_64-pc-linux-gnu",
+  );
+
+  // A clean javac build still prints a note on a raw type. The reason the
+  // build did not run is the executor's, so the note does not take its place.
+  const warned = mapCompilerResponse({
+    didExecute: false,
+    buildResult: {
+      code: 0,
+      stderr: [
+        { text: "Note: Main.java uses unchecked or unsafe operations." },
+      ],
+    },
+    stderr: [{ text: "No execution available for x86_64-pc-linux-gnu" }],
+  });
+  assert.equal(warned.diagnostic.category, "other");
+  assert.equal(
+    warned.setupError,
+    "No execution available for x86_64-pc-linux-gnu",
+  );
+
+  const silent = mapCompilerResponse({ didExecute: false, stderr: [] });
+  assert.equal(silent.diagnostic.category, "other");
+  assert.equal(silent.setupError, "Compiler Explorer did not run the build.");
+
+  assert.equal(
+    mapCompilerResponse({ timedOut: true }).diagnostic.category,
+    "timeout",
+  );
+  assert.equal(
+    mapCompilerResponse({ didExecute: true, code: 139, stderr: [] }).diagnostic
+      .category,
+    "runtime_signal",
+  );
+  assert.equal(mapCompilerResponse(null).diagnostic, undefined);
+  assert.equal(parseCompilerResults("no json here").diagnostic, undefined);
+});
+
 // javac puts a binary-operator error at the operator, so a line holding only
 // `^` echoes as an excerpt that looks like its own caret. The location above
 // it is still a location: remapped for Jim and operable for the candidate.
@@ -205,6 +285,23 @@ test("compile errors cite the editor line in C, C++, Java and a class judge", ()
       }),
       `<source>:3:${position} error: x`,
       `${language} ${id}`,
+    );
+  }
+});
+
+// An import the candidate wrote stays on its own line, so javac's error on a
+// misspelled one is named at the editor line that holds it.
+test("a Java import keeps its editor line", () => {
+  for (const id of ["two-sum", "lru-cache"]) {
+    const spec = judges[id];
+    const code = ["// first", "import java.utill.Map;", "class Solution {}"];
+    const source = generateHarness("java", spec, code.join("\n"));
+    const harnessLine =
+      source.split("\n").indexOf("import java.utill.Map;") + 1;
+    assert.equal(harnessLine - harnessLineOffset("java", spec), 2, id);
+    assert.ok(
+      source.indexOf("class ListNode") > source.indexOf(code[2]),
+      `${id} declares its node classes after the candidate's code`,
     );
   }
 });

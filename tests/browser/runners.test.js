@@ -897,7 +897,7 @@ test("each worker is built from its own source", () => {
   const blobs = [...runners.matchAll(/new Blob\(\[[^\]]*?(\w+)\]/g)].map(
     (match) => match[1],
   );
-  assert.equal(blobs.length, 2, "a third worker needs its own assertion here");
+  assert.equal(blobs.length, 3, "a fourth worker needs its own assertion here");
 
   assert.match(
     functionBody(runners, "runWorker"),
@@ -915,6 +915,12 @@ test("each worker is built from its own source", () => {
     python,
     /loadPyodide\(/,
     "the Python worker source has to load Pyodide",
+  );
+
+  assert.match(
+    functionBody(runners, "parsesUnrun"),
+    /new Blob\(\["self\.postMessage\(0\);\\nthrow 0;\\n", body\]/,
+    "the parse check must post its answer and throw before any of the code",
   );
 });
 
@@ -1120,6 +1126,7 @@ test("execution infrastructure failures allow tracing but candidate failures do 
       response: () =>
         Response.json({
           didExecute: false,
+          buildResult: { code: 1, stderr: [] },
           stderr: [{ text: "syntax error" }],
         }),
       unavailable: false,
@@ -1221,6 +1228,7 @@ test("a compile error reaches the summary on the candidate's line", async () => 
     const line = source.split("\n").indexOf("  return value") + 1;
     return Response.json({
       didExecute: false,
+      buildResult: { code: 1, stderr: [] },
       stderr: [{ text: `<source>:${line}:15: error: expected ';'` }],
     });
   });
@@ -1319,6 +1327,7 @@ test("a compiled run is sent once more only when no answer came back", async (t)
         () =>
           Response.json({
             didExecute: false,
+            buildResult: { code: 1, stderr: [] },
             stderr: [{ text: "syntax error" }],
           }),
         passed,

@@ -139,6 +139,8 @@ import {
   LANGUAGE_KEY,
   SHOW_SOURCES_KEY,
   testPayload,
+  offlineRunLine,
+  BUILD_FAILURES,
   timeWarningPayload,
   topics,
   thinkingPayload,
@@ -241,6 +243,7 @@ import {
   languagesFor,
 } from "./compiler-explorer.js";
 import {
+  oversizedCase,
   parseCandidateCase,
   refusedSavedCharacter,
   runBrowserTests,
@@ -4507,13 +4510,7 @@ async function runTests() {
   });
   if (!room && !state.room) {
     addTranscript("you", "I ran the tests.", true);
-    addTranscript(
-      "interviewer",
-      summary.setupError
-        ? "I could not run that yet. Check the setup error and keep going."
-        : `${summary.passed}/${summary.total} tests passed. Explain what changed.`,
-      true,
-    );
+    addTranscript("interviewer", offlineRunLine(summary), true);
   }
   state.runningTests = false;
   updateRunAvailability();
@@ -4564,12 +4561,12 @@ function saveCandidateCases() {
 }
 
 /// Leaves out each restored entry that is not a case, or holds a character
-/// the form now refuses, before the list can be used, and says why.
+/// or a size the form now refuses, before the list can be used, and says why.
 function dropRefusedSavedCases() {
   const reasons = [];
   state.candidateCases = state.candidateCases.filter((testCase) => {
     const refused = Array.isArray(testCase?.input)
-      ? refusedSavedCharacter(testCase.input)
+      ? refusedSavedCharacter(testCase.input) || oversizedCase(testCase)
       : "no argument array";
     if (refused) reasons.push(`A saved case was removed: it holds ${refused}.`);
     return !refused;
@@ -4645,7 +4642,13 @@ function candidateCaseFromForm(spec) {
       );
     }
 
-    return { input, ...(expectedText ? { expected } : {}) };
+    const testCase = { input, ...(expectedText ? { expected } : {}) };
+    const oversized = oversizedCase(testCase);
+    if (oversized) {
+      field = nodes.candidateCaseInput;
+      throw new Error(`This case holds ${oversized}.`);
+    }
+    return testCase;
   } catch (error) {
     field.focus();
     throw error;
@@ -4983,7 +4986,7 @@ function diagnosticContext(summary, snapshot) {
   if (
     !snapshot ||
     !COMPILED_LANGUAGES.includes(snapshot.language) ||
-    summary.diagnostic?.category !== "other"
+    !BUILD_FAILURES.includes(summary.diagnostic?.category)
   )
     return null;
   const lineCount = snapshot.code.split("\n").length;

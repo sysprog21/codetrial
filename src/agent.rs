@@ -238,9 +238,9 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 54;
-pub const LIVE_PROMPT_VERSION: u32 = 40;
-pub const REPORT_PROMPT_VERSION: u32 = 30;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 55;
+pub const LIVE_PROMPT_VERSION: u32 = 41;
+pub const REPORT_PROMPT_VERSION: u32 = 31;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
 

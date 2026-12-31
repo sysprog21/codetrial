@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { parseCandidateCase } from "../../web/runners.js";
+import {
+  CANDIDATE_CASE_CHARACTERS,
+  oversizedCase,
+  parseCandidateCase,
+} from "../../web/runners.js";
 import { writeStored } from "../../web/audio-output.js";
 
 import {
@@ -728,6 +732,48 @@ it("a sixth candidate case is refused without blocking the run", async (t) => {
   );
 });
 
+/// A chargeback-pair-match case whose JSON, as the form stores it, is exactly
+/// `length` characters long.
+function caseOfLength(length) {
+  const testCase = { input: [[0], 9] };
+  const size = () => JSON.stringify(testCase.input).length;
+  // Each 0 adds two characters, and a 10 in place of the first adds one.
+  while (size() + 2 <= length) testCase.input[0].push(0);
+  if (size() < length) testCase.input[0][0] = 10;
+  assert.equal(JSON.stringify(testCase.input).length, length);
+  return testCase;
+}
+
+// Java writes every case into one method, so a case past the limit could fail
+// that build for a reason that is not the candidate's code. The form refuses
+// it in any language, since the case may be run in Java later.
+it("a case past the size limit is refused, and one at it is added", async (t) => {
+  const page = await openPage(t);
+  await openCaseEditor(page);
+  const limit = CANDIDATE_CASE_CHARACTERS;
+  assert.equal(oversizedCase(caseOfLength(limit)), null);
+  assert.match(oversizedCase(caseOfLength(limit + 1)), /Java harness/);
+  // The expectation never reaches the build, so a long one is no reason.
+  const longExpected = { ...caseOfLength(limit), expected: "x".repeat(limit) };
+  assert.equal(oversizedCase(longExpected), null);
+  const add = (testCase) =>
+    page.evaluate((value) => {
+      document.querySelector("#candidate-case-input").value = value;
+      document.querySelector("#candidate-case-add").click();
+    }, JSON.stringify(testCase.input));
+  await add(caseOfLength(limit + 1));
+  await waitForWords(page, "#candidate-case-status", "This case holds");
+  assert.equal(
+    await page.locator("#candidate-case-status").textContent(),
+    `This case holds an input of more than ${limit} characters, more than the Java harness can be sure to compile.`,
+  );
+  assert.equal(await page.locator("#candidate-case-list li").count(), 0);
+  await add(caseOfLength(limit));
+  await page.waitForFunction(
+    () => document.querySelector("#candidate-case-list").children.length === 1,
+  );
+});
+
 it("removing a saved candidate case frees its slot and persists", async (t) => {
   const page = await openPage(t);
   await gotoInterview(page, "problem=chargeback-pair-match");
@@ -979,6 +1025,30 @@ async function openWithRefusedSavedCases(page) {
     () => document.querySelector("#candidate-case-list").children.length === 1,
   );
 }
+
+const CHARGEBACK_KEY = "codetrial.candidateCases.chargeback-pair-match";
+
+it("a saved case past the size limit is not restored", async (t) => {
+  const page = await openPage(t);
+  const kept = caseOfLength(40);
+  await page.addInitScript(
+    ([key, cases]) => sessionStorage.setItem(key, JSON.stringify(cases)),
+    [CHARGEBACK_KEY, [kept, caseOfLength(CANDIDATE_CASE_CHARACTERS + 1)]],
+  );
+  await gotoInterview(page, "problem=chargeback-pair-match");
+  await page.waitForFunction(
+    () => document.querySelector("#candidate-case-list").children.length === 1,
+  );
+  await closeSetupCheck(page);
+  assert.equal(
+    await page.locator("#candidate-case-status").textContent(),
+    `A saved case was removed: it holds an input of more than ${CANDIDATE_CASE_CHARACTERS} characters, more than the Java harness can be sure to compile.`,
+  );
+  assert.equal(
+    await page.evaluate((key) => sessionStorage.getItem(key), CHARGEBACK_KEY),
+    JSON.stringify([kept]),
+  );
+});
 
 it("a saved case holding NUL or half a surrogate pair is not restored", async (t) => {
   const page = await openPage(t);
@@ -1998,6 +2068,7 @@ test("saving edits preserves Practice storage and Strict non-persistence", async
         judgeRecovered: (judge, forProblem) =>
           recovered.push([judge, forProblem]),
         parseCandidateCase,
+        oversizedCase,
         codingClosed: () => false,
         writeStored,
         cancelCandidateCaseEdit: () => {

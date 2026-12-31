@@ -536,6 +536,10 @@ fn apply_test_results(
         return DataEventResult::default();
     }
     let setup_error = super::evidence::run_failed_to_start(payload);
+
+    // Read off the sanitized run, which keeps a category only when it is one a
+    // runner may name, so a word the browser does not send never reaches here.
+    let build_failure = super::evidence::run_failed_to_build(payload);
     let total = payload["total"].as_i64().unwrap_or(0);
 
     // Credit goes to the code the runner was handed, which the browser sends
@@ -688,10 +692,10 @@ fn apply_test_results(
     // screen, and inviting a trace there invites a record the gate refuses.
     // Past the gate of a coding-only session an outage is still not the
     // candidate's to diagnose, so it continues from the credited run instead; a
-    // compile error keeps the setup-error reaction, unless the code it is about
-    // has been taken back. Anywhere else an outage in the language on screen is
-    // named as the platform's, without the trace that only an open Test may
-    // stand on.
+    // compile error keeps the setup-error branch, in its compile wording,
+    // unless the code it is about has been taken back. Anywhere else an outage
+    // in the language on screen is named as the platform's, without the trace
+    // that only an open Test may stand on.
     let uncredited = || {
         uncredited_test_results_reaction(&summary, excerpt.as_deref(), state, recorded.is_some())
     };
@@ -702,7 +706,12 @@ fn apply_test_results(
     } else if outage && super::runner_unavailable_on_screen(state) {
         test_runner_outage_reaction(&summary, excerpt.as_deref())
     } else if setup_error {
-        test_setup_error_reaction(&summary, excerpt.as_deref())
+        test_setup_error_reaction(
+            &summary,
+            excerpt.as_deref(),
+            build_failure,
+            super::latest_test_report_is_exact(state),
+        )
     } else if !credited {
         // Counts that earned no credit never choose the next step, whether or
         // not Test is already recorded: once the platform records Test from a

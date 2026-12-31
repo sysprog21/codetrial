@@ -650,6 +650,46 @@ struct TreeNode* nearestSharedApprover(struct TreeNode* root, struct TreeNode* p
     });
   }
 
+  // Java takes imports only before the first class, so the harness keeps its
+  // own classes after the candidate's code. A correct answer that opens with
+  // an import of its own then compiles, for a function judge and a class one.
+  for (const [id, solution] of [
+    [
+      "two-sum",
+      `import java.util.HashMap;
+
+class Solution {
+    public int[] matchDisputedCharge(int[] nums, int target) {
+        HashMap<Integer, Integer> seen = new HashMap<>();
+        for (int i = 0; i < nums.length; i++) {
+            Integer j = seen.get(target - nums[i]);
+            if (j != null) return new int[] { j, i };
+            seen.put(nums[i], i);
+        }
+        return new int[0];
+    }
+}
+`,
+    ],
+    [
+      "binary-search-tree-iterator",
+      `import java.util.ArrayDeque;
+${candidateSource("compiler-explorer-toolchain-class-judges/binary-search-tree-iterator.java")}`,
+    ],
+  ]) {
+    it(
+      `Java ${id} harness accepts an answer that opens with an import`,
+      { skip: noJava },
+      async () => {
+        const results = await runJudge("java", id, solution);
+        assert.deepEqual(
+          results.map((result) => result.actual),
+          judges[id].cases.map((testCase) => testCase.expected),
+        );
+      },
+    );
+  }
+
   it(
     "C harness keeps trigraph sequences and control characters in candidate strings",
     { skip: noCc },
