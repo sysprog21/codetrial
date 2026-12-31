@@ -283,7 +283,8 @@ async fn a_follow_up_released_into_a_delivered_reaction_stands() {
 
 /// A run inside the cooldown is told by its own packet if the write succeeds.
 /// One that lands during a hold waits for the release and goes ahead of the
-/// reply that ends it.
+/// reply that ends it, even while the socket still counts as busy with what
+/// the hold cut off.
 #[tokio::test]
 async fn a_run_the_cooldown_kept_quiet_is_told_by_its_packet_or_by_the_release() {
     let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "packets-test-key");
@@ -296,8 +297,13 @@ async fn a_run_the_cooldown_kept_quiet_is_told_by_its_packet_or_by_the_release()
     let (room, _sent) = RoomLink::recording("room-test");
     let run = serde_json::json!({"language": "python", "passed": 1, "total": 3});
     let thinking = |on: bool| serde_json::json!({"type": "thinking", "thinking": on});
-    for (closed, held) in [(false, false), (true, false), (false, true)] {
-        let case = format!("closed={closed} held={held}");
+    for (closed, held, busy) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let case = format!("closed={closed} held={held} busy={busy}");
         let mut turn = crate::livekit::tests::hold_turn(RuntimeState::default());
         turn.activity.last_test_reaction = Instant::now();
         let (mut gemini, server) = crate::livekit::tests::fake_recording_socket(None, 16).await;
@@ -307,6 +313,9 @@ async fn a_run_the_cooldown_kept_quiet_is_told_by_its_packet_or_by_the_release()
         let mut context = turn.context(&mut output, &mut gemini, &mut board, &mut media);
         if closed {
             context.gemini.shutdown().await.unwrap();
+        }
+        if busy {
+            context.gemini.send_text("Cut off.").await.unwrap();
         }
         let mut packets = vec![(crate::runtime::TOPIC_TEST_RESULTS, run.clone())];
         if held {

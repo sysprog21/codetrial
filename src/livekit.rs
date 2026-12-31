@@ -689,10 +689,7 @@ async fn on_watch_tick(
         .state
         .claim_thinking_check_in(tick_at, crate::current_epoch_millis())
     {
-        let prompt = crate::agent::with_timer(
-            context.state,
-            crate::agent::thinking_check_in(context.state),
-        );
+        let prompt = packets::prepare_check_in(context.gemini, context.state).await;
         match send_model_text(
             context.gemini,
             context.state,

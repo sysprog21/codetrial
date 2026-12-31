@@ -536,3 +536,31 @@ async fn a_tick_tells_an_unreacted_run_without_cutting_off_a_reply() {
         assert_eq!(fixture.finish().await.len(), 1 + usize::from(speaking));
     }
 }
+
+/// A hold that runs out asks for a check-in, which would be answered without
+/// the run the hold kept unless that goes first. The socket still counts as
+/// busy with the reply the hold cut off, which nobody hears.
+#[tokio::test]
+async fn a_check_in_follows_the_run_its_hold_kept() {
+    let mut fixture = TickFixture::new(1500, 5).await;
+    fixture.gemini.shutdown().await.unwrap();
+    (fixture.gemini, fixture.server) = fake_recording_socket(None, 16).await;
+    fixture.gemini.send_text("Cut off.").await.unwrap();
+    fixture.turn.activity = RuntimeActivity::new(Instant::now());
+    let state = &mut fixture.turn.state;
+    let held = Duration::from_secs(crate::agent::THINKING_CHECK_IN_S);
+    state.declare_thinking(Instant::now() - held, 1);
+    let run = serde_json::json!({"passed": 1, "total": 3});
+    let topic = crate::runtime::TOPIC_TEST_RESULTS;
+    let quiet = crate::agent::apply_data_event(state, topic, &run, 5.0);
+    assert!(quiet.held_context.is_none() && state.test_run_untold());
+    fixture.tick().await;
+    assert!(!fixture.turn.state.test_run_untold());
+    let sent = fixture.finish().await;
+    let place = |text: &str| {
+        let mut frames = sent.iter();
+        frames.position(|frame| frame.to_string().contains(text))
+    };
+    let (told, asked) = (place("1/3 cases"), place("silent for 2 minutes"));
+    assert!(told.is_some() && told < asked, "{sent:?}");
+}

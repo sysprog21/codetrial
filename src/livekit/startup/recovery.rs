@@ -652,12 +652,36 @@ impl<'r, 'c, 'i> Driver<'r, 'c, 'i> {
         Ok(true)
     }
 
+    /// Tells a run the cooldown kept quiet ahead of the reply about to be
+    /// asked for, which would answer without it. Reports whether it went out;
+    /// a socket that refused it refuses the reply too, which settles both.
+    async fn tell_kept_run(&mut self, session: &mut GeminiLiveSession) -> Result<bool, Cancelled> {
+        let state = &mut *self.context.state;
+        let Some(text) = crate::agent::unreacted_test_run(state) else {
+            return Ok(false);
+        };
+        let (told, code) = (state.told_test_run.clone(), state.code.clone());
+        state.note_test_run_told();
+        let input = session::prepare_plain_context(state, &text);
+        let sent = self.send("kept_run", input, session).await?.is_ok();
+        if sent {
+            self.context.state.code_shown = code;
+        } else {
+            self.context.state.told_test_run = told;
+        }
+        Ok(sent)
+    }
+
     async fn flush_actions(
         &mut self,
         session: &mut GeminiLiveSession,
     ) -> Result<(bool, bool), Cancelled> {
         let mut spoke = false;
         while !self.context.state.interviewer_silenced() {
+            if self.action.is_some() && self.tell_kept_run(session).await? {
+                // A hold or a newer action can have arrived during the write.
+                continue;
+            }
             let Some(mut action) = self.action.take() else {
                 break;
             };
