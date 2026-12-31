@@ -61,6 +61,7 @@ fn browser_judges_cover_tricky_cases() {
         ("rotate-array", "shift repeated values right by one"),
         ("rotate-array", "shift three elements right by three"),
         ("rotate-array", "shift a zero item right by one"),
+        ("rotate-array", "shift four items with a zero right by two"),
         ("best-time-to-buy-and-sell-stock", "decreasing prices"),
         (
             "best-time-to-buy-and-sell-stock",
