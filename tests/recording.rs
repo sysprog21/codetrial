@@ -2861,6 +2861,27 @@ mod replay {
             );
         }
 
+        #[tokio::test]
+        async fn replay_whole_reads_keep_the_first_editor_event() {
+            let (_scratch, accounts) = harness("replay-first");
+            let editor = event(ReplayKind::Editor, "first draft");
+            for read in [replay_review, replay_snapshot] {
+                let SnapshotView::Ready(empty) = read(&accounts, "int-1", 1, 100).unwrap() else {
+                    panic!("the owner can read an empty replay");
+                };
+                assert_eq!(empty.seq, -1);
+                assert!(empty.events.is_empty());
+            }
+            append(&accounts, std::slice::from_ref(&editor), 10);
+            for read in [replay_review, replay_snapshot] {
+                let SnapshotView::Ready(first) = read(&accounts, "int-1", 1, 100).unwrap() else {
+                    panic!("the owner can read the first event");
+                };
+                assert_eq!(first.seq, 0);
+                assert_eq!(first.events, [(0, editor.clone())]);
+            }
+        }
+
         /// The template read and the page read, side by side.
         ///
         /// `Avatar` is a snapshot kind and stays one: that is what lets a
@@ -2872,78 +2893,57 @@ mod replay {
         #[tokio::test]
         async fn replay_review_keeps_the_avatar_history_the_snapshot_collapses() {
             let (_scratch, accounts) = harness("replay-review-history");
-
             let payload = |kind: &str, state: &str| {
                 parse_replay_event(&super::envelope(kind, json!({ "state": state }))).unwrap()
             };
 
-            // The states the server actually publishes, so this fixture is a
-            // replay a real interview could produce. `src/livekit.rs` writes
-            // `listening` and `speaking` and nothing writes `thinking`.
-            append(
-                &accounts,
-                &[
-                    payload("avatar", "speaking"),
-                    event(ReplayKind::Editor, "first draft"),
-                    event(ReplayKind::Transcript, "a hash map"),
-                    payload("avatar", "listening"),
-                    event(ReplayKind::Editor, "second draft"),
-                    payload("lifecycle", "paused"),
-                    payload("avatar", "speaking"),
-                    payload("lifecycle", "resumed"),
-                ],
-                10,
-            );
+            // Avatar states `src/livekit.rs` publishes, and pause rows from the
+            // former Pause button: a replay a real interview could produce.
+            let events = [
+                payload("avatar", "speaking"),
+                event(ReplayKind::Editor, "first draft"),
+                event(ReplayKind::Stage, "plan"),
+                payload("avatar", "listening"),
+                event(ReplayKind::Editor, "second draft"),
+                payload("lifecycle", "paused"),
+                event(ReplayKind::Stage, "code"),
+                payload("avatar", "speaking"),
+                payload("lifecycle", "resumed"),
+                event(ReplayKind::Transcript, "a hash map"),
+            ];
+            append(&accounts, &events, 10);
+
+            // A later editor in another interview still falls under our
+            // ceiling.
+            let others = vec![event(ReplayKind::Editor, "theirs"); 6];
+            append_replay_events(&accounts, "int-other", 2, &others, 10).unwrap();
 
             let ready = |view: SnapshotView| match view {
                 SnapshotView::Ready(snapshot) => snapshot,
                 _ => panic!("the owner reads their own replay"),
             };
-            let kinds = |snapshot: &codetrial::recording::Snapshot| {
-                snapshot
-                    .events
+            let expected = |indices: &[usize]| {
+                indices
                     .iter()
-                    .map(|(seq, event)| (*seq, event.kind))
+                    .map(|&i| (i64::try_from(i).unwrap(), events[i].clone()))
                     .collect::<Vec<_>>()
             };
-
+            let snapshot = ready(replay_snapshot(&accounts, "int-1", 1, 100).unwrap());
             assert_eq!(
-                kinds(&ready(replay_snapshot(&accounts, "int-1", 1, 100).unwrap())),
-                vec![
-                    (2, ReplayKind::Transcript),
-                    (4, ReplayKind::Editor),
-                    (6, ReplayKind::Avatar),
-                    (7, ReplayKind::Lifecycle),
-                ],
+                snapshot.events,
+                expected(&[4, 6, 7, 8, 9]),
                 "the template gets one avatar row, which is the state Jim is in \
                  now, and one lifecycle row, which nothing reads"
             );
+
+            // `Collapse::Restatements` keeps the `lifecycle` history for the
+            // pause at 5: a collapsed read keeps only the resume at 8.
             let review = ready(replay_review(&accounts, "int-1", 1, 100).unwrap());
             assert_eq!(
-                kinds(&review),
-                vec![
-                    (0, ReplayKind::Avatar),
-                    (2, ReplayKind::Transcript),
-                    (3, ReplayKind::Avatar),
-                    (4, ReplayKind::Editor),
-                    (5, ReplayKind::Lifecycle),
-                    (6, ReplayKind::Avatar),
-                    (7, ReplayKind::Lifecycle),
-                ],
-                "and the page gets every transition, with the editor still collapsed"
-            );
-
-            // The pause in particular, which is what `Collapse::Restatements`
-            // keeps the `lifecycle` history for.
-            assert_eq!(
-                review
-                    .events
-                    .iter()
-                    .filter(|(_, event)| event.kind == ReplayKind::Lifecycle)
-                    .map(|(_, event)| event.payload["state"].as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                vec!["paused", "resumed"],
-                "a collapsed lifecycle read keeps only the resume and loses the break"
+                review.events,
+                expected(&[0, 3, 4, 5, 6, 7, 8, 9]),
+                "and the page gets every avatar and lifecycle transition, so the \
+                 break is not lost, with the editor and stage still collapsed"
             );
 
             // `seq` 0 is in that answer, which is the reason this is a read of

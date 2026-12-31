@@ -759,12 +759,25 @@ fn replay_view(
         // enum: there is no caller-supplied text anywhere in this list.
         let (after, query) = match read {
             ReplayRead::Whole(collapse) => {
-                let superseded = ReplayKind::ALL
+                let kinds = ReplayKind::ALL
                     .into_iter()
                     .filter(|kind| collapse.drops(*kind))
                     .map(|kind| format!("'{}'", kind.as_str()))
+                    .collect::<Vec<_>>();
+                let superseded = kinds.join(", ");
+
+                // One indexed seek per kind. Within an interview a sequence
+                // identifies a single event, so the maxima can share one list.
+                let latest = kinds
+                    .iter()
+                    .map(|kind| {
+                        format!(
+                            "SELECT MAX(seq) FROM replay_events \
+                             WHERE interview_id = ?1 AND kind = {kind} AND seq <= ?2"
+                        )
+                    })
                     .collect::<Vec<_>>()
-                    .join(", ");
+                    .join(" UNION ALL ");
                 (
                     -1,
                     format!(
@@ -772,10 +785,7 @@ fn replay_view(
         SELECT seq, kind, at, payload FROM replay_events
         WHERE interview_id = ?1 AND seq <= ?2 AND seq > ?3
           AND (kind NOT IN ({superseded})
-               OR seq = (SELECT MAX(seq) FROM replay_events newer
-                         WHERE newer.interview_id = ?1
-                           AND newer.kind = replay_events.kind
-                           AND newer.seq <= ?2))
+               OR seq IN ({latest}))
         ORDER BY seq
         "
                     ),
