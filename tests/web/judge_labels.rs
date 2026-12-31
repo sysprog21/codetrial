@@ -263,6 +263,8 @@ fn browser_judges_cover_tricky_cases() {
         ("rotate-image", "negative values"),
         ("set-matrix-zeroes", "first column marker"),
         ("game-of-life", "column turns into row"),
+        ("game-of-life", "staircase of live cells"),
+        ("game-of-life", "four neighbours give no birth"),
         ("ransom-note", "insufficient multiplicity"),
         ("ransom-note", "later letter runs short"),
         ("ransom-note", "unused letter between"),
