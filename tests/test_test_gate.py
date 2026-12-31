@@ -494,41 +494,34 @@ gate()
                 if ci:
                     self.assertIn("failed gates: skipped-gates", result.stderr)
 
-    def run_check(self, command, **env):
-        passing = dict.fromkeys(
-            ("PREFLIGHT", "GATES", "WINDOWS", "AUDIT", "PLAN", "MUTANTS"), "success"
-        )
-        return subprocess.run(
-            ["bash", "-e", "-c", command],
-            env={**os.environ, **passing, "GITHUB_STEP_SUMMARY": os.devnull, **env},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-    def run_status(self, command, **env):
-        return self.run_check(command, **env).returncode
-
     def test_check_requires_the_lanes_and_explains_every_mutation_skip(self):
         check = support.job("check")
-        self.assertIn(
-            "    needs: [preflight, gates, audit, plan-mutants, mutants, windows-clippy]\n",
-            check,
+        self.assertEqual(
+            {
+                "preflight",
+                "gates",
+                "audit",
+                "plan-macos",
+                "macos-scripts",
+                "plan-mutants",
+                "mutants",
+                "windows-clippy",
+            },
+            support.needs_of(check),
         )
         self.assertIn(f"    if: ${{{{ !cancelled() && {NOT_AVATAR} }}}}\n", check)
-        command = support.run_block(check)
         states = ("success", "failure", "cancelled", "skipped", "")
         # The lanes, windows clippy and audit are checked first, so one passing
         # mutation answer stands in for the rest.
         for lane in ("GATES", "AUDIT", "WINDOWS"):
             for state in states:
                 with self.subTest(lane=lane, state=state):
-                    status = self.run_status(command, **{lane: state})
+                    status = support.run_check(**{lane: state}).returncode
                     self.assertEqual(status == 0, state == "success")
         # Preflight is skipped outside a pull request, which passes.
         for state in states:
             with self.subTest(lane="PREFLIGHT", state=state):
-                status = self.run_status(command, PREFLIGHT=state)
+                status = support.run_check(PREFLIGHT=state).returncode
                 self.assertEqual(status == 0, state in ("success", "skipped"))
         accepted = {
             # Shards ran and passed.
@@ -541,11 +534,19 @@ gate()
         for plan in states:
             for mutants in states:
                 with self.subTest(plan=plan, mutants=mutants):
-                    status = self.run_status(command, PLAN=plan, MUTANTS=mutants)
+                    status = support.run_check(PLAN=plan, MUTANTS=mutants).returncode
                     self.assertEqual(status == 0, (plan, mutants) in accepted)
+        # No accepted macOS result may return early and mask a failed shard.
+        for macos in ("success", "skipped", "abandoned", "cancelled"):
+            with self.subTest(macos=macos):
+                needed = "false" if macos == "skipped" else "true"
+                done = support.run_check(
+                    MACOS=macos, MACOS_NEEDED=needed, MUTANTS="failure"
+                )
+                self.assertEqual(done.returncode, 1)
 
         # A failed lane is named ahead of the mutation run it also spoiled.
-        both = self.run_check(command, GATES="failure", MUTANTS="failure")
+        both = support.run_check(GATES="failure", MUTANTS="failure")
         self.assertIn("::error::gate lanes: failure", both.stdout + both.stderr)
 
     def test_audit_dispatches_events_and_stops_on_git_or_scan_errors(self):
@@ -873,8 +874,16 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
         # The builds start beside the lanes and only the release waits on both,
         # so nothing is published from a commit a lane rejected.
         self.assertNotIn("    needs:", support.job("build"))
-        self.assertIn(
-            "    needs: [gates, audit, build, windows-clippy]\n", support.job("release")
+        self.assertEqual(
+            {
+                "gates",
+                "audit",
+                "build",
+                "plan-macos",
+                "macos-scripts",
+                "windows-clippy",
+            },
+            support.needs_of(support.job("release")),
         )
 
     def test_each_lane_has_a_bounded_job(self):
