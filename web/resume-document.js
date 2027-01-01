@@ -361,6 +361,64 @@ function positionedLines(items) {
 const isBulletLine = (line) =>
   line !== undefined && stripListMarker(line.text) !== line.text;
 
+const workRoleWord =
+  /\b(?:engineer\w*|developer|architect|manager|director|\p{L}+\s+lead|analyst|scientist|researcher|assistant|specialist|consultant|designer|administrator|coordinator|officer|president|founder|instructor|professor|lecturer|fellow|intern)\b/iu;
+const workLocation =
+  /^[\p{L}][\p{L} .'\u2019-]*(?:, \p{Lu}\p{L}*(?:-\p{L}+)*(?: (?:(?:and|of|de|do|da|del|la) )?\p{Lu}\p{L}*(?:-\p{L}+)*)*)+$/u;
+const internshipLabel =
+  /^(?!.*\b(?:the|a|an|our|my|their|his|her)\s)(?:[\p{L}\d-]+ ){0,3}internship$/iu;
+
+export const fullTime = /\bfull[- ]time\b/iu;
+export const partTime = /\bpart[- ]time\b/iu;
+
+const paragraphGap = (above, line) =>
+  Boolean(above && above.y - line.y > 2 * Math.max(above.size, line.size));
+const continuesHeader = (line, previous) =>
+  !line.large && !line.blankBefore && !paragraphGap(previous, line);
+
+const seniorityProse = (text) =>
+  /\binternship\b/iu.test(text) || fullTime.test(text) || partTime.test(text);
+
+function workSubtitle(line) {
+  const location =
+    !/\sat\s/iu.test(line.text) &&
+    !/\b(?:inc|llc|ltd|corp|gmbh|plc)\.?(?:,|$)/iu.test(line.text) &&
+    !/\bCo\.?(?:,|$)/u.test(line.text) &&
+    workLocation.test(line.text);
+  if (
+    ((workRoleWord.test(line.text) || seniorityProse(line.text)) &&
+      !internshipLabel.test(line.text)) ||
+    (entryFields(line.text, "").organization && !location)
+  ) {
+    return false;
+  }
+  return (
+    internshipLabel.test(line.text) || /^remote$/iu.test(line.text) || location
+  );
+}
+
+const projectProse = (text) =>
+  text.split(" ").length >= 5 &&
+  /(?:^(?:[Uu]sed|[Bb]uilt|[Ww]ritten|[Dd]esigned)|\sused)\s(?:for|in|with|to|by)\s/u.test(
+    text,
+  );
+const quantifiedProjectProse = (text) =>
+  !entryFields(text, "").organization && projectProse(text) && /\d/u.test(text);
+
+function projectSubtitle(line, previous) {
+  if (entryFields(line.text, "").organization || /\d/u.test(line.text))
+    return false;
+  // In a project, a line set smaller than the header above it is a subtitle,
+  // unless it carries a figure.
+  if (previous?.size && line.size <= previous.size * 0.9) return true;
+  return projectProse(line.text);
+}
+
+function isMetadataSubtitle(kind, line, previous) {
+  if (kind === "education" || !continuesHeader(line, previous)) return false;
+  return kind === "work" ? workSubtitle(line) : projectSubtitle(line, previous);
+}
+
 function matchedHeading(line, section, first) {
   const [, label, inline] = line.text.match(/^([^:]+):\s*(.*)$/u) ?? [];
   const kind = headingKind(line.text) ?? (label && headingKind(label));
@@ -438,10 +496,7 @@ export function projectHeader(
   // A larger gap after a bullet is a paragraph break, independent of
   // whether a short adjacent date occupies the section's date column.
   const preceding = lines[index - 1];
-  const separated =
-    isBulletLine(previous) &&
-    preceding &&
-    preceding.y - line.y > 2 * Math.max(preceding.size, line.size);
+  const separated = isBulletLine(previous) && paragraphGap(preceding, line);
   const headerTitle = rowRange
     ? title.slice(0, -rowRange.length)
     : parts.slice(0, labelAt).join(" ");
@@ -577,7 +632,9 @@ export function decomposeResume(source) {
       }
       if (
         entry?.date &&
-        !entry.organization &&
+        (!entry.organization ||
+          (end === index + 1 &&
+            isMetadataSubtitle(section.kind, line, previous))) &&
         entry.items.length === 0 &&
         isBulletLine(lines[end]) &&
         !sentence
@@ -640,6 +697,13 @@ export function decomposeResume(source) {
     } else if (
       ["work", "projects"].includes(section.kind) &&
       !/[.!?]$/u.test(text) &&
+      !(
+        section.kind === "projects" &&
+        entry?.date &&
+        entry.items.length === 0 &&
+        continuesHeader(line, previous) &&
+        quantifiedProjectProse(text)
+      ) &&
       (line.large || (lines[index + 1] && isBulletLine(lines[index + 1])))
     ) {
       newEntry(entryFields(text, ""), line);

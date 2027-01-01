@@ -725,6 +725,65 @@ test("a PDF column keeps its lines across gaps, unknown headings and dates", () 
   }
 });
 
+test("dated work and project entries keep their subtitles", () => {
+  for (const [section, title, organization, subtitle] of [
+    [
+      "Projects",
+      "Sample Cache",
+      "Storage, Benchmarking",
+      "Open source cache used in a class",
+    ],
+    [
+      "Projects",
+      "Sample Cache",
+      "Storage",
+      "Built for a distributed systems class",
+    ],
+    ["Experience", "Engineer", "Acme Corp", "San Francisco, CA"],
+    ["Experience", "Engineer", "Acme Corp", "Denver, CO"],
+    ["Experience", "Engineer", "Acme Corp", "Taipei, Taiwan"],
+    ["Experience", "Engineer", "Acme Corp", "Xi\u2019an, China"],
+    ["Experience", "Engineer", "Acme Corp", "New York, NY, USA"],
+    ["Experience", "Engineer", "Acme Corp", "New York - NY, USA"],
+    ["Experience", "Engineer", "Acme Corp", "Lead, South Dakota"],
+    ["Experience", "Engineer", "Acme Corp", "Stuttgart, Baden-Württemberg"],
+    ["Experience", "Engineer", "Acme Corp", "Newcastle, Tyne and Wear"],
+    ["Experience", "Engineer", "Acme Corp", "London, United Kingdom"],
+    ["Experience", "Engineer", "Acme Corp", "Engineering Internship"],
+    ["Experience", "Engineer", "Acme Corp", "Software Engineering Internship"],
+    ["Experience", "Engineer", "Acme Corp", "Summer 2025 Internship"],
+    ["Experience", "Engineer", "Acme Corp", "Remote"],
+  ]) {
+    const date = "Sep 2025 - Present";
+    const { entries } = decomposeResume([
+      at(section, 40, 750, 14),
+      at(`${title} | ${organization}`, 40, 725),
+      at(date, 430, 725),
+      at(subtitle, 40, 712),
+      at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+      at("Second entry", 40, 679),
+      at("\u2022 Reduced memory use by 20%.", 52, 665),
+    ]).sections[0];
+    assert.deepEqual(
+      entries.map(({ title: name, organization: org, date: range, items }) => [
+        name,
+        org,
+        range,
+        items.map(({ text }) => text),
+      ]),
+      [
+        [
+          title,
+          `${organization} | ${subtitle}`,
+          date,
+          ["Cut median lookup time from 18 ms to 9 ms."],
+        ],
+        ["Second entry", "", "", ["Reduced memory use by 20%."]],
+      ],
+    );
+  }
+});
+
 test("an entry header leaves a wrapped bullet, a paren and a detail line alone", () => {
   const entries = (text) =>
     decomposeResume(text).sections[0].entries.map(

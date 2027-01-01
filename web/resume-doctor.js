@@ -1,7 +1,9 @@
 import {
   achievementKinds,
+  fullTime,
   monthNumber,
   ongoingDate,
+  partTime,
   resumeDateParts,
 } from "./resume-document.js";
 
@@ -24,8 +26,6 @@ const laterOrder = [
 // The doctor judges American English resumes: its words and conventions are
 // American English ones, whatever languages the decomposer reads.
 const internship = /\bintern(?:ship)?\b/iu;
-const fullTime = /\bfull[- ]time\b/iu;
-const partTime = /\bpart[- ]time\b/iu;
 const firstPerson = /^(?:i|me|my|mine|myself|we|us|our|ours|ourselves)$/iu;
 // Ranges (dash or "to") can span I to X; comma/"and" lists starting at I
 // continue with II, so prose like "I, X and Y" still flags "I".

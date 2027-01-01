@@ -20,6 +20,67 @@ const report = (value = sample, options = {}) =>
   assessResume(decomposeResume(value), { today, ...options });
 const reasons = ({ findings }) => findings.map(({ reason }) => reason).sort();
 
+test("a project subtitle does not orphan its quantified result", () => {
+  const result = report([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage, Benchmarking", 40, 725),
+    at("Sep 2025 - Present", 430, 725),
+    at("Open source key-value cache used in a class", 40, 712),
+    at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+  ]);
+  assert.ok(!reasons(result).includes("no_result"));
+});
+
+test("seniority excludes a work entry labeled as an internship in its subtitle", () => {
+  const assess = (subtitle, size = 10) =>
+    report([
+      at("Experience", 40, 750, 14),
+      at("Full-time Engineer | Acme Corp", 40, 725),
+      at("Jan 2023 - Dec 2024", 430, 725),
+      at(subtitle, 40, 712, size),
+      at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+    ]);
+  for (const subtitle of [
+    "San Francisco, CA",
+    "Taipei, Taiwan",
+    "New York, NY, USA",
+    "Remote",
+  ]) {
+    const result = assess(subtitle);
+    assert.equal(result.group, "experienced", subtitle);
+    assert.ok(!reasons(result).includes("no_result"), subtitle);
+    assert.ok(!reasons(result).includes("missing_date"), subtitle);
+  }
+  for (const subtitle of [
+    "Internship",
+    "Summer Internship",
+    "Full-time Internship",
+    "Part-time Internship",
+    "internship",
+  ]) {
+    const result = assess(subtitle);
+    assert.equal(result.group, "early", subtitle);
+    assert.ok(!reasons(result).includes("no_result"), subtitle);
+    assert.ok(!reasons(result).includes("missing_date"), subtitle);
+  }
+  for (const size of [10, 8]) {
+    for (const line of [
+      "Ran the internship hiring loop for the platform team",
+      "Led the summer internship",
+    ]) {
+      assert.equal(
+        assess(line, size).group,
+        "experienced",
+        `${line} (${size} pt)`,
+      );
+    }
+  }
+  assert.equal(
+    assess("Hired two part-time contractors", 8).group,
+    "experienced",
+  );
+});
+
 test("a larger project header owns its following prose result", () => {
   const document = decomposeResume([
     at("Projects", 40, 750, 14),
