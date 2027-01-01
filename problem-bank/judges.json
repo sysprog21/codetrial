@@ -6814,6 +6814,27 @@
           "/"
         ],
         "expected": "/"
+      },
+      {
+        "label": "last name without a trailing slash",
+        "input": [
+          "/a/b"
+        ],
+        "expected": "/a/b"
+      },
+      {
+        "label": "parent as the last segment",
+        "input": [
+          "/a/.."
+        ],
+        "expected": "/"
+      },
+      {
+        "label": "dot as the last segment",
+        "input": [
+          "/a/."
+        ],
+        "expected": "/a"
       }
     ],
     "paramNames": [

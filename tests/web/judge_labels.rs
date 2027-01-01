@@ -276,6 +276,9 @@ fn browser_judges_cover_tricky_cases() {
         (ARROWS, "windows at both signed 32-bit extremes"),
         (ARROWS, "two windows opening at the 32-bit minimum"),
         ("simplify-path", "dot names are directories"),
+        ("simplify-path", "last name without a trailing slash"),
+        ("simplify-path", "parent as the last segment"),
+        ("simplify-path", "dot as the last segment"),
         ("min-stack", "duplicate minimum survives one pop"),
         ("min-stack", "signed 32-bit bid boundaries"),
         (
