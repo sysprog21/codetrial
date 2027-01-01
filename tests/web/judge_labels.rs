@@ -397,6 +397,12 @@ fn browser_judges_cover_tricky_cases() {
         ("linked-list-cycle", "two tasks with no loop"),
         ("linked-list-cycle", "five tasks in a loop"),
         ("add-two-numbers", "carry extends result"),
+        ("add-two-numbers", "second chain longer"),
+        ("add-two-numbers", "sum past a native integer"),
+        ("add-two-numbers", "second chain carries out"),
+        ("add-two-numbers", "equal length carries out"),
+        ("add-two-numbers", "carry stops in the first chain"),
+        ("add-two-numbers", "both chains start with 0"),
         ("merge-two-sorted-lists", "negative values"),
         (
             "copy-list-with-random-pointer",
