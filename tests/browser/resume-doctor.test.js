@@ -464,6 +464,55 @@ test("seniority counts both endpoint months and keeps ambiguous month ranges ope
   assert.equal(fullTime("Jan 2025 - heute").group, "early");
 });
 
+test("a measurement can have the same digits as a calendar year", () => {
+  for (const [text, missing] of [
+    ["Stored each record in 2048 bytes.", false],
+    ["Stored each record in 2048 Bytes.", false],
+    ["Stored each record in 4096 bytes.", false],
+    ["Generated a report in 2000 ms.", false],
+    ["Generated a report in 2000ms.", false],
+    ["Handled a request in 2000 us.", false],
+    ["Handled a request in 2000 \u00b5s.", false],
+    ["Handled a request in 2000 \u03bcs.", false],
+    ["Finished the batch in 2048 sec.", false],
+    ["Reduced runtime from 2048 to 1900 SECONDS.", false],
+    ["Shipped a 2 minute demo.", false],
+    ["Shipped a 2-minute demo.", false],
+    ["Stored the index in 2048 KB.", false],
+    ["Stored the index in 2048 kb.", false],
+    ["Reduced memory from 2048 to 1900 MB.", false],
+    ["Reduced memory from 2048 to 1900 mb.", false],
+    ["Finished the batch in 2048 s.", false],
+    ["Ran the timer in 2048-s intervals.", false],
+    ["Ran the timer in 2048\u2010s intervals.", false],
+    ["Ran the timer in 2048\u2011s intervals.", false],
+    ["Reduced runtime from 2000 to 1900 ms.", false],
+    ["Split files in 2048-byte blocks.", false],
+    ["Split files in 2048\u2010byte blocks.", false],
+    ["Split files in 2048\u2011byte blocks.", false],
+    ["Split files in 4096-byte blocks.", false],
+    ["Raised throughput from 1900 to 2000 requests/s.", false],
+    ["Maintained the tool from 2019 to 2021.", true],
+    ["Launched the project in 2024.", true],
+    ["Launched in 2024 on Linux.", true],
+    ["In 2024 daytime traffic peaked.", true],
+    ["Launched in 2024 US beta for students.", true],
+    ["Led from 2019 to 2021 US payroll migration.", true],
+    ["In 2024 SEC filings covered the project.", true],
+    ["Since 2024 MS students have maintained the tool.", true],
+    ["In 2024 S Corp clients used the tool.", true],
+    ["In 2024 X launched our integration.", true],
+    ["Launched in 2024 weeks before the deadline.", true],
+    ["Launched in 2024 months before the deadline.", true],
+    ["Launched in 2024 years before the deadline.", true],
+  ]) {
+    assert.equal(achievementNumbers(text).clear, !missing, text);
+    const result = report(`Projects\nLog Index\n- ${text}`);
+    assert.equal(reasons(result).includes("no_result"), missing, text);
+    assert.equal(result.uncertainResults, false, text);
+  }
+});
+
 test("years and versions alone are not achievements", () => {
   assert.equal(
     achievementNumbers("Maintained legacy services from the 1990s").clear,

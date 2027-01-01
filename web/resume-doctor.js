@@ -61,10 +61,25 @@ const countOnly = new RegExp(
 );
 // "90% of the stack" is a share, which a model may still read as a result.
 const share = new RegExp(`${chain}\\s*%\\s+of\\b`, "giu");
+const unitHyphen = "[-\\u2010\\u2011]";
+const unitGap = `(?:\\s*|${unitHyphen})`;
+// A separator before "s" keeps "90s" from reading as a duration.
+const shortUnit = `${unitGap}(?:x|ms|us|sec)|(?:\\s+|${unitHyphen})s`;
+const measurementUnit = `(?:\\s*[%\\u00d7]|(?<short>${shortUnit})\\b|${unitGap}(?:\u00b5s|ns|seconds?|minutes?|hours?|days?|[kmgt]b|bytes?|requests?\\/s|ops\\/s)\\b)`;
+const afterYear = new RegExp(`^${measurementUnit}`, "iu");
+function stripDate(date, offset, text) {
+  const match = afterYear.exec(text.slice(offset + date.length));
+  if (!match) return "";
+  // Only short units need exact case. "US" can follow a year, but "us"
+  // measures time. Both "bytes" and "Bytes" measure storage.
+  const { short } = match.groups;
+  return short && short !== short.toLowerCase() ? "" : date;
+}
+
 // "From 18 ms to 9 ms" is a change; the span between is bounded so a line of
 // many "from 1" is not rescanned to its end from each one.
 const quantifier = new RegExp(
-  `${chain}\\s*(?:[%\\u00d7]|x\\b|(?:ms|us|\u00b5s|ns|sec(?:onds?)?|minutes?|hours?|days?|kb|mb|gb|tb|bytes?|requests?\\/s|ops\\/s)\\b)|\\p{Nd}\\s+s\\b|\\bfrom\\s+\\p{Nd}[^.!?]{0,120}?\\bto\\s+\\p{Nd}`,
+  `${chain}${measurementUnit}|\\bfrom\\s+\\p{Nd}[^.!?]{0,120}?\\bto\\s+\\p{Nd}`,
   "iu",
 );
 
@@ -153,8 +168,8 @@ export function achievementNumbers(text) {
   const withoutCounts = text.replace(countOnly, "");
   const rest = withoutCounts
     .replace(/\b(?:1[89]|20)\d0['\u2019]?s\b/giu, "")
-    .replace(/\bfrom\s+(?:19|20)\d{2}\s+to\s+(?:19|20)\d{2}\b/giu, "")
-    .replace(/\b(?:in|since|during)\s+(?:19|20)\d{2}\b(?![,.]\d)/giu, "")
+    .replace(/\bfrom\s+(?:19|20)\d{2}\s+to\s+(?:19|20)\d{2}\b/giu, stripDate)
+    .replace(/\b(?:in|since|during)\s+(?:19|20)\d{2}\b(?![,.]\d)/giu, stripDate)
     .replace(/\bv(?:ersion\s+)?\d+(?:\.\d+)*\b/giu, "");
   return {
     count: withoutCounts !== text,
