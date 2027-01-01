@@ -12,7 +12,11 @@ import assert from "node:assert/strict";
 
 import { createJavaScriptFormatter } from "../../web/format.js";
 import {
-  COMPILER_RUNTIME_CONFIG,
+  COMPILED_RUNTIME_CONFIG,
+  PYTHON_MESSY,
+  PYTHON_TIDY,
+} from "./source.js";
+import {
   browserSuite,
   fakeRoom,
   it,
@@ -21,7 +25,6 @@ import {
   openPage,
   gotoInterview,
 } from "./suite.js";
-import { PYTHON_MESSY, PYTHON_TIDY } from "./source.js";
 
 const PROBLEM = "chargeback-pair-match";
 // A working answer to the problem, written with no formatting at all.
@@ -32,7 +35,7 @@ const FIND = process.platform === "darwin" ? "Meta+F" : "Control+F";
 
 let tidy = "";
 
-browserSuite({ runtimeConfig: COMPILER_RUNTIME_CONFIG });
+browserSuite({ runtimeConfig: COMPILED_RUNTIME_CONFIG });
 
 before(async () => {
   tidy = (await createJavaScriptFormatter()(MESSY, 0, "    ")).value;
@@ -409,6 +412,35 @@ async function startHeldPythonFormat(page, code, caret = 0) {
 
 const isBusy = (page) =>
   formatButton(page).evaluate((node) => node.classList.contains("busy"));
+
+it("a delayed format keeps the Tab exit armed after Escape", async (t) => {
+  const hold = holdFormatter();
+  t.after(hold.release);
+  const { page, errors } = await interviewPage(t, { prepare: hold.prepare });
+  await setBuffer(page, MESSY, MESSY.length);
+  const requested = page.waitForRequest("**/vendor/prettier/standalone.mjs");
+  await page.keyboard.press(CHORD);
+  await requested;
+  await page.keyboard.press("Escape");
+  hold.release();
+  await statusShown(page);
+  assert.equal(await buffer(page), tidy);
+  assert.equal(
+    await page
+      .locator("#editor")
+      .evaluate((node) => node === document.activeElement),
+    true,
+  );
+  await page.keyboard.press("Tab");
+  assert.equal(await buffer(page), tidy);
+  assert.equal(
+    await page
+      .locator("#editor")
+      .evaluate((node) => node === document.activeElement),
+    false,
+  );
+  assert.deepEqual(errors, []);
+});
 
 it("the button shows its press, and keeps that look until the formatter answers", async (t) => {
   const hold = holdFormatter();

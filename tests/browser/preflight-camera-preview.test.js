@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { MEET_PRESENTATION_KEY } from "../../web/audio-output.js";
-import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import { DEFAULT_RUNTIME_CONFIG, runtimeConfig } from "./source.js";
 import {
   FAKE_MEDIA,
   base,
@@ -648,7 +648,7 @@ it("a recorded interview does not offer to hand the camera to Meet", async (t) =
   await page.route("**/runtime-config.js", (route) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: `${DEFAULT_RUNTIME_CONFIG}\nglobalThis.CODETRIAL_RECORDING_ENABLED = true;`,
+      body: runtimeConfig({ recording: true }),
     }),
   );
   // Chosen in an earlier interview, on a server that records nothing.

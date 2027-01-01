@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import {
+  createTabIndent,
+  historyKeystroke,
   matchingBrackets,
   moveSelectedText,
   indentNewline,
@@ -20,6 +22,133 @@ import {
 } from "../../web/editor.js";
 import { createSyntaxParser } from "../../web/syntax-parser.js";
 import { tokenize } from "../../web/tokenizer.js";
+
+test("history actions use the platform modifier and preserve layout keys", () => {
+  for (const mac of [false, true]) {
+    const modifier = { ctrlKey: !mac, metaKey: mac };
+    for (const [key, code, shiftKey, expected] of [
+      ["z", "KeyZ", false, "undo"],
+      ["Z", "KeyW", false, "undo"],
+      ["Z", "KeyZ", true, "redo"],
+      ["y", "KeyY", false, mac ? null : "redo"],
+      ["Y", "KeyY", true, null],
+      ["\u044f", "KeyZ", false, "undo"],
+      ["\u{10400}", "KeyZ", false, "undo"],
+      ["\u042f", "KeyZ", true, "redo"],
+      ["\u{10400}", "KeyZ", true, "redo"],
+      ["\u043d", "KeyY", false, mac ? null : "redo"],
+      ["w", "KeyZ", false, null],
+      ["/", "KeyZ", false, null],
+      ["Dead", "KeyZ", false, null],
+      ["\u044f", "", false, null],
+    ]) {
+      assert.equal(
+        historyKeystroke({ key, code, shiftKey, ...modifier }, mac),
+        expected,
+        JSON.stringify({ mac, key, code, shiftKey }),
+      );
+    }
+  }
+});
+
+test("history actions leave composition and unrelated modifiers alone", () => {
+  for (const mac of [false, true]) {
+    const event = { key: "z", ctrlKey: !mac, metaKey: mac };
+    for (const extra of [
+      { ctrlKey: false, metaKey: false },
+      { ctrlKey: mac, metaKey: !mac },
+      { ctrlKey: true, metaKey: true },
+      { altKey: true },
+      { isComposing: true },
+      { keyCode: 229 },
+    ]) {
+      assert.equal(
+        historyKeystroke({ ...event, ...extra }, mac),
+        null,
+        JSON.stringify({ mac, ...extra }),
+      );
+    }
+    assert.equal(historyKeystroke({ ...event, repeat: true }, mac), "undo");
+  }
+});
+
+test("Tab exit consumes one non-modifier key and keeps each editor independent", () => {
+  for (const exitKey of ["Escape", "F2"]) {
+    const editor = new EventTarget();
+    const tab = createTabIndent(editor, {
+      exitKey,
+      preventExitDefault: exitKey === "F2",
+    });
+    const other = createTabIndent(new EventTarget());
+    const press = (key, options = {}) => {
+      let prevented = false;
+      const indents = tab.indents({
+        key,
+        ...options,
+        preventDefault: () => (prevented = true),
+      });
+      return { indents, prevented };
+    };
+    assert.equal(press("Tab").indents, true);
+    for (const modifier of ["Shift", "Control", "Alt", "AltGraph", "Meta"]) {
+      assert.deepEqual(press(exitKey), {
+        indents: null,
+        prevented: exitKey === "F2",
+      });
+      assert.deepEqual(press(modifier), { indents: null, prevented: false });
+      assert.equal(other.indents({ key: "Tab" }), true);
+      assert.deepEqual(press("Tab"), { indents: false, prevented: false });
+      assert.equal(press("Tab").indents, true);
+    }
+    press(exitKey);
+    assert.equal(press("ArrowLeft").indents, false);
+    assert.equal(press("Tab").indents, true);
+    press(exitKey);
+    const reset = tab.reset;
+    reset();
+    assert.equal(press("Tab").indents, true);
+    for (const type of ["pointerdown", "blur"]) {
+      press(exitKey);
+      editor.dispatchEvent(new Event(type));
+      assert.equal(press("Tab").indents, true, type);
+    }
+    for (const type of ["beforeinput", "input"]) {
+      press(exitKey);
+      editor.dispatchEvent(new Event(type));
+      assert.equal(press("Tab").indents, false, type);
+    }
+    for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of [exitKey, "Tab", "ArrowLeft"]) {
+        assert.deepEqual(press(key, ime), { indents: null, prevented: false });
+        assert.equal(press("Tab").indents, true);
+        press(exitKey);
+        assert.deepEqual(press(key, ime), { indents: null, prevented: false });
+        assert.equal(press("Tab").indents, false);
+      }
+    }
+  }
+});
+
+test("trusted input clears Tab exit while synthetic input preserves it", () => {
+  for (const exitKey of ["Escape", "F2"]) {
+    const handlers = {};
+    const tab = createTabIndent(new EventTarget(), {
+      exitKey,
+      listen: (_node, type, handler) => (handlers[type] = handler),
+    });
+    for (const type of ["beforeinput", "input"]) {
+      for (const isTrusted of [false, true]) {
+        tab.indents({ key: exitKey });
+        handlers[type]({ isTrusted });
+        assert.equal(
+          tab.indents({ key: "Tab" }),
+          isTrusted,
+          `${exitKey} followed by ${type}, trusted: ${isTrusted}`,
+        );
+      }
+    }
+  }
+});
 
 test("Enter keeps working for an unsupported language", () => {
   for (const language of ["unknown", "constructor", "toString", ""]) {

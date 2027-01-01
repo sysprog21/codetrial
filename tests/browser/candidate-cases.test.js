@@ -7,6 +7,7 @@ import { writeStored } from "../../web/audio-output.js";
 import {
   closeSetupCheck,
   DEFAULT_RUNTIME_CONFIG,
+  COMPILED_RUNTIME_CONFIG,
   loadInterview,
   startStaticServer,
 } from "./source.js";
@@ -429,11 +430,6 @@ it("Undo follows Practice persistence and Strict memory-only case storage", asyn
     }
   }
 });
-
-const CE_RUNTIME_CONFIG = DEFAULT_RUNTIME_CONFIG.replace(
-  "ENABLED = false",
-  "ENABLED = true",
-).replace('BASE_URL = ""', 'BASE_URL = "https://godbolt.org"');
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
@@ -1080,7 +1076,7 @@ async function selectLanguage(page, language) {
 
 async function withHeldRequestedC(body) {
   const enabled = await startStaticServer({
-    runtimeConfig: CE_RUNTIME_CONFIG,
+    runtimeConfig: COMPILED_RUNTIME_CONFIG,
   });
   const page = await browser.newPage();
   let releaseJudge = () => {};
@@ -1152,7 +1148,7 @@ it("disabled compiled runners cannot be selected while the judge loads", async (
 
 it("C stays unavailable until a function-style judge has loaded", async () => {
   const enabled = await startStaticServer({
-    runtimeConfig: CE_RUNTIME_CONFIG,
+    runtimeConfig: COMPILED_RUNTIME_CONFIG,
   });
   try {
     for (const [problem, classStyle] of [

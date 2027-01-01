@@ -6,6 +6,7 @@ import {
   DEFAULT_RUNTIME_CONFIG,
   pauseClock,
   read,
+  runtimeConfig,
   waitInViewport,
 } from "./source.js";
 import {
@@ -446,7 +447,7 @@ async function joinedPage(
     await page.route("**/runtime-config.js", (route) =>
       route.fulfill({
         contentType: "text/javascript",
-        body: `${DEFAULT_RUNTIME_CONFIG}\nglobalThis.CODETRIAL_RECORDING_ENABLED = true;\nglobalThis.CODETRIAL_CONSENT_VERSION = "fixture";`,
+        body: runtimeConfig({ recording: true, consentVersion: "fixture" }),
       }),
     );
     await page.route("**/api/interviews", (route) =>

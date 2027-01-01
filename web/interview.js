@@ -65,7 +65,12 @@ import {
   videoTrackReady,
 } from "./audio-check.js";
 import { bufferIndent } from "./indent-guides.js";
-import { followingIndent, lineIndentUnit } from "./editor.js";
+import {
+  followingIndent,
+  historyKeystroke,
+  lineIndentUnit,
+  shortcutKey,
+} from "./editor.js";
 import { parseSyntax, prepareLanguage } from "./syntax-parser.js";
 import { tokenize } from "./tokenizer.js";
 import {
@@ -6790,9 +6795,7 @@ function initWhiteboard() {
 
     const printable = /^[\x20-\x7e]$/.test(event.key);
     if (!printable && !/^[^\x00-\x7f]$/u.test(event.key)) return;
-    const key = printable
-      ? event.key.toLowerCase()
-      : event.code.replace(/^Key/, "").toLowerCase();
+    const key = shortcutKey(event);
 
     if (!event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
       if (boardLocked() || board.pointers.held()) return;
@@ -6821,18 +6824,7 @@ function initWhiteboard() {
       return;
     }
 
-    if (
-      event.altKey ||
-      (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
-    )
-      return;
-    let action = "";
-    if (key === "z" && !event.shiftKey) action = "undo";
-    else if (
-      (key === "z" && event.shiftKey) ||
-      (!mac && key === "y" && !event.shiftKey)
-    )
-      action = "redo";
+    const action = historyKeystroke(event, mac);
     if (action && editBoard(action)) event.preventDefault();
   });
   bindBoardPointer();

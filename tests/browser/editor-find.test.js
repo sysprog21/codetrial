@@ -6,10 +6,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { findMatches } from "../../web/editor-find.js";
-import { closeSetupCheck, pauseClock, settled } from "./source.js";
+import {
+  closeSetupCheck,
+  COMPILED_RUNTIME_CONFIG,
+  pauseClock,
+  settled,
+} from "./source.js";
 import {
   browserSuite,
-  COMPILER_RUNTIME_CONFIG,
   FAKE_MEDIA,
   fakeRoom,
   gotoInterview,
@@ -19,7 +23,7 @@ import {
   waitForText,
 } from "./suite.js";
 
-browserSuite({ args: FAKE_MEDIA, runtimeConfig: COMPILER_RUNTIME_CONFIG });
+browserSuite({ args: FAKE_MEDIA, runtimeConfig: COMPILED_RUNTIME_CONFIG });
 
 // "count" nine times: three inside a longer name, two inside a string.
 const SOURCE = `def pairs(amounts, target):

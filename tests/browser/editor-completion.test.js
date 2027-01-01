@@ -6,7 +6,7 @@ import {
 } from "../../web/editor-completion.js";
 import {
   closeSetupCheck,
-  DEFAULT_RUNTIME_CONFIG,
+  COMPILED_RUNTIME_CONFIG,
   FAKE_SPEECH_CAPTURE,
   fakeLiveKit,
   launchChromium,
@@ -26,13 +26,7 @@ before(async () => {
     ],
   });
   ({ server, base } = await startStaticServer({
-    runtimeConfig: DEFAULT_RUNTIME_CONFIG.replace(
-      "COMPILER_EXPLORER_ENABLED = false",
-      "COMPILER_EXPLORER_ENABLED = true",
-    ).replace(
-      'COMPILER_EXPLORER_BASE_URL = ""',
-      'COMPILER_EXPLORER_BASE_URL = "https://compiler.invalid"',
-    ),
+    runtimeConfig: COMPILED_RUNTIME_CONFIG,
   }));
 });
 after(async () => {
@@ -560,6 +554,39 @@ for (const { name, keys, suffix } of [
       await editor.evaluate((e) => document.activeElement === e),
       true,
     );
+  });
+}
+
+for (const listOpen of [false, true]) {
+  test(`AltGraph preserves ${listOpen ? "the completion list" : "the armed Tab exit"}`, async (t) => {
+    const page = await pageFor(t);
+    if (!page) return;
+    const editor = page.locator("#editor");
+    if (listOpen) await open(page);
+    else {
+      await editor.fill(SOURCE);
+      await settled(page);
+      await editor.press("Escape");
+    }
+    for (const type of ["keydown", "keyup"])
+      await editor.dispatchEvent(type, {
+        key: "AltGraph",
+        code: "AltRight",
+        ctrlKey: true,
+        altKey: true,
+      });
+    if (listOpen) {
+      assert.equal(await page.locator("#editor-completions").isVisible(), true);
+      await editor.press("Enter");
+      assert.equal(await editor.inputValue(), SOURCE + "arget");
+    } else {
+      await editor.press("Tab");
+      assert.equal(await editor.inputValue(), SOURCE);
+      assert.equal(
+        await editor.evaluate((e) => document.activeElement === e),
+        false,
+      );
+    }
   });
 }
 

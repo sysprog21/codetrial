@@ -4,7 +4,7 @@ import {
   exerciseTextDraft,
   exerciseTextBaseline,
 } from "./board-text-fixture.js";
-import { DEFAULT_RUNTIME_CONFIG, read, settled } from "./source.js";
+import { read, runtimeConfig, settled } from "./source.js";
 import { base, browserSuite, it, openPage } from "./suite.js";
 import { MAX_STROKES, MAX_STROKES_MESSAGE } from "../../web/whiteboard.js";
 import {
@@ -74,10 +74,7 @@ globalThis.boardTest = {
 `;
 
 browserSuite({
-  runtimeConfig: DEFAULT_RUNTIME_CONFIG.replace(
-    "CODETRIAL_RECORDING_ENABLED = false",
-    "CODETRIAL_RECORDING_ENABLED = true",
-  ),
+  runtimeConfig: runtimeConfig({ recording: true }),
   handle(request, response, url) {
     if (url.pathname === "/interview.js") {
       response.setHeader("content-type", "text/javascript");
@@ -376,7 +373,7 @@ for (const mac of [false, true]) {
       );
       assert.deepEqual((await inspect(page)).strokes, drawn);
     }
-    assert.equal(await dispatch({}), true);
+    assert.equal(await dispatch({ key: "\u{10400}" }), true);
     assert.equal((await inspect(page)).strokes.length, 1);
     assert.equal(
       await dispatch({

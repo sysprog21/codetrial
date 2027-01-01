@@ -1,6 +1,56 @@
 import { lineCommentFor, tokenize } from "./tokenizer.js";
 import { parseSyntax } from "./syntax-parser.js";
 
+export function isModifierKey(event) {
+  return ["Shift", "Control", "Alt", "AltGraph", "Meta"].includes(event.key);
+}
+
+/// Tracks the key that lets the next Tab leave the editor and registers its
+/// pointerdown/blur/trusted input resets through `listen`. `indents` answers
+/// `null` for composition, the arming key and bare modifiers, which the caller
+/// ignores, `true` for a Tab that indents, and `false` for every other key.
+export function createTabIndent(
+  editor,
+  {
+    exitKey = "Escape",
+    preventExitDefault = false,
+    listen = (node, type, handler) => node.addEventListener(type, handler),
+  } = {},
+) {
+  let leavesEditor = false;
+  const reset = () => {
+    leavesEditor = false;
+  };
+  // A click resumes editing, and a blur leaves by another route.
+  for (const type of ["pointerdown", "blur"]) listen(editor, type, reset);
+  // Auto-pairing can replace native beforeinput with a synthetic edit; input
+  // also covers edits without beforeinput. Delayed formatter results must
+  // preserve a later Escape, so only trusted events resume editing here.
+  for (const type of ["beforeinput", "input"])
+    listen(editor, type, (event) => {
+      if (event.isTrusted) reset();
+    });
+  return {
+    indents(event) {
+      // An input method owns its keys until it commits. Some clear
+      // isComposing before their final keydown, which still carries 229.
+      if (event.isComposing || event.keyCode === 229) return null;
+      if (event.key === exitKey) {
+        if (!event.repeat) leavesEditor = true;
+        if (preventExitDefault) event.preventDefault();
+        return null;
+      }
+      // Shift fires its own keydown before Shift+Tab, so a modifier must not
+      // disarm the exit, or reverse tab order has no way out.
+      if (isModifierKey(event)) return null;
+      const indents = event.key === "Tab" && !leavesEditor;
+      leavesEditor = false;
+      return indents;
+    },
+    reset,
+  };
+}
+
 // One level of indentation unless the candidate chose another in the lobby.
 const DEFAULT_INDENT = "    ";
 // Columns a tab advances, as `tab-size: 4` in styles.css draws it, so
@@ -395,7 +445,7 @@ export function isToggleCommentKeystroke(event) {
 /// key's name ("Enter", "Tab").
 export function shortcutKey(event) {
   if (/^[\x20-\x7e]$/.test(event.key)) return event.key.toLowerCase();
-  if (event.key.length === 1)
+  if ([...event.key].length === 1)
     return event.code?.replace(/^Key/, "").toLowerCase();
   return event.key;
 }
@@ -411,7 +461,8 @@ function isPrimaryChord(event, mac) {
 
 /// "undo" or "redo" for the platform's own history chords, or null.
 export function historyKeystroke(event, mac) {
-  if (!isPrimaryChord(event, mac)) return null;
+  if (event.isComposing || event.keyCode === 229 || !isPrimaryChord(event, mac))
+    return null;
   const key = shortcutKey(event);
   if (key === "z") return event.shiftKey ? "redo" : "undo";
   return !mac && key === "y" && !event.shiftKey ? "redo" : null;

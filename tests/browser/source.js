@@ -704,6 +704,28 @@ globalThis.CODETRIAL_CONSENT_VERSION = "";
 globalThis.CODETRIAL_REPLAY_VERSION = 1;
 `;
 
+/// Append overrides so changes to the defaults cannot silently disable a
+/// fixture. Only the diagnostic server needs the page's compiler origin.
+export function runtimeConfig({
+  compilerBaseUrl = null,
+  recording = false,
+  consentVersion = "",
+} = {}) {
+  let config = DEFAULT_RUNTIME_CONFIG;
+  if (compilerBaseUrl)
+    config += `globalThis.CODETRIAL_COMPILER_EXPLORER_ENABLED = true;
+globalThis.CODETRIAL_COMPILER_EXPLORER_BASE_URL = ${compilerBaseUrl === "page" ? "globalThis.location.origin" : JSON.stringify(compilerBaseUrl)};
+`;
+  if (recording)
+    config += `globalThis.CODETRIAL_RECORDING_ENABLED = true;
+globalThis.CODETRIAL_CONSENT_VERSION = ${JSON.stringify(consentVersion)};
+`;
+  return config;
+}
+export const COMPILED_RUNTIME_CONFIG = runtimeConfig({
+  compilerBaseUrl: "https://compiler.invalid",
+});
+
 const STATIC_CONTENT_TYPES = {
   ".js": "text/javascript",
   ".mjs": "text/javascript",
