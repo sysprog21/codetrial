@@ -592,6 +592,8 @@ fn browser_judges_cover_tricky_cases() {
         ("lru-cache", "rewrite with the same value at capacity"),
         ("lru-cache", "overwrite a stored zero at capacity 3"),
         ("valid-parentheses", "interleaved"),
+        ("valid-parentheses", "unclosed after a pair"),
+        ("valid-parentheses", "nested parentheses"),
         ("ipo", "unsorted contract requirements"),
         ("ipo", "two free contracts, larger listed last"),
         ("ipo", "skipped contract becomes affordable"),

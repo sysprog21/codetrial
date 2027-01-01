@@ -51,6 +51,20 @@
         ")("
       ],
       "expected": false
+    },
+    {
+      "label": "unclosed after a pair: s=\"()((()\"",
+      "input": [
+        "()((()"
+      ],
+      "expected": false
+    },
+    {
+      "label": "nested parentheses: s=\"(())\"",
+      "input": [
+        "(())"
+      ],
+      "expected": true
     }
   ],
   "paramNames": [
