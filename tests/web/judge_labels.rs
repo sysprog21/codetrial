@@ -71,6 +71,7 @@ fn browser_judges_cover_tricky_cases() {
             "highest price on the last day",
         ),
         ("best-time-to-buy-and-sell-stock-ii", "multiple small rises"),
+        ("climbing-stairs", "maximum destination"),
         ("happy-number", "single digit that settles"),
         ("happy-number", "seven steps to one"),
         ("happy-number", "reaches seven before one"),
