@@ -217,6 +217,28 @@ pub fn delete_report(accounts: &Accounts, user_id: i64, id: &str) -> rusqlite::R
     })
 }
 
+/// The SQL for the `reportRevision` of the payload in `$payload`, read the way
+/// `normalizeReportRevision` in `web/progress.js` reads it: a whole number from
+/// 0 to `Number.MAX_SAFE_INTEGER` is itself, whether the JSON wrote it as `2`
+/// or `2.0`, and anything else counts as 0.
+macro_rules! report_revision {
+    ($payload:literal) => {
+        concat!(
+            "(SELECT CASE
+                WHEN kind IN ('integer', 'real')
+                    AND revision BETWEEN 0 AND 9007199254740991
+                    AND revision = CAST(revision AS INTEGER)
+                THEN CAST(revision AS INTEGER)
+                ELSE 0
+            END FROM (SELECT json_type(",
+            $payload,
+            ", '$.reportRevision') AS kind, json_extract(",
+            $payload,
+            ", '$.reportRevision') AS revision))"
+        )
+    };
+}
+
 pub fn save_report(
     accounts: &Accounts,
     user_id: i64,
@@ -270,8 +292,13 @@ pub fn save_report(
             None if total >= MAX_REPORTS_PER_USER => return Ok(ReportSave::AtCapacity),
             None => {}
         }
-        let changed = connection.execute(
-            "
+
+        // The page numbers each save of one report (`reportRevision`) and sends
+        // them in order, but a save that timed out on the page can still land
+        // after a later one, so an older revision never replaces a newer one.
+        connection.execute(
+            concat!(
+                "
         INSERT INTO reports (id, user_id, problem_id, payload, created_at, updated_at)
         VALUES (?1, ?2, ?3, ?4, ?5, ?5)
         ON CONFLICT(id) DO UPDATE SET
@@ -279,14 +306,18 @@ pub fn save_report(
             payload = excluded.payload,
             updated_at = excluded.updated_at
         WHERE reports.user_id = excluded.user_id
-        ",
+        AND ",
+                report_revision!("excluded.payload"),
+                " >= ",
+                report_revision!("reports.payload"),
+            ),
             (id, user_id, problem_id, payload.as_str(), now),
         )?;
-        Ok(if changed > 0 {
-            ReportSave::Saved
-        } else {
-            ReportSave::NotOwner
-        })
+
+        // The id is the caller's, checked above with the writer reserved, so a
+        // write that changed no row was an older revision: the newer copy the
+        // caller asked for is already stored.
+        Ok(ReportSave::Saved)
     })
 }
 
