@@ -233,7 +233,7 @@ test("untrusted recovery metadata cannot offer unbounded retention", () => {
 // The recovery controller uses fake time; rendering and saving are observed.
 import { functionBody, read } from "./source.js";
 
-function pageHarness(phase = "live") {
+function pageHarness(phase = "live", overrides = {}) {
   const source = read("web/interview.js");
   let now = 0;
   let next = 0;
@@ -292,6 +292,7 @@ function pageHarness(phase = "live") {
       scope.deliveryGrace = 0;
     },
     clearCandidateCaseUndo: () => {},
+    clearCaptions: overrides.clearCaptions ?? (() => {}),
     stopAvatar: () => events.push("stop-avatar"),
     stopLocalMedia: () => events.push("stop-media"),
     localRecording: { dispose() {}, stop: async () => {} },
@@ -625,4 +626,62 @@ test("an interviewer leaving after Skip does not reopen the report wait", () => 
     page.scope.nodes.endingDetail.textContent,
     "You can return to the lobby.",
   );
+});
+
+test("reportRecovery offer clears captions before showing the ending overlay", async (t) => {
+  // Caption state is module-level, so import an isolated copy for this test.
+  const captions = await import("../../web/captions.js?copy=offer-clears");
+  const captionNodes = {
+    captionsBar: { hidden: true },
+    captionsText: { textContent: "" },
+  };
+  captions.initCaptions({ nodes: captionNodes });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  captions.updateCaptions("interviewer", "What about edge cases?", "jim-2", {
+    final: true,
+  });
+  t.mock.timers.tick(300);
+  assert.equal(captionNodes.captionsBar.hidden, false);
+
+  let captionsBarHiddenWhenEndingOpened = null;
+  let endingHidden = true;
+  const page = pageHarness("live", { clearCaptions: captions.clearCaptions });
+  Object.defineProperty(page.scope.nodes.ending, "hidden", {
+    get: () => endingHidden,
+    set: (value) => {
+      if (value === false && captionsBarHiddenWhenEndingOpened === null) {
+        captionsBarHiddenWhenEndingOpened = captionNodes.captionsBar.hidden;
+      }
+      endingHidden = value;
+    },
+  });
+
+  page.reportRecovery.start({
+    ...raw,
+    reportRecovery: { expiresInSeconds: 300, retryAfterSeconds: 30 },
+  });
+
+  assert.equal(page.scope.state.phase, "report_recovery");
+  assert.equal(page.scope.nodes.ending.hidden, false);
+  assert.equal(captionsBarHiddenWhenEndingOpened, true);
+  assert.equal(captionNodes.captionsBar.hidden, true);
+  assert.equal(captionNodes.captionsText.textContent, "");
+
+  t.mock.timers.tick(15000);
+  assert.equal(captionNodes.captionsBar.hidden, true);
+  assert.equal(captionNodes.captionsText.textContent, "");
+
+  captions.updateCaptions(
+    "interviewer",
+    "Thank you for your time today.",
+    "jim-closing-after-recovery",
+    { closing: true, final: true },
+  );
+  t.mock.timers.tick(300);
+  assert.equal(captionNodes.captionsBar.hidden, true);
+  if (captionNodes.captionUnclear) {
+    assert.equal(captionNodes.captionUnclear.hidden, true);
+  }
+  assert.equal(captionNodes.captionsText.textContent, "");
 });

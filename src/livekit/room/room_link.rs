@@ -96,20 +96,13 @@ impl RoomLink {
         self.participant().publish_data(packet).await
     }
 
-    /// A publish the room loop awaits for a notice the interview does not
-    /// depend on. A reconnecting connection holds a publish for up to a
-    /// minute, and the loop drains audio and fires the hard deadline, so the
-    /// wait is bounded and a timeout is an error like any other failure.
     pub(in crate::livekit) async fn publish_data_within_notice_limit(
         &self,
         packet: DataPacket,
     ) -> Result<(), Error> {
-        tokio::time::timeout(
-            crate::livekit::RECONNECT_NOTICE_LIMIT,
-            self.publish_data(packet),
-        )
-        .await
-        .unwrap_or_else(|_| Err("timed out".into()))
+        self.participant()
+            .publish_data_within_notice_limit(packet)
+            .await
     }
 
     /// The agent participant, for a writer task that outlives one call.
@@ -177,6 +170,22 @@ impl ParticipantLink {
                 Ok(())
             }
         }
+    }
+
+    /// A publish the room loop awaits for a notice the interview does not
+    /// depend on. A reconnecting connection holds a publish for up to a
+    /// minute, and the loop drains audio and fires the hard deadline, so the
+    /// wait is bounded and a timeout is an error like any other failure.
+    pub(in crate::livekit) async fn publish_data_within_notice_limit(
+        &self,
+        packet: DataPacket,
+    ) -> Result<(), Error> {
+        tokio::time::timeout(
+            crate::livekit::RECONNECT_NOTICE_LIMIT,
+            self.publish_data(packet),
+        )
+        .await
+        .unwrap_or_else(|_| Err("timed out".into()))
     }
 
     pub(in crate::livekit) async fn set_attributes(

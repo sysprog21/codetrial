@@ -156,6 +156,8 @@ import {
   turnWindowMs,
   unclearLinesOf,
   uncapturedBoardPhases,
+  endReason,
+  CLOSING_CAPTION_ATTRIBUTE,
 } from "./lib.js";
 import {
   attachAvatarAnalyser,
@@ -211,6 +213,7 @@ import {
   stopIntegrityWorker,
 } from "./integrity.js";
 import {
+  clearCaptions,
   dismissCaptions,
   initCaptions,
   preserveCaptionScroll,
@@ -3188,6 +3191,7 @@ const reportRecovery = createReportRecovery({
     if (!ready) stopEndingEscape();
     globalThis.clearTimeout(frameworkHintTimer);
     nodes.frameworkHint.hidden = true;
+    clearCaptions({ final: true });
     stopAvatar();
     stopLocalMedia();
     clearTimeout(codePublishTimer);
@@ -3535,6 +3539,7 @@ async function consumeTranscript(room, reader, participant) {
   if (speaker === "interviewer" && !isCurrentAgent(participant)) return;
   const responseWindow = responseWindowIndex();
   const final = attrs["lk.transcription_final"] === "true";
+  const closing = attrs[CLOSING_CAPTION_ATTRIBUTE] === "true";
   let text = "";
   let completed = false;
   try {
@@ -3544,7 +3549,8 @@ async function consumeTranscript(room, reader, participant) {
       // Not `text.trim()`: this runs per chunk and would copy the whole turn so
       // far just to ask whether it is empty. Non-empty is enough here, and the
       // post-loop write below does the trim once.
-      if (text) updateCaptions(speaker, text, id, { finalStream: final });
+      if (text)
+        updateCaptions(speaker, text, id, { finalStream: final, closing });
     }
     // A final stream that breaks must not pin its partial text.
     completed = true;
@@ -3556,6 +3562,7 @@ async function consumeTranscript(room, reader, participant) {
     updateCaptions(speaker, text, id, {
       final: final && completed,
       finalStream: final,
+      closing,
     });
     // Once per turn, at the end of the stream, not once per chunk: a chunk is a
     // few words and a turn is a sentence, and the replay is read as sentences.
@@ -4104,6 +4111,18 @@ function receiveControl(bytes, participant, room) {
         // in; a notice the agent retried after End must not bring it back.
         if (state.phase === "live") showFrameworkHint();
       }
+    } else if (message.type === "interview_ending") {
+      if (
+        state.room !== room ||
+        !isCurrentAgent(participant) ||
+        state.phase !== "live" ||
+        // Before the deadline is set, an end cancels the start and leaves the
+        // room, which would drop the report the agent is about to send.
+        startupPending()
+      )
+        return;
+      const reason = endReason(message.reason) ?? "interview_complete";
+      endInterview(reason, { sendEnd: false });
     }
   } catch {
     // Untrusted data packets that are not valid controls are ignored.
@@ -5193,14 +5212,19 @@ function stopEndingEscape() {
   deliveryGrace = 0;
 }
 
-function endInterview(reason) {
+function startupPending() {
+  return Boolean(state.interviewerReadiness) && !state.endsAt;
+}
+
+function endInterview(reason, { sendEnd = true } = {}) {
   if (state.phase !== "live" || state.reportReceiving) return;
+  if (!sendEnd) endPublished = true;
   // A fast notice can settle readiness while tracks are still publishing. The
   // browser has not started an interview until init installs its deadline.
-  const startupPending = Boolean(state.interviewerReadiness) && !state.endsAt;
+  const pendingStartup = startupPending();
   const exampleFinished = exampleBoard?.finish();
   state.phase = "ending";
-  if (startupPending) {
+  if (pendingStartup) {
     state.practiceStartupEnd?.abort();
     state.interviewerReadiness.fail();
     stopLocalMedia();
@@ -5217,6 +5241,9 @@ function endInterview(reason) {
   mutedSpeech.stop();
   // The reminder is about being heard in the interview, which is over.
   nodes.mutedSpeechReminder.hidden = true;
+  // Drop the live turn so an interrupted reveal or stale prompt does not linger
+  // on the wait overlay; Jim's closing lines arrive as a new turn if he speaks.
+  clearCaptions();
   localRecording.finish(nodes.ending);
   // The hint outranks the ending overlay in the stacking order, so a candidate
   // who ends while it is still up would read the report status through it.
@@ -5229,7 +5256,7 @@ function endInterview(reason) {
   // so a tab closed before the window passes loses it.
   // Waiting results are judged before the end payload arrives. Otherwise
   // only the replay needs the last edit ahead of its "ended" event.
-  if (resultsWaiting || state.runningTests) {
+  if (sendEnd && (resultsWaiting || state.runningTests)) {
     flushPendingCodePublish();
   } else if (codePublishTimer && !pendingLanguagePublish) {
     recordReplay("editor", { code: currentCode(), language: state.language });
@@ -5248,18 +5275,22 @@ function endInterview(reason) {
     // during it is captured rather than left waiting for a pointerup that no
     // longer captures anything.
     board.model.end();
-    flushPendingBoardCheckpoints();
+    flushPendingBoardCheckpoints({ publish: sendEnd });
     recordBoardOps();
-    // The report is frozen as soon as the agent receives `end_interview`, so
-    // the current pixels have to enter the stream first. This also covers an
-    // interview ended before the next phase checkpoint or settle fired, and is
-    // the last retry of any checkpoint still held.
-    queueBoardPublish();
+    // On a candidate end, the report is frozen as soon as the agent receives
+    // `end_interview`, so the current pixels have to enter the stream first;
+    // this also covers an interview ended before the next phase checkpoint or
+    // settle fired and is the last retry of any checkpoint still held. An agent
+    // end already took and froze the board before `interview_ending`, so skip
+    // the upload there (including pending checkpoints) while keeping the local
+    // replay capture and snapshots above.
+    if (sendEnd) queueBoardPublish();
   }
   recordReplay("lifecycle", { state: "ended", reason });
   void flushReplay();
-  // The end_interview payload carries the final buffer, so drop any debounced
-  // code_update still in flight rather than racing it.
+  // On a candidate end the end_interview payload carries the final buffer; on
+  // an agent end grading already stopped at the notice. Drop any debounced
+  // code_update still in flight rather than racing or sending it afterward.
   clearTimeout(codePublishTimer);
   codePublishTimer = null;
   pendingLanguagePublish = null;
@@ -5273,7 +5304,7 @@ function endInterview(reason) {
   // it sent the request to nobody and hid the offline summary for the whole
   // escape wait.
   const reportComing =
-    !startupPending &&
+    !pendingStartup &&
     Boolean(roomInterviewer(roomParticipants(), state.agentIdentity));
   nodes.forceReport.hidden = reportComing;
   // Only while an agent is writing a report there is something to skip; with
@@ -5323,7 +5354,7 @@ function endInterview(reason) {
   // work without asking the agent to grade an interview that never started.
   // Results still waiting on an edit go first: sent after the end, they would
   // reach a report already frozen.
-  if (!startupPending) {
+  if (!pendingStartup && sendEnd) {
     const results = Promise.race([
       activeRun.catch(() => {}).then(() => resultsSent),
       new Promise((done) => setTimeout(done, RESULTS_BEFORE_END_MS)),
@@ -5608,6 +5639,7 @@ function reportRenderFailed(error, { offlineSummary }) {
   // Both of these speak for a report still on its way, and nothing is on its
   // way now.
   stopEndingEscape();
+  clearCaptions({ final: true });
   nodes.report.hidden = true;
   nodes.ending.hidden = false;
   nodes.endingDetail.textContent = providerUiState(
@@ -5643,6 +5675,7 @@ function renderReport() {
   // the room and the stage, where Jim's playback is still retried and tracked.
   audioPlayback.setRoom(null);
   stopEndingClock();
+  clearCaptions({ final: true });
   clearCandidateCases();
   state.categoryComparison = null;
   state.reportSaveComplete = false;
@@ -7083,10 +7116,10 @@ function captureBoardCheckpoints(phases) {
   }
 }
 
-function flushPendingBoardCheckpoints() {
+function flushPendingBoardCheckpoints({ publish = true } = {}) {
   if (board.model.isDrawing()) return;
   for (const phase of board.pendingCheckpoints.splice(0))
-    checkpointBoard(phase);
+    checkpointBoard(phase, { publish });
 }
 
 /// Freezes one phase before the candidate can clear or change the board.
@@ -7095,13 +7128,13 @@ function flushPendingBoardCheckpoints() {
 /// board state produced by every earlier operation. The JPEG is captured now,
 /// before it joins the serialized upload chain, so a slow earlier stream cannot
 /// make this checkpoint photograph a later drawing.
-function checkpointBoard(phase) {
+function checkpointBoard(phase, { publish = true } = {}) {
   clearTimeout(board.settle);
   board.settle = null;
   board.unsentSince = 0;
   recordBoardOps(phase);
   board.checkpointsTaken += 1;
-  queueBoardPublish(phase, board.checkpointsTaken);
+  if (publish) queueBoardPublish(phase, board.checkpointsTaken);
   board.snapshots.set(phase, boardDataUrl());
 }
 
