@@ -147,6 +147,26 @@ fn browser_judges_cover_tricky_cases() {
             "signature longer than image",
         ),
         ("text-justification", "uneven spaces go left"),
+        ("text-justification", "four spare spaces over five gaps"),
+        ("text-justification", "one spare space over five gaps"),
+        (
+            "text-justification",
+            "two spare spaces over three wide gaps",
+        ),
+        ("text-justification", "one spare space on each of two lines"),
+        ("text-justification", "two spare spaces over five gaps"),
+        (
+            "text-justification",
+            "different gap counts on consecutive stretched lines",
+        ),
+        (
+            "text-justification",
+            "two-word line before a three-word last line",
+        ),
+        (
+            "text-justification",
+            "three, then five spare spaces on consecutive lines",
+        ),
         ("valid-palindrome", "digits count"),
         ("valid-palindrome", "last lowercase ASCII letter and digit"),
         ("valid-palindrome", "mixed-case ASCII endpoint palindrome"),
