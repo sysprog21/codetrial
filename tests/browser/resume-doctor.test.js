@@ -779,3 +779,59 @@ test("a Roman numeral range is not first person", () => {
     );
   }
 });
+
+for (const [bullet, expected] of [
+  ["Cut p99 latency to 200 us.", []],
+  ["Cut p99 latency to 2.5 us.", []],
+  ["Cut p99 latency to 0.5 us.", []],
+  ["Cut p99 latency to 1,000.5 us.", []],
+  ["Measured 2.5 ms before the team asked us.", [7]],
+  ["The team asked us to optimize latency.", [3]],
+  ["Cut latency to 2.5 us, and the team asked us to optimize it.", [9]],
+  ["Measured latency (1,000 us).", []],
+  ["Cut latency to 1,000,000.25 us.", []],
+  ["After build 200, us joining the review helped.", [3]],
+  ["At build 200. Us joining helped.", [3]],
+  ["After build 200 / us joining, coverage improved.", [3]],
+  ["After version v2.5 us joining helped.", [3]],
+  ["After build x-2.5 us joining helped.", [3]],
+  ["After 12,34.5 us joining helped.", [3]],
+  ["After 1.2.3 us joining helped.", [2]],
+  ["After build 2/5 us joining helped.", [4]],
+  ["After 2.5ms us joining helped.", [2]],
+  ["Cut p99 latency to 1.5-2.5 us.", []],
+  ["Kept jitter within 10-20 us.", []],
+  ["Kept jitter within +/-200 us.", []],
+  ["Kept jitter within +-200 us.", []],
+  ["Clock offset was \u22120.5 us.", []],
+  ["Measured offset within \u221210\u2013\u22125 us.", []],
+  ["After x\u221210\u2013\u22125 us joining helped.", [4]],
+  ["Measured '200 us' at p99.", []],
+  ["Cut latency to .5 us.", []],
+  ["Measured '200 us' on hardware.", []],
+  ["Cut latency to 200+ us.", []],
+  ["After x'200 us joining helped.", [2]],
+  ["After x\u22122.5 us joining helped.", [3]],
+  ["After x\u20132.5 us joining helped.", [3]],
+  ["After x\u20142.5 us joining helped.", [3]],
+  ["After x\u20112.5 us joining helped.", [3]],
+  ["After a-1-2 us joining helped.", [2]],
+  ["Measured \u2018200 us\u2019 at p99.", []],
+  ["Kept jitter within 10\u201320 us.", []],
+  ["After release:2.5 us joining helped.", [3]],
+  ["After build:200 us joining helped.", [3]],
+  ["Measured 2.5\u2011us latency.", []],
+  ["Measured 2.5\u2010us latency.", []],
+]) {
+  test(`first-person findings for "${bullet}"`, () => {
+    const { findings } = report(
+      `Experience\nEngineer | Example Works | 2020 - 2023\n- ${bullet}`,
+    );
+    assert.deepEqual(
+      findings
+        .filter(({ reason }) => reason === "first_person")
+        .map(({ wordIndex }) => wordIndex),
+      expected,
+    );
+  });
+}

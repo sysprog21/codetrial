@@ -55,6 +55,22 @@ const activity =
 // "1,1,1..." the chain would rescan the rest of the run from every digit.
 const chain = "(?<!\\p{Nd}[,.]?)\\p{Nd}+(?:[,.]\\p{Nd}+)*";
 const number = `${chain}\\+?`;
+// Match the whole value or range at the unit's offset. A dash may join
+// two numbers, but it cannot make an identifier's suffix a duration.
+// Achievement rules scan numeric runs permissively. Suppressing a pronoun
+// finding requires a complete value with valid grouping and at most one dot.
+const magnitude = String.raw`(?:(?:\p{Nd}{1,3}(?:,\p{Nd}{3})+|\p{Nd}+)(?:\.\p{Nd}+)?|\.\p{Nd}+)`;
+const measurementStart = String.raw`(?<![\p{Alphabetic}\p{Number}\p{Mark}_,./:+\p{Pd}\u2212]|[\p{Alphabetic}\p{Number}\p{Mark}_]['\u2018\u2019])`;
+const sign = String.raw`[+\-\u2212]`;
+const microseconds = new RegExp(
+  String.raw`(?<=${measurementStart}(?:\+\/?[-\u2212]|${sign})?${magnitude}(?:[\p{Pd}\u2212]${sign}?${magnitude})?\+?(?:\s+|[\u2010\u2011]))us`,
+  "iuy",
+);
+// Whether the `us` at `offset` in `text` is the unit after a number.
+const isMicroseconds = (text, offset) => {
+  microseconds.lastIndex = offset;
+  return microseconds.test(text);
+};
 // One word may qualify a count ("3 different projects"), unless it is a unit,
 // which makes the number a measure ("300 hours across projects").
 const unit =
@@ -280,12 +296,9 @@ function wordingFindings(analysis, sections) {
             (firstPerson.test(word) ||
               /^(?:i|we)['\u2019](?:m|re|ve|d|ll)$/iu.test(word)) &&
             !(word === "US" || word === "ME") &&
-            // "200 us" is a duration, and "Engineer I" or "Algorithms I" a
-            // level or a course: a name goes before it, and no lower-case
-            // word after it as a verb would ("At Google I built").
-            !(
-              /^us$/iu.test(word) && /^\p{Nd}+$/u.test(words[index - 1]?.[0])
-            ) &&
+            !(/^us$/iu.test(word) && isMicroseconds(text, offset)) &&
+            // "Engineer I" or "Algorithms I" is a level or a course: a
+            // name goes before it, and no lower-case verb follows it.
             !(
               word === "I" &&
               (/^(?:phase|type|grade|level|chapter|part|class)$/iu.test(
