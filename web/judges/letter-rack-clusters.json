@@ -97,6 +97,50 @@
           "bar"
         ]
       ]
+    },
+    {
+      "label": "same letters with different counts",
+      "input": [
+        [
+          "abb",
+          "aab",
+          "bba"
+        ]
+      ],
+      "expected": [
+        [
+          "abb",
+          "bba"
+        ],
+        [
+          "aab"
+        ]
+      ]
+    },
+    {
+      "label": "different letter sets must stay separate",
+      "input": [
+        [
+          "af",
+          "be",
+          "aa",
+          "bb"
+        ]
+      ],
+      "expected": [
+        [
+          "af"
+        ],
+        [
+          "be"
+        ],
+        [
+          "aa"
+        ],
+        [
+          "bb"
+        ]
+      ]
     }
   ],
   "paramNames": [

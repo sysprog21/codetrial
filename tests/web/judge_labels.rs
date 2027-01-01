@@ -293,6 +293,8 @@ fn browser_judges_cover_tricky_cases() {
         ("word-pattern", "many pattern letters share one word"),
         ("valid-anagram", "same letters wrong multiplicity"),
         ("group-anagrams", "duplicate words preserved"),
+        ("group-anagrams", "same letters with different counts"),
+        ("group-anagrams", "different letter sets must stay separate"),
         ("contains-duplicate-ii", "k zero cannot reuse index"),
         ("longest-consecutive-sequence", "duplicates in long run"),
         ("summary-ranges", "negative to positive range"),
