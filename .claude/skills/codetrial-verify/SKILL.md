@@ -29,9 +29,10 @@ CI runs one `gates (<lane>)` job per lane in parallel: `gates (rust)`,
 `gates (browser 2/3)` and `gates (browser 3/3)`
 (`BROWSER_SHARD=1/3 ./scripts/test.sh browser` runs one
 locally). The `check` job only collects their
-results, the independent `audit` job and the mutation jobs', so its log does
-not say what failed: open the failing lane, `audit`, `plan-mutants` job or
-`mutants` shard. On a pull request the portable lane checks the commit
+results and those of the independent `audit` and `windows clippy` jobs and the
+mutation jobs, so its log does not say what failed: open the failing lane,
+`audit`, `windows clippy`, `plan-mutants` job or `mutants` shard. On a pull
+request the portable lane checks the commit
 messages first, and a bad message skips the rest of that lane only. A gate
 names its lane where it is declared, one naming none is portable, and a test
 proves the three lanes plus the independent audit cover the full run.
@@ -39,7 +40,12 @@ proves the three lanes plus the independent audit cover the full run.
 for merge-relative PR checks and full main checks. See
 [dependency security checks](../../../docs/development.md#dependency-security-checks).
 Its regression suite is `tests/test_audit.py`.
-Reproduce a failure with the same lane locally.
+Reproduce a failure with the same lane locally. A `windows clippy` failure
+reproduces only on Windows: set
+`$env:RUSTFLAGS = '-C target-feature=+crt-static'` in PowerShell, or
+`export RUSTFLAGS='-C target-feature=+crt-static'` in Git Bash, then run the
+job's two `cargo clippy` commands. Elsewhere, work from the error in the job's
+log.
 
 `scripts/test.sh` is a list of named gates that all run before it reports, so
 one failure does not hide the next; the summary line names every gate that
@@ -212,11 +218,12 @@ author, as #785's desktop "Text file busy" flake showed. Read whether the cause 
 shared before asking the author for a fix: the PR `audit` compares added
 findings, while main runs a full scan, so both can fail for different reasons.
 Otherwise `gates` names what `scripts/test.sh` failed and `errors` the lines
-that say why; rerun that lane locally with the same head. For historical runs
-that still put `cargo-audit` in the portable lane, a failure on a PR whose base
-predates the advisory fix is a stale base, answered by a rebase (#334), not a
-code change; `stale_base` (defined in the script's header) says exactly that,
-and the PR sweep lists such a historical PR in `rebase` on its own.
+that say why; rerun that lane locally with the same head. `windows clippy` names
+no gate and has no local lane; reproduce it as the lanes section above says. For
+historical runs that still put `cargo-audit` in the portable lane, a failure on
+a PR whose base predates the advisory fix is a stale base, answered by a rebase
+(#334), not a code change; `stale_base` (defined in the script's header) says
+exactly that, and the PR sweep lists such a historical PR in `rebase` on its own.
 The independent `audit` job already compares the proposed merge with the base
 tip: inherited findings are informational, while added findings and incomplete
 dependency-change scans require investigation rather than an automatic rebase.

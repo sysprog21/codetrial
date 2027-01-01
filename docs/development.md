@@ -147,11 +147,12 @@ full history for the commit-message check. The Rust lane deletes the runner's
 unused toolchains only when less than 40 GB is free. Running
 `./scripts/test.sh` locally still runs every gate.
 
-On a pull request a `preflight` job runs first, and the lanes, the mutation plan
-and the shards wait for it. It reads the gate receipt the pushed head carries
-and fails when a non-Bot change in the Rust scope has none, so a missing
-receipt costs a minute instead of a Rust build. It fails closed: a note that cannot be fetched
-or read, or a head that moved while it was gathered, is a failure, never a pass.
+On a pull request a `preflight` job runs first, and the lanes, the Windows clippy
+job, the mutation plan and the shards wait for it. It reads the gate receipt the
+pushed head carries and fails when a non-Bot change in the Rust scope has none,
+so a missing receipt costs a minute instead of a Rust build. It fails closed: a
+note that cannot be fetched or read, or a head that moved while it was gathered,
+is a failure, never a pass.
 It is cost control, not a security boundary, because a pull request runs its own
 workflow and can edit the job; what binds is that a held run is approved only on
 the same check. The checker, the note fetcher and the gatherer are the base
@@ -168,11 +169,13 @@ the browser's platform modifier; native dragging includes a press-and-hold
 before moving selected text.
 
 `check` is the only status a branch rule for main should require. It needs every
-lane and the independent security audit to succeed, and on a pull request the
-mutation plan and every shard too; shards wait for the gate lanes and may be
-skipped only when the plan found no mutants or a lane failed, in which case
+lane, the Windows clippy job and the independent security audit to succeed, and
+on a pull request the mutation plan and every shard too; shards wait for the
+gate lanes and may be skipped only when the plan found no mutants or a lane
+failed, in which case
 `check` fails on the lane. A push to main or a merge queue entry plans no
-mutants, so `check` reports as soon as the lanes finish. The workflow also runs on
+mutants, so `check` reports as soon as the lanes, the Windows clippy job and the
+audit finish. The workflow also runs on
 `merge_group`, so once main has a merge queue, it tests each pull request on top
 of the main it will land on; two pull requests that pass against their own bases
 can still break main together. A merge group saves no caches, since its queue
