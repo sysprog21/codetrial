@@ -90,6 +90,14 @@
         "AB"
       ],
       "expected": "AB"
+    },
+    {
+      "label": "reordered markers",
+      "input": [
+        "BBAA",
+        "ABBA"
+      ],
+      "expected": "BBAA"
     }
   ],
   "paramNames": [

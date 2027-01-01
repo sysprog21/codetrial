@@ -120,6 +120,11 @@ function trimsBothWays(s, t) {
   return leftFirst.length <= rightFirst.length ? leftFirst : rightFirst;
 }
 
+function requiresSameOrder(s, t) {
+  if (s.length === t.length) return s === t ? s : "";
+  return slidingWindow(s, t);
+}
+
 test("minimum-window-substring requires every copy and keeps the shortest span", () => {
   // Pin the wrong strings so an absent return cannot satisfy the rejection.
   assert.equal(returnsWholeRead("ABB", "AAB"), "ABB");
@@ -150,6 +155,12 @@ test("minimum-window-substring requires every copy and keeps the shortest span",
     "read as long as the markers but a copy short",
     "shorter spans lack a required copy",
   ]);
+
+  assert.equal(requiresSameOrder("BBAA", "ABBA"), "");
+  assert.deepEqual(rejectingLabels(problem, requiresSameOrder), [
+    "reordered markers",
+  ]);
+
   assertSolves(
     problem,
     slidingWindow,
