@@ -739,3 +739,43 @@ test("a duration, a level and a course numeral are not first person", () => {
     ).includes("first_person"),
   );
 });
+
+test("a Roman numeral range is not first person", () => {
+  for (const bullet of [
+    "Built a single-stage YOLO11s-pose pipeline to detect 8 hip landmarks, compute Acetabular Index angles, and classify IHDI grades (I\u2013IV).",
+    "Classified IHDI grades (I -IV) and stages (I - III).",
+    "Classified IHDI grades (I\u2014IV).",
+    "Classified IHDI grades I to IV.",
+    "Classified stages I and II.",
+    "Classified grades I, II and III.",
+    "Classified stages I,II and III.",
+  ]) {
+    const clean = report(
+      `Experience\nEngineer | Example Works | 2020 - 2023\n- ${bullet}`,
+    );
+    assert.ok(!reasons(clean).includes("first_person"), bullet);
+  }
+
+  for (const bullet of [
+    "I classified IHDI grades (I\u2013IV).",
+    "I classified grades I to IV.",
+    "I and X-ray technicians improved image quality.",
+    "I - V-model testing improved defect detection.",
+    "I and X's team shipped it.",
+    "I and X.com engineers built the API.",
+    "I, X and Y shipped it.",
+    "I and IV nurses trained staff.",
+    "I built the tool.",
+  ]) {
+    const mixed = report(
+      `Experience\nEngineer | Example Works | 2020 - 2023\n- ${bullet}`,
+    );
+    assert.deepEqual(
+      mixed.findings
+        .filter(({ reason }) => reason === "first_person")
+        .map(({ wordIndex }) => wordIndex),
+      [0],
+      bullet,
+    );
+  }
+});

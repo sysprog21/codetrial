@@ -27,6 +27,10 @@ const internship = /\bintern(?:ship)?\b/iu;
 const fullTime = /\bfull[- ]time\b/iu;
 const partTime = /\bpart[- ]time\b/iu;
 const firstPerson = /^(?:i|me|my|mine|myself|we|us|our|ours|ourselves)$/iu;
+// Ranges (dash or "to") can span I to X; comma/"and" lists starting at I
+// continue with II, so prose like "I, X and Y" still flags "I".
+const romanNumeralContinuation =
+  /^\s*(?:(?:[\u2013\u2014-]\s*|to\s+)(?:I{2,3}|IV|VI{0,3}|IX|X)|(?:,\s*|\s+and\s+)II)(?![\p{Alphabetic}\p{Number}]|[.'\u2019-][\p{Alphabetic}\p{Number}])/u;
 const productNames = [
   "GitHub",
   "GitLab",
@@ -263,7 +267,7 @@ function wordingFindings(analysis, sections) {
         if (achievementKinds.has(kind) && words.length > 30) {
           analysis.push(finding("wording", "suggestion", "long_bullet", [id]));
         }
-        for (const [index, [word]] of words.entries()) {
+        for (const [index, { 0: word, index: offset }] of words.entries()) {
           const stem = word.replace(/['\u2019]s$/iu, "");
           const canonical = productCase.get(stem.toLowerCase());
           if (canonical && stem !== canonical) {
@@ -289,7 +293,8 @@ function wordingFindings(analysis, sections) {
               ) ||
                 (index > 0 &&
                   /^\p{Lu}/u.test(words[index - 1][0]) &&
-                  !/^\p{Ll}/u.test(words[index + 1]?.[0] ?? "")))
+                  !/^\p{Ll}/u.test(words[index + 1]?.[0] ?? "")) ||
+                romanNumeralContinuation.test(text.slice(offset + word.length)))
             )
           ) {
             analysis.push(
