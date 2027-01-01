@@ -3468,6 +3468,18 @@
           ]
         ],
         "expected": 2000
+      },
+      {
+        "label": "equal ends before interior best",
+        "input": [
+          [
+            1,
+            5,
+            5,
+            1
+          ]
+        ],
+        "expected": 5
       }
     ],
     "paramNames": [

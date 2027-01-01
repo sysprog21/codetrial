@@ -13,9 +13,15 @@ const problem = "container-with-most-water";
 // many times: the best area so far (`"best"`), the widest pair's area
 // (`"outer"`), or the previous pair's area (`"previous"`). With `skip` enabled
 // it also applies the usual pruning of skipping lines no taller than the
-// shorter end of the pair just left.
+// shorter end of the pair just left. With `stopOnEqual` it stops as soon as
+// both ends have the same height.
 const twoPointers =
-  ({ stopAfter = Infinity, against = "best", skip = false } = {}) =>
+  ({
+    stopAfter = Infinity,
+    against = "best",
+    skip = false,
+    stopOnEqual = false,
+  } = {}) =>
   (height) => {
     const outer = (height.length - 1) * Math.min(height[0], height.at(-1));
     let left = 0;
@@ -30,6 +36,7 @@ const twoPointers =
       if (area < reference && ++drops >= stopAfter) break;
       best = Math.max(best, area);
       previous = area;
+      if (stopOnEqual && height[left] === height[right]) break;
       if (height[left] < height[right]) {
         left++;
         if (skip) while (left < right && height[left] <= bound) left++;
@@ -50,7 +57,7 @@ const everyPair = (height) => {
   return best;
 };
 
-test("twoPointers honors its skip and against options", () => {
+test("twoPointers honors its skip, against, and stopOnEqual options", () => {
   assert.equal(twoPointers({ stopAfter: 1 })([4, 1, 20, 20]), 12);
   assert.equal(twoPointers({ stopAfter: 1, skip: true })([4, 1, 20, 20]), 20);
   assert.equal(
@@ -69,11 +76,13 @@ test("twoPointers honors its skip and against options", () => {
     twoPointers({ stopAfter: 2, against: "previous" })([1, 20, 4, 9, 100, 100]),
     100,
   );
+  assert.equal(twoPointers({ stopOnEqual: true })([1, 5, 5, 1]), 3);
 });
 
-test("the case after a long dip alone rejects each search that stops early", () => {
-  const label = "long dip before the best pair";
-  const input = pinnedCase(problem, label).input;
+test("the new cases reject each search that stops early after drops", () => {
+  const dipLabel = "long dip before the best pair";
+  const equalLabel = "equal ends before interior best";
+  const dipInput = pinnedCase(problem, dipLabel).input;
   // The widest pair is worth 1320, and the best pair 2000, which the search
   // only reaches after rising lines shrink the area strictly from 1320 down to
   // 210 across 30 steps, so pruning cannot skip the dip.
@@ -82,11 +91,22 @@ test("the case after a long dip alone rejects each search that stops early", () 
       for (const against of ["best", "outer", "previous"]) {
         const name = `stops after ${stopAfter} drops against the ${against} area${skip ? " with pruning" : ""}`;
         const solve = twoPointers({ stopAfter, against, skip });
-        assert.equal(solve(...input), 1320, name);
-        assert.deepEqual(rejectingLabels(problem, solve), [label], name);
+        assert.equal(solve(...dipInput), 1320, name);
+        assert.deepEqual(
+          rejectingLabels(problem, solve),
+          stopAfter === 1 ? [dipLabel, equalLabel] : [dipLabel],
+          name,
+        );
       }
     }
   }
+});
+
+test("equal ends before an interior best alone rejects stopping on equal heights", () => {
+  const label = "equal ends before interior best";
+  const solve = twoPointers({ stopOnEqual: true });
+  assert.equal(solve(...pinnedCase(problem, label).input), 3);
+  assert.deepEqual(rejectingLabels(problem, solve), [label]);
 });
 
 test("container cases accept the two-pointer searches and every pair", () => {
