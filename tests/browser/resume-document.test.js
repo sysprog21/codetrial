@@ -966,6 +966,84 @@ test("an undated work role title with a cue word stays separate", () => {
   }
 });
 
+test("a three-column dated internship row stays separate after an empty dated job", () => {
+  const { entries } = decomposeResume([
+    at("Experience", 40, 750, 14),
+    at("Full-time Engineer | Acme Corp", 40, 725),
+    at("Jan 2023 - Dec 2024", 430, 725),
+    at("Summer Internship", 40, 712),
+    at("Beta Labs", 250, 712),
+    at("Jun 2022 - Aug 2022", 430, 712),
+    at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+  ]).sections[0];
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].title, "Full-time Engineer");
+  assert.equal(entries[0].items.length, 0);
+  assert.equal(entries[1].items.length, 1);
+});
+
+test("a short project title with a prose verb stays separate", () => {
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage", 40, 725),
+    at("Jan 2023 - Dec 2024", 430, 725),
+    at("Compiler written in Rust", 40, 712),
+    at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+  ]).sections[0];
+  assert.deepEqual(
+    entries.map(({ title, organization, items }) => [
+      title,
+      organization,
+      items.map(({ text }) => text),
+    ]),
+    [
+      ["Sample Cache", "Storage", []],
+      [
+        "Compiler written in Rust",
+        "",
+        ["Cut median lookup time from 18 ms to 9 ms."],
+      ],
+    ],
+  );
+});
+
+test("education and blank-line guards keep cue lines out of metadata", () => {
+  const education = decomposeResume([
+    at("Education", 40, 750, 14),
+    at("B.S. Computer Science | MIT", 40, 725),
+    at("2018 - 2022", 430, 725),
+    at("Minor in Mathematics", 40, 712, 8),
+    at("\u2022 Teaching assistant", 52, 697),
+  ]).sections[0].entries;
+  assert.equal(education.length, 1);
+  assert.equal(education[0].organization, "MIT");
+  assert.deepEqual(
+    education[0].items.map(({ text }) => text),
+    ["Minor in Mathematics", "Teaching assistant"],
+  );
+
+  const blank = decomposeResume(
+    "Experience\nFull-time Engineer | Acme Corp | Jan 2023 - Dec 2024\n\nTaipei, Taiwan\n- Cut median lookup time from 18 ms to 9 ms.",
+  ).sections[0].entries;
+  assert.deepEqual(
+    blank.map(({ title, organization, date, items }) => [
+      title,
+      organization,
+      date,
+      items.map(({ text }) => text),
+    ]),
+    [
+      ["Full-time Engineer", "Acme Corp", "Jan 2023 - Dec 2024", []],
+      [
+        "Taipei, Taiwan",
+        "",
+        "",
+        ["Cut median lookup time from 18 ms to 9 ms."],
+      ],
+    ],
+  );
+});
+
 test("an entry header leaves a wrapped bullet, a paren and a detail line alone", () => {
   const entries = (text) =>
     decomposeResume(text).sections[0].entries.map(
