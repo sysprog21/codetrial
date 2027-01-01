@@ -768,3 +768,19 @@ async fn check_moves_past_a_rejected_key_to_a_working_backup() {
     );
     assert_eq!(keys.select().unwrap(), "check-backup");
 }
+
+impl GeminiLiveSession {
+    /// Waits for the next event from the reader task, keeps it buffered for
+    /// `next_event`, and returns the receipt timestamp the reader stamped on
+    /// it.
+    pub(crate) async fn buffer_next_event(&mut self) -> Option<std::time::Instant> {
+        if let Some((received_at, _)) = self.pending_events.front() {
+            return Some(*received_at);
+        }
+        let event = self.events.recv().await?;
+        self.pressure.consumed();
+        let received_at = event.0;
+        self.pending_events.push_back(event);
+        Some(received_at)
+    }
+}

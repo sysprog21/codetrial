@@ -526,7 +526,17 @@ in full, without `CAPTION_MAX_CHARS` truncation or an idle timeout. It stays
 until the candidate's next transcribed speech or an edit that changes the code
 text. Speech replaces it with the candidate's caption; a code text change hides
 the bar. Clicking or focusing the editor and switching languages preserve Jim's
-caption. A new Jim turn replaces the previous one.
+caption. A new Jim turn replaces the previous one. Ending the interview
+(whether the candidate clicks End, the timer expires, or the agent sends
+an `interview_ending` control notice before its wrap-up) retires the
+active interviewer or candidate turn and any caption stream already opened
+before the end, stops reveal and idle timers, and hides the bar and
+Unclear button while preserving recorded Unclear marks. Jim's closing
+lines still show as a new turn on the lifted stage during the evaluation
+wait. Because the ending overlay opens before the wrap-up turn on an
+agent-initiated end as well, the Skip button is available during Jim's
+goodbye and pressing it cuts the goodbye short along with report
+generation.
 
 While a Jim turn reveals, the bar follows its newest words. Only the
 candidate's scrolling changes that: scrolling up to reread stops the follow,
@@ -610,6 +620,26 @@ the bar hides without another edit. While revealing, Jim captions keep the
 `CAPTION_IDLE_HIDE_MS` timeout, refreshed by pacing updates. Candidate captions
 keep their 160-character window and 12 s timeout. The "Listening..."
 placeholder also keeps its 12 s timeout.
+
+When the agent ends the interview it sends an `interview_ending` control packet
+on the `control` topic (`{"type": "interview_ending", "reason": "<reason>"}`)
+before its wrap-up turn. Once the interview is ending (whether from End, timer
+expiry, or `interview_ending`), the browser drops untagged interviewer text
+streams, shows no candidate captions, and shows only interviewer segments
+carrying the `codetrial.closing` stream attribute set to `"true"`. The agent's
+transcript writer sets `codetrial.closing` to `"true"` only on interviewer (Jim)
+segments queued after its closing barrier; candidate segments never carry it.
+The barrier goes in just before the farewell prompt when Jim's previous turn has
+ended. When that turn is still generating, it goes in only once the turn ends
+and its late-transcript grace passes or the farewell's first audio arrives, so
+a farewell transcript that comes before its audio loses its opening, and a
+farewell behind a stale generating flag goes out untagged and does not show.
+Before sending the farewell, wrap-up drains any in-flight turn or owed reply
+and its late-transcript grace (bounded by `WRAP_UP_WAIT` plus
+`LATE_TRANSCRIPT_GRACE`, so total wrap-up wait before report generation can
+reach roughly 18 s instead of 8 s when a farewell follows). If a turn that
+already produced output or is still playing outlasts the drain window, that
+long final turn replaces the farewell and wrap-up returns without sending one.
 
 A stream with `lk.transcription_final` set to `"true"` must be read
 successfully to its end before its turn can be retained. Once the reveal
