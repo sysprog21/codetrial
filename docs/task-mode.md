@@ -856,7 +856,9 @@ atan2 sinh cosh tanh exp ln log log2 sqrt cbrt pow hypot min max abs floor
 ceil round deg rad`. A selector sets whether trigonometric functions take and
 return radians or degrees, and in degrees the multiples of 90 are exact. A
 result shows fifteen significant digits, except an integer up to 2^53, which
-is shown whole. A zero divisor of `/`, `//` or `%` is refused wherever it
+is shown whole. If rounding to fifteen digits would turn a finite result
+into infinity, the calculator shows the original value instead.
+A zero divisor of `/`, `//` or `%` is refused wherever it
 appears, so `min(1/0, 3)` is refused rather than 3.
 An invalid result, such as `sqrt(-1)` or an infinity minus an infinity, is
 refused wherever it appears, so `sqrt(-1)^0` is refused rather than 1.
