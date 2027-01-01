@@ -269,6 +269,22 @@ fn browser_judges_cover_tricky_cases() {
         ("spiral-matrix", "single column"),
         ("rotate-image", "negative values"),
         ("set-matrix-zeroes", "first column marker"),
+        (
+            "set-matrix-zeroes",
+            "readings keep their values above a last-row zero",
+        ),
+        (
+            "set-matrix-zeroes",
+            "zero in the corner and two in a wide last row",
+        ),
+        (
+            "set-matrix-zeroes",
+            "zeros only in the last column of a tall grid",
+        ),
+        (
+            "set-matrix-zeroes",
+            "zero only at the end of a wide first row",
+        ),
         ("game-of-life", "column turns into row"),
         ("ransom-note", "insufficient multiplicity"),
         ("ransom-note", "later letter runs short"),
