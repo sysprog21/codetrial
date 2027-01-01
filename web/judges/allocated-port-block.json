@@ -117,6 +117,47 @@
         ]
       ],
       "expected": 3
+    },
+    {
+      "label": "one value repeated",
+      "input": [
+        [
+          7,
+          7
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "no two values consecutive",
+      "input": [
+        [
+          9,
+          5
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "three values none consecutive",
+      "input": [
+        [
+          5,
+          1,
+          9
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "two consecutive values",
+      "input": [
+        [
+          2,
+          1
+        ]
+      ],
+      "expected": 2
     }
   ],
   "paramNames": [
