@@ -607,6 +607,8 @@ fn browser_judges_cover_tricky_cases() {
             "course-schedule-ii",
             "loop of three beside a free migration",
         ),
+        ("course-schedule-ii", "migration outside every dependency"),
+        ("course-schedule-ii", "migration requires itself"),
         ("snakes-and-ladders", "unreachable trap"),
         ("snakes-and-ladders", "portal lands on another portal"),
         (
