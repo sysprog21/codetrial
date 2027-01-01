@@ -3006,6 +3006,22 @@
           "a"
         ],
         "expected": 0
+      },
+      {
+        "label": "match at the last possible offset",
+        "input": [
+          "accbc",
+          "bc"
+        ],
+        "expected": 3
+      },
+      {
+        "label": "signature longer than image",
+        "input": [
+          "ab",
+          "abc"
+        ],
+        "expected": -1
       }
     ],
     "paramNames": [
