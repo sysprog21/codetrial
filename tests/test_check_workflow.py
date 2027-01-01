@@ -568,7 +568,9 @@ class AggregatePreflightTests(unittest.TestCase):
     """Run the aggregate job's own script over preflight results."""
 
     def run_check(self, preflight, gates="success", windows="success", audit="success"):
-        script = run_blocks(support.job("check"))[0]
+        step = support.step(
+            support.job("check"), "Require every gate lane and mutation shard"
+        )
         env = dict(
             os.environ,
             GATES=gates,
@@ -580,7 +582,10 @@ class AggregatePreflightTests(unittest.TestCase):
             GITHUB_STEP_SUMMARY=os.devnull,
         )
         return subprocess.run(
-            ["sh", "-c", script], env=env, capture_output=True, text=True
+            [*support.actions_shell(step), "-c", support.run_block(step)],
+            env=env,
+            capture_output=True,
+            text=True,
         )
 
     def test_success_and_skipped_pass(self):

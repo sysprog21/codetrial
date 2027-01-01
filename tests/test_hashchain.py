@@ -994,12 +994,12 @@ class HashchainWorkflowTests(unittest.TestCase):
         support.scratch_repo(self.repo)
         (self.repo / "base.txt").write_text("base\n")
         self.base = self.commit()
-        self.script = support.run_block(
-            support.step(
-                (ROOT / ".github/workflows/check.yml").read_text(),
-                "Verify the Change-Id hashchain",
-            )
+        step = support.step(
+            (ROOT / ".github/workflows/check.yml").read_text(),
+            "Verify the Change-Id hashchain",
         )
+        self.shell = support.actions_shell(step)
+        self.script = support.run_block(step)
 
     def git(self, *args):
         return support.git(self.repo, *args)
@@ -1018,7 +1018,7 @@ class HashchainWorkflowTests(unittest.TestCase):
 
     def run_step(self, tip, policy, approval=""):
         return subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", self.script],
+            [*self.shell, "-c", self.script],
             cwd=self.repo,
             env={
                 **self.env,

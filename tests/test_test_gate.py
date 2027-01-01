@@ -73,14 +73,13 @@ def condition(text, name):
     return match[1] if match else ""
 
 
-def action_script(name):
-    """The run script of a composite action under .github/actions."""
-    return support.run_block((ROOT / f".github/actions/{name}/action.yml").read_text())
+def step_command(step):
+    """The command line Actions runs a step's script with."""
+    return [*support.actions_shell(step), "-c", support.run_block(step)]
 
 
-def stubbed(tmp, script, stubs):
-    """A runner for script under bash -eo pipefail, the shell a composite
-    `shell: bash` step gets, with stubs first on PATH.
+def stubbed(tmp, step, stubs):
+    """A runner for step as Actions runs it, with stubs first on PATH.
 
     Each call takes the environment it adds and returns the lines the stubs
     logged to $CALLS. `timeout` is always stubbed to run its command, after
@@ -98,7 +97,7 @@ def stubbed(tmp, script, stubs):
     def run(**env):
         calls.write_text("")
         subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", script],
+            step_command(step),
             env=os.environ
             | {
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -499,7 +498,7 @@ gate()
             ("PREFLIGHT", "GATES", "WINDOWS", "AUDIT", "PLAN", "MUTANTS"), "success"
         )
         return subprocess.run(
-            ["bash", "-e", "-c", command],
+            command,
             env={**os.environ, **passing, "GITHUB_STEP_SUMMARY": os.devnull, **env},
             capture_output=True,
             text=True,
@@ -516,7 +515,9 @@ gate()
             check,
         )
         self.assertIn(f"    if: ${{{{ !cancelled() && {NOT_AVATAR} }}}}\n", check)
-        command = support.run_block(check)
+        command = step_command(
+            support.step(check, "Require every gate lane and mutation shard")
+        )
         states = ("success", "failure", "cancelled", "skipped", "")
         # The lanes, windows clippy and audit are checked first, so one passing
         # mutation answer stands in for the rest.
@@ -550,7 +551,7 @@ gate()
 
     def test_audit_dispatches_events_and_stops_on_git_or_scan_errors(self):
         audit = support.job("audit")
-        command = support.run_block(audit)
+        command = step_command(support.step(audit, "Audit the tested merge or main"))
         self.assertIn("GROUP_BASE: ${{ github.event.merge_group.base_sha }}", audit)
         self.assertIn("fetch-depth: 2", audit)
         self.assertNotIn("Install cargo-audit", gates_job())
@@ -605,7 +606,7 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
 """,
                     )
                     result = subprocess.run(
-                        ["bash", "-eo", "pipefail", "-c", command],
+                        command,
                         cwd=root,
                         env={
                             **os.environ,
@@ -989,7 +990,7 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
         for tool in ("rustc", "sha256sum"):
             if not shutil.which(tool):
                 self.skipTest(f"cache key check needs {tool}")
-        script = action_script("restore-cargo-cache")
+        command = step_command(support.action_step("restore-cargo-cache"))
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "output"
             # One path whose banner changes, as a Clang bump unpacked over the
@@ -1006,7 +1007,7 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
             def key(**settings):
                 output.write_text("")
                 subprocess.run(
-                    ["sh", "-eu", "-c", script],
+                    command,
                     env=os.environ
                     | {
                         "GITHUB_OUTPUT": str(output),
@@ -1052,7 +1053,7 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
         archives.mkdir()
         run = stubbed(
             tmp,
-            action_script("apt-install"),
+            support.action_step("apt-install"),
             {
                 # Installed means named in $INSTALLED.
                 "dpkg-query": 'case "$2" in *Version*) printf %s "${VERSION:-1}"; exit ;; esac\n'
@@ -1200,7 +1201,7 @@ printf 'python:%s\\n' "$*" >> "$CALLS"
         with tempfile.TemporaryDirectory() as tmp:
             install = stubbed(
                 tmp,
-                action_script("chromium"),
+                support.action_step("chromium"),
                 {
                     "npx": 'printf "npx %s\\n" "$*" >> "$CALLS"',
                     "node": 'printf "node\\n" >> "$CALLS"',
