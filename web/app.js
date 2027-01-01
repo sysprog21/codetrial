@@ -37,12 +37,15 @@ import {
 import {
   needsPageMap,
   normalizeProgressEntries,
+  normalizeProgressEntry,
   problemAttemptSummaries,
   phaseChartData,
   pickerEntry,
+  progressEntryId,
   progressModelFrom,
   progressOptions,
   savedAttemptReport,
+  parseHistoryDestination,
 } from "./progress.js";
 import {
   categoryComparisonMarkup,
@@ -206,6 +209,7 @@ const nodes = {
   peerPractice: document.querySelector("#peer-practice"),
   sessionHeading: document.querySelector("#session-heading"),
   recordingHistory: document.querySelector("#recording-history"),
+  deviceReportNote: document.querySelector("#device-report-note"),
   historyHeader: document.querySelector("#history-header"),
   history: document.querySelector("#history"),
   deleteReports: document.querySelector("#delete-reports"),
@@ -226,6 +230,7 @@ const nodes = {
     "#practice-focus-share-input",
   ),
   progressSummary: document.querySelector("#progress-summary"),
+  pastAttemptsLink: document.querySelector("#past-attempts-link"),
   attemptHistoryTitle: document.querySelector("#attempt-history-title"),
   attemptPageAnnouncement: document.querySelector("#attempt-page-announcement"),
   attemptPagination: document.querySelector("#attempt-pagination"),
@@ -1066,9 +1071,160 @@ const groundingPanel = mountGroundingPanel(
 );
 
 let progressNormalized = [];
+let progressLoaded = false;
 let historyPageMapLookupFailed = false;
-let progressSuffix = "saved";
+// Which store the list on screen came from: "account", "device", or null once
+// both were cleared. historySource() reads it, and the summary's wording is
+// derived from it, so rewording the summary cannot change the source.
+let progressSource = null;
+const PROGRESS_WORDING = {
+  account: "saved to your account",
+  device: "saved on this device",
+};
+const progressWording = () => PROGRESS_WORDING[progressSource] ?? "saved";
 let progressLogin = null;
+const progressFilters = {
+  problemId: nodes.progressProblem,
+  difficulty: nodes.progressDifficulty,
+  language: nodes.progressLanguage,
+  durationMin: nodes.progressDuration,
+  interviewMode: nodes.progressMode,
+};
+
+function progressFilterValues() {
+  return Object.fromEntries(
+    Object.entries(progressFilters).map(([key, filter]) => [key, filter.value]),
+  );
+}
+
+function progressFiltersAreClear() {
+  const { from, to } = readProgressDates();
+  return (
+    from === null &&
+    to === null &&
+    Object.values(progressFilterValues()).every((value) => value === "all")
+  );
+}
+
+let initialHistory = captureInitialHistory();
+
+function captureInitialHistory() {
+  const hash = window.location.hash;
+  if (!parseHistoryDestination(hash)) return null;
+  const type = performance.getEntriesByType("navigation")[0]?.type;
+  const restored = type === "back_forward";
+  const interaction = new AbortController();
+  const options = { capture: true, once: true, signal: interaction.signal };
+  for (const event of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+    window.addEventListener(event, () => interaction.abort(), options);
+  }
+  // Reload and Back restore an earlier offset while the rows are loading, so
+  // only a fresh navigation treats scrolling as the visitor's own, and only
+  // the document's: the capture listener also sees every nested scroller.
+  if (type === "navigate") {
+    window.addEventListener(
+      "scroll",
+      (event) => {
+        if (event.target === document) interaction.abort();
+      },
+      { capture: true, signal: interaction.signal },
+    );
+  }
+  return {
+    hash,
+    restored,
+    saved: restored ? window.history.state?.attemptScroll : null,
+    interaction,
+  };
+}
+
+function takeInitialHistory() {
+  const pending = initialHistory;
+  initialHistory = null;
+  return pending;
+}
+
+function historySource() {
+  // The store drawn, not the session: a failed device delete draws the device
+  // list while the account is still signed in.
+  return progressSource === "account" ? progressLogin : null;
+}
+
+function matchesSavedAttemptView(saved, hash) {
+  return (
+    saved?.hash === hash &&
+    saved.login === historySource() &&
+    progressFiltersAreClear()
+  );
+}
+
+/// Where the list sits in the window, so Back can put it there again. Rows
+/// come back collapsed and so does Advanced settings, which makes a raw scroll
+/// offset point somewhere else. This is the first row on screen with its
+/// distance from the top of the window, a reader inside an open report coming
+/// back to the top of its row; past the list, its bottom edge stands in. With
+/// the list still below the window there is nothing to anchor to.
+function historyAnchor() {
+  // Hidden until the first load ends, so nobody was reading it.
+  if (nodes.history.hidden) return null;
+  for (const row of nodes.attemptHistory.children) {
+    const { top, bottom } = row.getBoundingClientRect();
+    if (bottom <= 0 || !row.dataset.attemptId) continue;
+    if (top >= window.innerHeight) return null;
+    const open = !row.querySelector(":scope > [data-attempt-report]")?.hidden;
+    return { id: row.dataset.attemptId, top: open ? Math.max(top, 0) : top };
+  }
+  // A list with no rows, as filters that match nothing leave it, can still
+  // end below the window.
+  const end = nodes.attemptHistory.getBoundingClientRect().bottom;
+  return end >= window.innerHeight ? null : { end };
+}
+
+/// The window offset that puts the list back where `historyAnchor` saw it:
+/// the saved row at its old distance from the top, else the list's bottom
+/// edge, else the raw offset when neither is on the page any more.
+function savedViewTop({ y, anchor }) {
+  const row = [...nodes.attemptHistory.children].find(
+    (item) => anchor?.id && item.dataset.attemptId === anchor.id,
+  );
+  if (row) return row.getBoundingClientRect().top + window.scrollY - anchor.top;
+  if (Number.isFinite(anchor?.end))
+    return (
+      nodes.attemptHistory.getBoundingClientRect().bottom +
+      window.scrollY -
+      anchor.end
+    );
+  return y;
+}
+
+window.addEventListener("pagehide", () => {
+  const hash = window.location.hash;
+  if (!parseHistoryDestination(hash)) return;
+  // Only a rendered unfiltered list has a position that can be restored. The
+  // anchor is kept either way: without a hash the saved page is refused, but
+  // Back still knows whether the visitor was reading the list.
+  const attemptScroll =
+    historyReady && shownAttempts.length > 0 && progressFiltersAreClear()
+      ? {
+          hash,
+          login: historySource(),
+          y: window.scrollY,
+          anchor: historyAnchor(),
+          ...attemptPagination.position(),
+        }
+      : { anchor: historyAnchor() };
+  window.history.replaceState({ ...window.history.state, attemptScroll }, "");
+});
+
+window.addEventListener("hashchange", () => {
+  const destination = parseHistoryDestination(window.location.hash);
+  setShown(
+    nodes.deviceReportNote,
+    historyReady &&
+      progressLoaded &&
+      linkedHistoryStatus(destination).deviceOnly,
+  );
+});
 /// From learning that the history belongs to another login until its rows land.
 /// The old list stays visible meanwhile; lock pagination, selection, and
 /// "Download selected" until the new account's list is drawn, which clears
@@ -1111,13 +1267,7 @@ const readProgressDates = mountProgressDates({
   onChange: applyProgressFilters,
 });
 
-for (const filter of [
-  nodes.progressProblem,
-  nodes.progressDifficulty,
-  nodes.progressLanguage,
-  nodes.progressDuration,
-  nodes.progressMode,
-]) {
+for (const filter of Object.values(progressFilters)) {
   filter.addEventListener("change", applyProgressFilters);
 }
 nodes.deleteReports.addEventListener("click", deleteSavedReports);
@@ -1373,7 +1523,13 @@ start.addEventListener("click", async () => {
 window.addEventListener("pageshow", (event) => {
   // Form restoration can follow pageshow without firing change. Read the DOM
   // on the next task; syncLobbyControls keeps an in-flight start latched.
-  setTimeout(syncSelectionMode, 0);
+  setTimeout(() => {
+    syncSelectionMode();
+    // The date controller queued its pageshow read first. Use its applied
+    // dates before opening a linked attempt or restoring a saved position.
+    if (!event.persisted && initialHistory?.restored && historyLoad === 0)
+      refreshHistory();
+  }, 0);
   // Only the restore. A normal load fires this too, after `load`, which is
   // late enough to re-enable a button the candidate already pressed and hand
   // them a second navigation.
@@ -1472,16 +1628,8 @@ function syncLobbyControls() {
   nodes.siblingSuggestionPick.disabled = blocked;
   syncPresetControls();
   nodes.logout.disabled = starting || logoutPending || deletingReports;
-  setAccountLinkOff(
-    nodes.peerPractice,
-    "inert",
-    logoutPending || logoutUnconfirmed,
-  );
-  setAccountLinkOff(
-    nodes.recordingHistory,
-    "inert",
-    deletingReports || logoutPending,
-  );
+  setOff(nodes.peerPractice, "inert", logoutPending || logoutUnconfirmed);
+  setOff(nodes.recordingHistory, "inert", deletingReports || logoutPending);
   nodes.deleteReports.disabled = blocked;
   for (const remove of nodes.attemptHistory.querySelectorAll(
     "[data-delete-report]",
@@ -1591,10 +1739,11 @@ applyDifficulties();
 // one that starts an interview on nothing. `finally` rather than `then` for the
 // same reason: a rejection in `loadAccount` would otherwise leave it disabled
 // for good.
-refreshHistory();
+if (!initialHistory?.restored) refreshHistory();
 
 function refreshHistory({ afterLogout = false } = {}) {
   if (logoutPending && !afterLogout) return;
+  const initial = initialHistory;
   renderProblemAttempts([]);
   const generation = ++historyLoad;
   historyRefreshing = generation > 1;
@@ -1615,6 +1764,13 @@ function refreshHistory({ afterLogout = false } = {}) {
         settle();
         if (afterLogout) finishLogoutRecovery();
         if (recheckDisplacedFocus) restoreLogoutFocus();
+        const undisturbed =
+          initial &&
+          !initial.interaction.signal.aborted &&
+          document.activeElement === document.body &&
+          !nodes.history.hidden;
+        if (undisturbed) initial.restoreScroll?.();
+        initial?.interaction.abort();
       }
     });
 }
@@ -1655,15 +1811,9 @@ function settle() {
   if (focusedCard?.button.hidden) focusProblemPicker();
 }
 
-function setAccountLinkOff(node, property, off) {
-  if (!node) return;
-  if (off) moveFocusOut(nodes.sessionHeading, node);
-  node[property] = off;
-}
-
 function setRecordingHistoryAvailable(available) {
   if (!nodes.recordingHistory) return;
-  setAccountLinkOff(nodes.recordingHistory, "hidden", !available);
+  setOff(nodes.recordingHistory, "hidden", !available);
   nodes.historyHeader.hidden = !available && nodes.deleteReports.hidden;
 }
 
@@ -1708,7 +1858,7 @@ async function loadAccount(
       Number.isFinite(session.maxDurationMin) &&
       session.maxDurationMin !== durationCeiling;
     if (operatorDuration) defaultDuration = session.defaultDurationMin;
-    setAccountLinkOff(
+    setOff(
       nodes.peerPractice,
       "hidden",
       !(session.peerEnabled && session.signedIn && session.identityVerified),
@@ -1786,7 +1936,7 @@ async function loadAccount(
     // stays enabled, and an interview started now may still be.
     if (generation === historyLoad) {
       setRecordingHistoryAvailable(false);
-      setAccountLinkOff(nodes.peerPractice, "hidden", true);
+      setOff(nodes.peerPractice, "hidden", true);
       candidateVideo = null;
       applyCostNote();
     }
@@ -1878,7 +2028,7 @@ async function renderServerHistory(generation, recheckReports401) {
     // The server reads its rows back under page names, so no map is needed.
     const rows = withLocalCode(data.reports);
     reports = rows.map(pickerEntry);
-    showProgress(rows, "saved to your account");
+    showProgress(rows, "account");
   } catch (error) {
     if (generation !== historyLoad) return;
     if (recheckReports401 && error.status === 401) {
@@ -1914,7 +2064,7 @@ async function renderLocalHistory(generation = historyLoad) {
       }
     }
     reports = entries.map(pickerEntry);
-    showProgress(entries, "saved on this device", pageMapLookupFailed);
+    showProgress(entries, "device", pageMapLookupFailed);
   } catch {
     if (generation !== historyLoad) return;
     showProgressError("Could not load progress saved on this device.");
@@ -1992,7 +2142,7 @@ async function deleteSavedReports() {
       );
       reports = [];
       selectedPracticeFocus = null;
-      showProgress([], "saved");
+      showProgress([], null);
       settle();
       return;
     }
@@ -2577,6 +2727,10 @@ function title(card) {
 }
 
 function showProgressError(message) {
+  takeInitialHistory()?.interaction.abort();
+  progressLoaded = false;
+  setShown(nodes.pastAttemptsLink, false);
+  setShown(nodes.deviceReportNote, false);
   if (paginationSourcePending) {
     unselectedAttempts.clear();
     // A failed replacement must not retain the previous account's page.
@@ -2621,23 +2775,63 @@ function renderProblemAttempts(attempts) {
   }
 }
 
-function showProgress(entries, suffix, pageMapLookupFailed = false) {
+function linkedHistoryStatus(destination, deviceEntries) {
+  if (!destination?.attemptId)
+    return { deviceOnly: false, staleLinkedCopy: false };
+  const { attemptId, expectedRevision } = destination;
+  const linkedCopy = progressNormalized.find(
+    (attempt) => attempt.id === attemptId,
+  );
+  if (linkedCopy && linkedCopy.reportRevision >= expectedRevision)
+    return { deviceOnly: false, staleLinkedCopy: false };
+  // Only the matching row is normalized: the device history can hold five
+  // hundred full reports, and this runs on every hashchange.
+  const deviceRow =
+    accountHistory === true
+      ? (deviceEntries ?? readDeviceHistory()).find(
+          (row) => progressEntryId(row) === attemptId,
+        )
+      : undefined;
+  const deviceCopy =
+    deviceRow === undefined ? null : normalizeProgressEntry(deviceRow);
+  return {
+    // A row without a time is one `normalizeProgressEntries` would drop.
+    deviceOnly:
+      deviceCopy !== null &&
+      deviceCopy.at !== null &&
+      deviceCopy.reportRevision >= expectedRevision,
+    staleLinkedCopy: Boolean(linkedCopy),
+  };
+}
+
+function showProgress(entries, source, pageMapLookupFailed = false) {
   renderPracticeFocus();
   renderSequelSuggestion();
   renderRecentPerformance();
   // Normalized once here, not per render: the filters below only select from
   // these rows, so a dropdown change has nothing to re-sanitize.
   progressNormalized = normalizeProgressEntries(entries);
+  const listShown = progressLoaded;
+  progressLoaded = true;
   historyPageMapLookupFailed = pageMapLookupFailed;
+  setShown(nodes.pastAttemptsLink, progressNormalized.length > 0);
   renderProblemAttempts(progressNormalized);
   // A different store or login replaces the list. Even when the new rows use
   // the same ids, selection and page position belong to the previous source.
-  if (suffix !== progressSuffix || paginationSourcePending) {
+  const sourceChanged = source !== progressSource || paginationSourcePending;
+  if (sourceChanged) {
     unselectedAttempts.clear();
     attemptPagination.reset();
   }
-  progressSuffix = suffix;
-  const erasable = entries.length > 0 || readDeviceHistory().length > 0;
+  progressSource = source;
+  const hash = window.location.hash;
+  const destination = parseHistoryDestination(hash);
+  const deviceEntries = entries.length === 0 ? readDeviceHistory() : undefined;
+  const { deviceOnly, staleLinkedCopy } = linkedHistoryStatus(
+    destination,
+    deviceEntries,
+  );
+  const erasable = entries.length > 0 || deviceEntries?.length > 0;
   nodes.historyHeader.hidden =
     !erasable && nodes.recordingHistory?.hidden !== false;
   nodes.deleteReports.hidden = !erasable;
@@ -2670,7 +2864,79 @@ function showProgress(entries, suffix, pageMapLookupFailed = false) {
     })),
     "All workspaces",
   );
-  renderProgress();
+  const initial = takeInitialHistory();
+  const focused = document.activeElement;
+  const canMoveFocus =
+    initial &&
+    !initial.restored &&
+    !initial.interaction.signal.aborted &&
+    (focused === document.body || focused === null);
+  const initialDestination = initial?.hash === hash ? destination : null;
+  // A list another source replaces in this document, such as the device list
+  // a sign-out with no answer draws, starts on page 1 too, so a link still in
+  // the fragment picks its attempt's page as the first load does. A retry
+  // after a failed load replaces no list. Only the first load moves focus.
+  // The Past attempts link names no attempt, so when Back cannot reopen the
+  // saved page of the same view, its anchor row picks the page instead.
+  const linkedId = initial
+    ? (initialDestination?.attemptId ??
+      (initial.restored &&
+      initialDestination?.heading &&
+      matchesSavedAttemptView(initial.saved, hash)
+        ? initial.saved.anchor?.id
+        : undefined))
+    : listShown && sourceChanged
+      ? destination?.attemptId
+      : undefined;
+  const pageRestored =
+    initialDestination &&
+    matchesSavedAttemptView(initial.saved, hash) &&
+    attemptPagination.restore(initial.saved, progressNormalized);
+  const targetId = pageRestored ? null : linkedId;
+  const target = renderProgress(
+    deviceOnly || staleLinkedCopy ? null : targetId,
+  );
+  setShown(nodes.deviceReportNote, deviceOnly);
+  if (
+    canMoveFocus &&
+    ((deviceOnly && targetId) ||
+      (!nodes.history.hidden && (targetId || initialDestination?.heading)))
+  ) {
+    const focus = deviceOnly
+      ? nodes.deviceReportNote
+      : (target ?? nodes.attemptHistoryTitle);
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: "center" });
+  }
+  // Run by `refreshHistory` once the account has loaded, if the visitor has
+  // not moved in the meantime. The list's bottom edge does not depend on which
+  // page is shown, so a reader who left past the list comes back there even
+  // when the page is refused; the saved page itself only while it is still
+  // the one on screen.
+  const saved = initial?.saved;
+  if (
+    pageRestored ||
+    (initial?.restored && Number.isFinite(saved?.anchor?.end))
+  )
+    initial.restoreScroll = () => {
+      const { page, limit } = attemptPagination.position();
+      if (
+        !pageRestored ||
+        (matchesSavedAttemptView(saved, window.location.hash) &&
+          saved.page === page &&
+          saved.limit === limit &&
+          Number.isFinite(saved.y))
+      )
+        window.scrollTo({ top: savedViewTop(saved), behavior: "instant" });
+    };
+  // Back that cannot reopen the saved page still opens the linked attempt's,
+  // and the browser's restored offset no longer points at its row. A visitor
+  // who left with the list below the window was not reading it.
+  else if (initial?.restored && saved?.anchor !== null)
+    initial.restoreScroll = () => {
+      if (target && nodes.attemptHistory.contains(target))
+        target.scrollIntoView({ block: "center", behavior: "instant" });
+    };
 }
 
 function focusProblemPicker() {
@@ -2807,14 +3073,20 @@ function renderRecentPerformance() {
 /// Taken rather than re-derived: normalizing again here is what let the trends
 /// panel and this list disagree about which stored rows count as an attempt,
 /// and it cost one more sanitizing pass over every stored report.
-function renderAttemptHistory(attempts, preserveDownloadNote = false) {
-  const pageAttempts = attemptPagination.items(attempts);
+function renderAttemptHistory(
+  attempts,
+  preserveDownloadNote = false,
+  targetId,
+) {
+  const pageAttempts = attemptPagination.items(attempts, targetId);
   nodes.attemptHistory.replaceChildren();
   visibleReportDownloadButtons.clear();
   shownAttempts = attempts;
+  let target;
   for (const attempt of pageAttempts) {
     const saved = savedAttemptReport(attempt);
     const item = document.createElement("li");
+    if (attempt.id) item.dataset.attemptId = attempt.id;
     const when = new Date(attempt.at).toLocaleString(undefined, {
       dateStyle: "medium",
       timeStyle: "short",
@@ -2873,6 +3145,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     const open = document.createElement("button");
     open.type = "button";
     open.textContent = "Open report";
+    if (targetId && attempt.id === targetId) target = open;
     const download = document.createElement("button");
     download.type = "button";
     download.textContent = "Download report (.md)";
@@ -2927,6 +3200,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
         if (status) status.textContent = "Set as your practice focus.";
       });
     }
+    report.dataset.attemptReport = "";
     report.hidden = true;
     open.addEventListener("click", () => {
       if (!report.hidden) {
@@ -3005,6 +3279,7 @@ function renderAttemptHistory(attempts, preserveDownloadNote = false) {
     nodes.attemptHistory.append(item);
   }
   syncAttemptSelection(preserveDownloadNote);
+  return target;
 }
 
 /// The id where there is one, which a reload keeps. A row with none has nothing
@@ -3035,11 +3310,26 @@ function moveFocusOut(to, ...from) {
     to.focus();
 }
 
+/// Sets `property` ("hidden" or "inert") on `node`, moving focus inside it to
+/// `fallback` first, so focus is never left on something the visitor can no
+/// longer reach.
+function setOff(node, property, off, fallback = nodes.sessionHeading) {
+  if (!node) return;
+  if (off) moveFocusOut(fallback, node);
+  node[property] = off;
+}
+
+function setShown(node, shown, fallback = nodes.practiceTitle) {
+  setOff(node, "hidden", !shown, fallback);
+}
+
 function syncAttemptSelection(preserveDownloadNote = false) {
   if (!preserveDownloadNote) nodes.attemptDownloadNote.textContent = "";
-  if (shownAttempts.length === 0)
-    moveFocusOut(nodes.attemptHistoryTitle, nodes.attemptSelection);
-  nodes.attemptSelection.hidden = shownAttempts.length === 0;
+  setShown(
+    nodes.attemptSelection,
+    shownAttempts.length > 0,
+    nodes.attemptHistoryTitle,
+  );
   // With nothing listed, a count here would be the lobby speaking before any
   // history arrived; the labels are written when there is something to count.
   if (nodes.attemptSelection.hidden) return;
@@ -3444,13 +3734,9 @@ function renderFrameworkChart(framework, model) {
   return table;
 }
 
-function renderProgress() {
+function renderProgress(targetId) {
   const filters = {
-    problemId: nodes.progressProblem.value,
-    difficulty: nodes.progressDifficulty.value,
-    language: nodes.progressLanguage.value,
-    durationMin: nodes.progressDuration.value,
-    interviewMode: nodes.progressMode.value,
+    ...progressFilterValues(),
     ...readProgressDates(),
   };
   const model = progressModelFrom(progressNormalized, filters);
@@ -3459,14 +3745,13 @@ function renderProgress() {
   nodes.progressTopics.replaceChildren();
   // Loading, filtering, and deletion redraw the history without announcing a page.
   nodes.attemptPageAnnouncement.textContent = "";
-  renderAttemptHistory(model.attempts);
+  const target = renderAttemptHistory(model.attempts, false, targetId);
   if (model.total === 0) {
-    moveFocusOut(nodes.practiceTitle, nodes.history);
-    nodes.history.hidden = true;
+    setShown(nodes.history, false);
     return;
   }
   if (model.attempts.length === 0) {
-    nodes.progressSummary.textContent = `No saved attempts match these filters. ${model.total} remain ${progressSuffix}.`;
+    nodes.progressSummary.textContent = `No saved attempts match these filters. ${model.total} remain ${progressWording()}.`;
     return;
   }
   const assessed = model.attempts.filter(
@@ -3474,8 +3759,8 @@ function renderProgress() {
   ).length;
   nodes.progressSummary.textContent =
     assessed === 0
-      ? `${model.attempts.length} of ${model.total} attempts match these filters · these legacy or unassessed reports have no versioned phase scores, so nothing is plotted · ${progressSuffix}.`
-      : `${model.attempts.length} of ${model.total} attempts match these filters · ${assessed} have comparable formative phase scores, not calibrated hiring evidence · hollow baseline markers mean not assessed, not a score of zero · ${progressSuffix}.`;
+      ? `${model.attempts.length} of ${model.total} attempts match these filters · these legacy or unassessed reports have no versioned phase scores, so nothing is plotted · ${progressWording()}.`
+      : `${model.attempts.length} of ${model.total} attempts match these filters · ${assessed} have comparable formative phase scores, not calibrated hiring evidence · hollow baseline markers mean not assessed, not a score of zero · ${progressWording()}.`;
   // Keep REACTO and STAR in separate tables: they score different exercises.
   // Inside each table, a step selector reuses one chart so long attempt histories
   // stay readable without turning the two frameworks into a ten-step scale.
@@ -3519,6 +3804,7 @@ function renderProgress() {
       nodes.progressTopics.append(item);
     }
   }
+  return target;
 }
 function syncFilter(select, options, allLabel = "All") {
   const selected = select.value;
@@ -3550,7 +3836,26 @@ function select(selector, chosen) {
 
 mountProblemGrid();
 
-const updateNotice = mountUpdateNotice({ fetchJson, readStored, writeStored });
+const updateNotice = mountUpdateNotice({
+  fetchJson,
+  readStored,
+  writeStored,
+  onShow(notice) {
+    const focused = document.activeElement;
+    if (focused !== nodes.deviceReportNote && !nodes.history.contains(focused))
+      return;
+    const control = focused.getBoundingClientRect();
+    const card = notice.getBoundingClientRect();
+    if (
+      control.left < card.right &&
+      control.right > card.left &&
+      control.top < card.bottom &&
+      control.bottom > card.top
+    ) {
+      focused.scrollIntoView({ block: "center" });
+    }
+  },
+});
 void updateNotice.refresh();
 
 function syncFocusSharing() {

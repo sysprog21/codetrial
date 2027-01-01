@@ -1,5 +1,9 @@
 import { clamp } from "./lib.js";
 
+function pageEnd(count, page, limit) {
+  return count - (page - 1) * limit;
+}
+
 export function mountAttemptPagination({
   controls,
   heading,
@@ -14,6 +18,7 @@ export function mountAttemptPagination({
   let page = 1;
   let pages = 0;
   let disabled = false;
+  let firstAttemptId = null;
 
   function syncDisabled() {
     size.disabled = disabled;
@@ -32,6 +37,28 @@ export function mountAttemptPagination({
   next.addEventListener("click", () => go(page + 1));
 
   return {
+    position() {
+      return { page, limit: Number(size.value), firstAttemptId };
+    },
+    restore(
+      { page: savedPage, limit, firstAttemptId: savedFirstId },
+      attempts,
+    ) {
+      if (
+        !Number.isSafeInteger(savedPage) ||
+        savedPage < 1 ||
+        !Array.from(size.options).some(
+          (option) => Number(option.value) === limit,
+        ) ||
+        !savedFirstId ||
+        attempts[pageEnd(attempts.length, savedPage, limit) - 1]?.id !==
+          savedFirstId
+      )
+        return false;
+      size.value = String(limit);
+      page = savedPage;
+      return true;
+    },
     reset() {
       page = 1;
     },
@@ -42,10 +69,16 @@ export function mountAttemptPagination({
     hasMultiplePages() {
       return pages > 1;
     },
-    items(attempts) {
+    items(attempts, targetId) {
       const focused = document.activeElement;
       const count = attempts.length;
       const limit = Number(size.value);
+      if (targetId) {
+        const index = attempts.findLastIndex(
+          (attempt) => attempt.id === targetId,
+        );
+        if (index >= 0) page = Math.floor((count - 1 - index) / limit) + 1;
+      }
       pages = Math.ceil(count / limit);
       // Keep the controls available when the list exceeds the smallest page
       // size, even if the chosen size fits every attempt on one page.
@@ -67,7 +100,10 @@ export function mountAttemptPagination({
       }
       status.textContent = count ? `Page ${page} of ${pages}` : "";
       history.start = (page - 1) * limit + 1;
-      return [...attempts].reverse().slice((page - 1) * limit, page * limit);
+      const end = pageEnd(count, page, limit);
+      const visible = attempts.slice(Math.max(0, end - limit), end).reverse();
+      firstAttemptId = visible[0]?.id ?? null;
+      return visible;
     },
   };
 }

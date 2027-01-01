@@ -611,7 +611,7 @@ it("short preflight keeps Back reachable with enlarged text and unavailable micr
     );
   }
   await back.click();
-  await page.waitForURL(`${base}/`);
+  await page.waitForURL(`${base}/index.html`);
 });
 
 it("the preflight status is written only when its words change", async (t) => {

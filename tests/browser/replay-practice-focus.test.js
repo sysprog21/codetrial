@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { storeReportPracticeFocus } from "../../web/problem-picker.js";
+import {
+  LOBBY_PATH,
+  storeReportPracticeFocus,
+} from "../../web/problem-picker.js";
 import { reportsDeadline } from "../../web/request.js";
 import { functionBody, read } from "./source.js";
 
@@ -88,6 +91,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       "window",
       "mountFinalCodeCopy",
       "loadOriginalProblem",
+      "LOBBY_PATH",
       `${body}\n}\nreturn loadReport;`,
     )(
       selection,
@@ -121,6 +125,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       fakeWindow,
       () => {},
       () => Promise.resolve(),
+      LOBBY_PATH,
     );
 
     await loadReport("interview-1", selection, "(none)");
@@ -137,7 +142,7 @@ test("replay Practice this stores the selected item with its problem and stays o
             ],
           ],
     );
-    assert.equal(fakeWindow.location.href, storageFails ? "" : "/");
+    assert.equal(fakeWindow.location.href, storageFails ? "" : "/index.html");
     assert.equal(
       status.textContent,
       storageFails ? "Could not save this practice focus." : "",

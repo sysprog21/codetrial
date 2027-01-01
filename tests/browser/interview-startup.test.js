@@ -2,14 +2,21 @@ import assert from "node:assert/strict";
 import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
 import { formatTime, topics } from "../../web/lib.js";
 import { routeModelStub } from "./interview-fixture.js";
-import { DEFAULT_RUNTIME_CONFIG, pauseClock, read } from "./source.js";
+import {
+  DEFAULT_RUNTIME_CONFIG,
+  pauseClock,
+  read,
+  waitInViewport,
+} from "./source.js";
 import {
   FAKE_MEDIA,
   base,
   browser,
   browserSuite,
+  heldLobby,
   it,
   openPage,
+  stopHeldLobby,
   waitForEnabled,
   waitForText,
   waitForWords,
@@ -17,7 +24,11 @@ import {
 } from "./suite.js";
 
 const replayEvidence = new WeakMap();
-browserSuite({ args: FAKE_MEDIA, runtimeConfig: DEFAULT_RUNTIME_CONFIG });
+browserSuite({
+  args: FAKE_MEDIA,
+  runtimeConfig: DEFAULT_RUNTIME_CONFIG,
+  handle: heldLobby(),
+});
 
 // Delivery and teardown are released by the test, not by a timer. The page
 // still registers its real callbacks and crosses the real media preflight.
@@ -881,7 +892,7 @@ for (const localRecording of [false, true]) {
               };
             }, localRecording);
             // Keep the interview document alive to observe a late SDK response.
-            await page.route(`${base}/`, (route) =>
+            await page.route(`${base}/index.html`, (route) =>
               route.fulfill({ status: 204 }),
             );
           },
@@ -922,7 +933,8 @@ for (const localRecording of [false, true]) {
         await Promise.all([
           page.waitForRequest(
             (request) =>
-              request.isNavigationRequest() && request.url() === `${base}/`,
+              request.isNavigationRequest() &&
+              request.url() === `${base}/index.html`,
           ),
           leave.click(),
         ]);
@@ -3076,8 +3088,267 @@ for (const late of ["ready", "failed", "departure", "missing"]) {
   );
 }
 
+function regeneratedReportReturn(failDeviceSave) {
+  return async (t) => {
+    let signedIn = true;
+    let sessionUnavailable = false;
+    let provisional;
+    let accountCopy;
+    let regenerated;
+    const page = await joinedPage(t, {
+      clock: true,
+      setup: async (page) => {
+        await page.route("**/api/session", (route) =>
+          sessionUnavailable
+            ? route.fulfill({ status: 503, json: {} })
+            : route.fulfill({
+                json: { signedIn, user: { login: "candidate" } },
+              }),
+        );
+        await page.route("**/api/logout", (route) => {
+          signedIn = false;
+          return route.fulfill({ json: {} });
+        });
+        await page.route("**/api/reports", (route) => {
+          if (route.request().method() === "POST") {
+            const payload = route.request().postDataJSON();
+            if (accountCopy) {
+              regenerated = payload;
+              if (!failDeviceSave)
+                return route.fulfill({ status: 503, json: {} });
+            }
+            provisional ??= payload;
+            accountCopy = payload;
+            return route.fulfill({ json: {} });
+          }
+          return route.fulfill({
+            json: {
+              reports: accountCopy
+                ? [{ id: accountCopy.id, payload: accountCopy }]
+                : [],
+            },
+          });
+        });
+      },
+    });
+    await page.evaluate(
+      (topic) =>
+        window.testRoom.startup(
+          {
+            type: "interviewer_state",
+            reconnecting: false,
+            startup: "ready",
+          },
+          topic,
+        ),
+      topics.control,
+    );
+    await page.waitForFunction(() => window.testInterviewClocks === 1);
+    const deliver = (report) =>
+      page.evaluate(
+        ({ report, topic }) => window.testRoom.startup(report, topic),
+        { report, topic: topics.report },
+      );
+    await deliver({
+      incomplete: true,
+      summary: "Provisional report",
+      reportRecovery: { expiresInSeconds: 300, retryAfterSeconds: 30 },
+    });
+    await page.clock.fastForward(30_000);
+    await page.locator("#retry-report").click();
+    if (failDeviceSave) {
+      await page.evaluate(() => {
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key === "codetrial_history" || key === "codetrial_review_history")
+            throw new DOMException(
+              "No room for the report",
+              "QuotaExceededError",
+            );
+          return setItem.call(this, key, value);
+        };
+      });
+    }
+    await deliver({ incomplete: true, summary: "Regenerated report" });
+    await page
+      .getByText(
+        failDeviceSave ? "Saved to your account" : "Saved on this device only",
+        { exact: true },
+      )
+      .waitFor();
+    assert.equal(regenerated.id, provisional.id);
+    assert.ok(regenerated.reportRevision > provisional.reportRevision);
+    assert.equal(
+      accountCopy.report.summary,
+      failDeviceSave ? "Regenerated report" : "Provisional report",
+    );
+    assert.equal(regenerated.report.summary, "Regenerated report");
+
+    sessionUnavailable = failDeviceSave;
+    if (failDeviceSave) await page.setViewportSize({ width: 375, height: 390 });
+    await page.locator("#done").click();
+    await page.waitForURL((url) => url.pathname === "/index.html");
+    const note = page.locator("#device-report-note");
+    const open = page
+      .locator("#attempt-history")
+      .getByRole("button", { name: "Open report", exact: true });
+    await open.waitFor();
+    if (failDeviceSave) {
+      assert.equal(
+        await page.evaluate(() => document.activeElement.id),
+        "attempt-history-title",
+      );
+      await waitInViewport(page, "#attempt-history-title:focus");
+      const fragment = new URLSearchParams(new URL(page.url()).hash.slice(1));
+      assert.equal(fragment.get("attempt"), regenerated.id);
+      assert.equal(
+        fragment.get("revision"),
+        String(regenerated.reportRevision),
+      );
+      assert.ok(await note.isHidden());
+      await open.click();
+      await page.getByText("Provisional report", { exact: true }).waitFor();
+      sessionUnavailable = false;
+      await page.reload();
+      await open.waitFor();
+      assert.ok(
+        await open.evaluate((button) => button === document.activeElement),
+      );
+      await open.click();
+      await page.getByText("Regenerated report", { exact: true }).waitFor();
+      return;
+    }
+    assert.ok(await note.isVisible());
+    assert.equal(
+      await page.evaluate(() => document.activeElement.id),
+      "device-report-note",
+    );
+    await page.setViewportSize({ width: 320, height: 390 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.reload();
+    await waitInViewport(page, "#device-report-note:focus");
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.locator("#start:enabled").waitFor();
+    assert.ok(await note.isHidden());
+    await open.click();
+    await page.getByText("Regenerated report", { exact: true }).waitFor();
+
+    signedIn = true;
+    accountCopy = regenerated;
+    await page.reload();
+    await open.waitFor();
+    assert.ok(await note.isHidden());
+    assert.ok(
+      await open.evaluate((button) => button === document.activeElement),
+    );
+  };
+}
+
 it(
-  "Skip after readiness waits for End publication and then its acknowledgement",
+  "Done points to the regenerated device report when the account kept its provisional copy",
+  { timeout: 20_000 },
+  regeneratedReportReturn(false),
+);
+
+it(
+  "Done falls back to the history heading when only a provisional device report loads",
+  { timeout: 20_000 },
+  regeneratedReportReturn(true),
+);
+
+it(
+  "Done after a cancelled Practice this return leaves no selected drill",
+  { timeout: 15_000 },
+  async (t) => {
+    const page = await joinedPage(t, {
+      setup: async (page) => {
+        await page.route("**/api/session", (route) =>
+          route.fulfill({
+            json: { signedIn: true, user: { login: "candidate" } },
+          }),
+        );
+        await page.route("**/api/reports", (route) =>
+          route.fulfill({ json: { reports: [] } }),
+        );
+      },
+    });
+    await page.evaluate(
+      (topic) =>
+        window.testRoom.startup(
+          { type: "interviewer_state", reconnecting: false, startup: "ready" },
+          topic,
+        ),
+      topics.control,
+    );
+    await page.waitForFunction(() => window.testInterviewClocks === 1);
+    const drill = "Build a test table";
+    await page.evaluate(
+      ({ drill, topic }) =>
+        window.testRoom.startup(
+          {
+            decision: "HIRE",
+            codingFeedback: { improvements: ["Test boundaries"] },
+            improvementPlan: [
+              {
+                phase: "Test",
+                weakness: "Test boundaries",
+                impact: "high",
+                frequency: 2,
+                drill,
+                durationMin: 10,
+                successCriterion: "Cover four case classes",
+                selfReview: ["Predict the outputs"],
+              },
+            ],
+          },
+          topic,
+        ),
+      { drill, topic: topics.report },
+    );
+    await page.getByText("Saved to your account", { exact: true }).waitFor();
+    await page.addInitScript(() => {
+      window.arrivalPracticeFocus = sessionStorage.getItem(
+        "codetrial.selectedPracticeFocus",
+      );
+    });
+    await page.evaluate(() => {
+      window.practiceReturnCancelled = new Promise((resolve) => {
+        window.navigation.addEventListener("navigateerror", () => resolve(), {
+          once: true,
+        });
+      });
+      window.navigation.addEventListener(
+        "navigate",
+        (event) => {
+          window.pendingPracticeFocus = JSON.parse(
+            sessionStorage.getItem("codetrial.selectedPracticeFocus"),
+          );
+          event.preventDefault();
+        },
+        { once: true },
+      );
+    });
+    await page.getByRole("button", { name: `Practice this: ${drill}` }).click();
+    await page.evaluate(() => window.practiceReturnCancelled);
+    assert.equal(
+      await page.evaluate(() => window.pendingPracticeFocus?.drill),
+      drill,
+    );
+    assert.equal(new URL(page.url()).pathname, "/interview.html");
+    // Cleared by the cancelled return itself, before Done clears it again.
+    await page.waitForFunction(
+      () => sessionStorage.getItem("codetrial.selectedPracticeFocus") === null,
+    );
+    await page.locator("#done").click();
+    await page.waitForURL((url) => url.pathname === "/index.html");
+    await page.locator("#start:enabled").waitFor();
+    assert.equal(await page.evaluate(() => window.arrivalPracticeFocus), null);
+    assert.ok(await page.locator("#practice-focus").isHidden());
+  },
+);
+
+it(
+  "Skip waits for its acknowledgement and can return after Stop",
   { timeout: 20_000 },
   async (t) => {
     const page = await joinedPage(t, { clock: true });
@@ -3111,13 +3382,22 @@ it(
     assert.equal(await page.evaluate(() => window.testRoom.endSettled), true);
     assert.deepEqual(await controls(), ["end_interview", "skip_report"]);
     assert.equal(await page.evaluate(() => window.testRoom.disconnectCalls), 0);
-    await Promise.all([
-      page.waitForURL(`${base}/`),
+    await stopHeldLobby(page, () =>
       page.evaluate(
         (topic) => window.testRoom.startup({ type: "skip_report_ack" }, topic),
         topics.control,
       ),
-    ]);
+    );
+    const leave = page.locator("#leave-room");
+    await leave.waitFor({ timeout: 4000 });
+    assert.equal(await leave.textContent(), "Back to lobby");
+    assert.equal(
+      await leave.evaluate((button) => document.activeElement === button),
+      true,
+    );
+    assert.deepEqual(await controls(), ["end_interview", "skip_report"]);
+    await leave.click();
+    await page.waitForURL(`${base}/index.html`);
   },
 );
 
