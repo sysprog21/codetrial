@@ -137,6 +137,14 @@ fn browser_judges_cover_tricky_cases() {
             "find-the-index-of-the-first-occurrence-in-a-string",
             "later occurrence",
         ),
+        (
+            "find-the-index-of-the-first-occurrence-in-a-string",
+            "match at the last possible offset",
+        ),
+        (
+            "find-the-index-of-the-first-occurrence-in-a-string",
+            "signature longer than image",
+        ),
         ("text-justification", "uneven spaces go left"),
         ("valid-palindrome", "digits count"),
         ("valid-palindrome", "last lowercase ASCII letter and digit"),
