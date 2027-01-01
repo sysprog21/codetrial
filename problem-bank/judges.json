@@ -8025,6 +8025,20 @@
           1,
           2
         ]
+      },
+      {
+        "label": "right empty",
+        "input": [
+          [
+            1,
+            2
+          ],
+          []
+        ],
+        "expected": [
+          1,
+          2
+        ]
       }
     ],
     "paramNames": [

@@ -83,7 +83,7 @@
   "merge-intervals": "346c54f884dc9d3428bdc05797948cf16096daabaea65d399de6afb79a82a82c",
   "merge-k-sorted-lists": "1024f0eaa94b0484dc5bf6eef5241c9234f0722fa3dafb76706e5a0bd954decd",
   "merge-sorted-array": "5faba4950004d38181e6611ba2f7139cf6ab7cef97e3563469f79e92f946b010",
-  "merge-two-sorted-lists": "40902f036da5f1ad1ba9ea4b92a17627ebecb97cd834567ccaba8fe6324c0ade",
+  "merge-two-sorted-lists": "d1e41a8439c410c7511437a709856198ba4a06981edacb79cea988bf14ce15b8",
   "min-stack": "9a490ba119a213820f4e7e7d5589b05fbdd0a48b71fef3b7002684fad1e3237c",
   "minimum-absolute-difference-in-bst": "b0c63ced2af877fcf927a4bf24963048dbdf7c4c503723b205e1433e0eedb424",
   "minimum-genetic-mutation": "7db08cbcd60a3bc85405b8a6c3a276982e584b5a36b4d5d8b47a5ac5a76aff6c",

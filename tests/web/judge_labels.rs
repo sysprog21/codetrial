@@ -404,6 +404,7 @@ fn browser_judges_cover_tricky_cases() {
         ("add-two-numbers", "carry stops in the first chain"),
         ("add-two-numbers", "both chains start with 0"),
         ("merge-two-sorted-lists", "negative values"),
+        ("merge-two-sorted-lists", "right empty"),
         (
             "copy-list-with-random-pointer",
             "duplicate values different randoms",
