@@ -162,6 +162,11 @@ fn browser_judges_cover_tricky_cases() {
         ("is-subsequence", "match away from both ends"),
         ("is-subsequence", "repeat after a gap"),
         ("container-with-most-water", "interior best"),
+        ("container-with-most-water", "long dip before the best pair"),
+        (
+            "container-with-most-water",
+            "equal ends before interior best",
+        ),
         ("two-sum-ii-input-array-is-sorted", "duplicate values"),
         ("3sum", "many duplicates"),
         ("happy-number", "loops through four"),
