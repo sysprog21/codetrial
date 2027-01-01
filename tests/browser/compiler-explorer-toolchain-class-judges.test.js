@@ -1,8 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  generateHarness,
+  harnessLineOffset,
+  mapCompilerResponse,
+} from "../../web/compiler-explorer.js";
 import { candidateSource, runCompiled } from "./source.js";
 import { judges } from "./compiler-explorer-fixture.js";
 import {
+  run,
   noCc,
   noGpp,
   noJava,
@@ -10,6 +19,31 @@ import {
   noDevFull,
   cppStatusOnFullStdout,
 } from "./compiler-explorer-toolchain.js";
+
+/// What the page shows when javac refuses the harness around `code`.
+async function javacError(spec, code) {
+  const dir = mkdtempSync(join(tmpdir(), "codetrial-javac-"));
+  try {
+    const source = join(dir, "Main.java");
+    writeFileSync(source, generateHarness("java", spec, code));
+    const { stderr } = await run("javac", [source]).then(
+      () => assert.fail("javac accepted the answer"),
+      (error) => error,
+    );
+    return mapCompilerResponse(
+      {
+        didExecute: false,
+        buildResult: { stderr: stderr.replaceAll(source, "<source>") },
+      },
+      {
+        offset: harnessLineOffset("java", spec),
+        lineCount: code.split("\n").length,
+      },
+    ).setupError;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe("toolchain harnesses: class judges", { concurrency: 4 }, () => {
   for (const [title, skip, language, id, candidate] of [
@@ -45,6 +79,24 @@ describe("toolchain harnesses: class judges", { concurrency: 4 }, () => {
       "binary-search-tree-iterator",
       candidateSource(
         "compiler-explorer-toolchain-class-judges/binary-search-tree-iterator.java",
+      ),
+    ],
+    [
+      "Java function harness runs an answer that starts with imports",
+      noJava,
+      "java",
+      "two-sum",
+      candidateSource(
+        "compiler-explorer-toolchain-class-judges/two-sum-imports.java",
+      ),
+    ],
+    [
+      "Java class harness runs an answer that starts with imports",
+      noJava,
+      "java",
+      "lru-cache",
+      candidateSource(
+        "compiler-explorer-toolchain-class-judges/lru-cache-imports.java",
       ),
     ],
     [
@@ -114,6 +166,87 @@ ${minStack}`,
     async () =>
       assert.equal(await cppStatusOnFullStdout("min-stack", minStack), 1),
   );
+
+  for (const imports of ["import java.awt.List;", "import java.awt.*;"])
+    it(
+      `Java harness runs an answer with ${imports}`,
+      { skip: noJava },
+      async () => {
+        const spec = judges["word-break"];
+        const code = `${imports}
+class Solution {
+    public boolean ${spec.entry}(String s, java.util.List<String> words) {
+        boolean[] ends = new boolean[s.length() + 1];
+        ends[0] = true;
+        for (int i = 0; i < s.length(); i++)
+            for (String word : words)
+                if (ends[i] && s.startsWith(word, i)) ends[i + word.length()] = true;
+        return ends[s.length()];
+    }
+}`;
+        assert.deepEqual(
+          (await runJudge("java", "word-break", code)).map((r) => r.actual),
+          spec.cases.map((testCase) => testCase.expected),
+        );
+      },
+    );
+
+  // javac ends a line at CR, LF or both, and nowhere else.
+  it("Java harness reads line ends above and after imports as javac does", () => {
+    const harness = (code) => generateHarness("java", judges["two-sum"], code);
+    assert.match(
+      harness("// a\u2028import java.awt.List;\nclass Solution {}"),
+      /^import java\.util\.\*;class ListNode/,
+    );
+    assert.match(
+      harness("import java.util.*\r\nclass Solution {}"),
+      /\*class ListNode .*\}\r\nclass Solution/,
+    );
+  });
+
+  // The node types share a line with the answer's last import, so javac's
+  // excerpt of that line carries them too.
+  for (const [what, id, code, location] of [
+    [
+      "a mistyped import",
+      "two-sum",
+      "import java.util.*;\nimport java.utl.*;\nclass Solution {}",
+      "<source>:2: error: package java.utl does not exist\nimport java.utl.*;\n",
+    ],
+    [
+      "a mistyped import in a class problem",
+      "lru-cache",
+      "import java.utl.*;\nclass ThumbnailStore {}",
+      "<source>:1: error: package java.utl does not exist\nimport java.utl.*;\n",
+    ],
+    [
+      "an import with no semicolon",
+      "two-sum",
+      "import java.util.*\nclass Solution {}",
+      "<source>:1: error: ';' expected\nimport java.util.*\n                  ^\n",
+    ],
+    [
+      "a class on the line of a tab-indented import",
+      "two-sum",
+      "\timport java.util.*; class Solution { Foo x; }",
+      "<source>:1: error: cannot find symbol\n\timport java.util.*; class Solution { Foo x; }\n\t                                     ^\n",
+    ],
+    [
+      "a node type the answer defines again",
+      "two-sum",
+      "import java.util.*;\n\nclass Node {}\nclass Solution {}",
+      "<source>:3: error: duplicate class: Node\nclass Node {}\n^\n",
+    ],
+  ])
+    it(
+      `javac's error for ${what} cites the answer`,
+      { skip: noJava },
+      async () => {
+        const error = await javacError(judges[id], code);
+        const start = error.indexOf("<source>");
+        assert.equal(error.slice(start, start + location.length), location);
+      },
+    );
 
   // 2147483648 is a valid double but too large for an int, and javac refuses
   // it as an int literal even when the variable it initializes is a double.
