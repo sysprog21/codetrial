@@ -49,3 +49,74 @@ fn ids_past_their_allowance_count_against_the_ceiling_byte_for_byte() {
         ReportSave::TooLarge
     );
 }
+
+fn save_revision(accounts: &Accounts, revision: serde_json::Value) -> ReportSave {
+    let payload = json!({ "problemId": "two-sum", "reportRevision": revision });
+    save_report(accounts, 1, "revised", "two-sum", payload).unwrap()
+}
+
+fn stored_revision(accounts: &Accounts) -> serde_json::Value {
+    let listed: serde_json::Value =
+        serde_json::from_slice(&list_reports(accounts, 1).unwrap()).unwrap();
+    listed["reports"][0]["payload"]["reportRevision"].clone()
+}
+
+/// A save that timed out on the page can still reach the database after a
+/// later save of the same report. The account keeps the later revision, and
+/// the late write answers as saved: the id is the caller's, and the copy they
+/// asked for is stored.
+#[test]
+fn an_older_revision_arriving_late_keeps_the_newer_report() {
+    let accounts = crate::accounts::fixture::memory_accounts();
+
+    assert_eq!(save_revision(&accounts, json!(2)), ReportSave::Saved);
+    assert_eq!(save_revision(&accounts, json!(1)), ReportSave::Saved);
+    assert_eq!(stored_revision(&accounts), json!(2));
+
+    assert_eq!(save_revision(&accounts, json!(3)), ReportSave::Saved);
+    assert_eq!(stored_revision(&accounts), json!(3));
+}
+
+/// A revision the page does not read as a whole number from 0 to
+/// `Number.MAX_SAFE_INTEGER` counts as 0, so it neither holds back a numbered
+/// save nor replaces one.
+#[test]
+fn a_revision_that_is_not_a_whole_number_counts_as_zero() {
+    let accounts = crate::accounts::fixture::memory_accounts();
+    let unsafe_integer = json!(9_007_199_254_740_992_u64);
+    for odd in [
+        json!("9"),
+        json!(9.5),
+        json!(-4),
+        json!(null),
+        unsafe_integer,
+    ] {
+        assert_eq!(save_revision(&accounts, odd.clone()), ReportSave::Saved);
+        assert_eq!(save_revision(&accounts, json!(1)), ReportSave::Saved);
+        assert_eq!(stored_revision(&accounts), json!(1), "{odd} held back 1");
+        assert_eq!(save_revision(&accounts, odd.clone()), ReportSave::Saved);
+        assert_eq!(stored_revision(&accounts), json!(1), "{odd} replaced 1");
+        delete_report(&accounts, 1, "revised").unwrap();
+        assert_eq!(save_revision(&accounts, json!(0)), ReportSave::Saved);
+        assert_eq!(save_revision(&accounts, odd.clone()), ReportSave::Saved);
+        assert_eq!(stored_revision(&accounts), odd, "{odd} did not replace 0");
+        delete_report(&accounts, 1, "revised").unwrap();
+    }
+}
+
+/// The page reads `2.0` as 2, and the largest safe integer as itself, so the
+/// server orders them the same way.
+#[test]
+fn a_whole_number_revision_counts_however_it_is_written() {
+    let accounts = crate::accounts::fixture::memory_accounts();
+    assert_eq!(save_revision(&accounts, json!(1)), ReportSave::Saved);
+    assert_eq!(save_revision(&accounts, json!(2.0)), ReportSave::Saved);
+    assert_eq!(stored_revision(&accounts), json!(2.0));
+    assert_eq!(save_revision(&accounts, json!(1)), ReportSave::Saved);
+    assert_eq!(stored_revision(&accounts), json!(2.0));
+
+    let largest = json!(9_007_199_254_740_991_u64);
+    assert_eq!(save_revision(&accounts, largest.clone()), ReportSave::Saved);
+    assert_eq!(save_revision(&accounts, json!(3)), ReportSave::Saved);
+    assert_eq!(stored_revision(&accounts), largest);
+}
