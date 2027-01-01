@@ -120,12 +120,12 @@ pub fn web_server_config(
         pool,
         probe_provider_quota: true,
 
-        // Not a function of its own: off macOS this is always `None`, so no
-        // test on the Linux CI could tell a replaced body from this one.
+        // Only the macOS and Windows CLI releases use the update notice. The
+        // desktop launcher overrides the setting with --no-update-check.
         update_check_commit: crate::config::update_check_commit(
             values.get("CODETRIAL_UPDATE_CHECK").map(String::as_str),
             env!("CODETRIAL_RELEASE_COMMIT"),
-            cfg!(target_os = "macos"),
+            std::env::consts::OS,
         ),
         provision_rooms: true,
         document_models: None,

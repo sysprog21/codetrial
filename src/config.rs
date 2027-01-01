@@ -874,17 +874,19 @@ pub fn gemini_candidate_video_enabled(value: Option<&str>) -> bool {
 /// The commit `CODETRIAL_UPDATE_CHECK` compares against the `latest` release,
 /// or `None` when nothing is compared: the setting is off, the binary was not
 /// built by CI (`release_commit` is empty, see `CODETRIAL_RELEASE_COMMIT` in
-/// build.rs), or it is not the macOS build, the only one the notice is for.
+/// build.rs), or it is not a macOS or Windows CLI build.
 ///
-/// The platform is an argument rather than a `cfg!` here so the rule can be
-/// tested on the Linux runners that run the suite.
+/// The target OS is an argument so Linux runners test the same platform rule
+/// the launcher uses, including Windows support and other platforms' exclusion.
 pub fn update_check_commit(
     value: Option<&str>,
     release_commit: &str,
-    macos: bool,
+    target_os: &str,
 ) -> Option<String> {
-    (parse_bool(value, DEFAULT_UPDATE_CHECK) && macos && !release_commit.is_empty())
-        .then(|| release_commit.to_string())
+    (parse_bool(value, DEFAULT_UPDATE_CHECK)
+        && matches!(target_os, "macos" | "windows")
+        && !release_commit.is_empty())
+    .then(|| release_commit.to_string())
 }
 
 /// Production recording, or its absence.

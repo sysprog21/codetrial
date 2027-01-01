@@ -90,7 +90,7 @@ export function mountUpdateNotice({
     // are found by moving to them, not read out.
     nextFrame(() => {
       if (shown !== release) return;
-      text.textContent = `This copy is build ${release.current}, and the latest release is build ${release.latest}. Replace the executable and keep config/ beside it.`;
+      text.textContent = `This copy is build ${release.current}, and the latest release is build ${release.latest}. Stop CodeTrial, extract the downloaded archive, and replace the executable. Keep config/ beside it.`;
       onShow(notice);
     });
   }
