@@ -295,6 +295,7 @@ fn browser_judges_cover_tricky_cases() {
         ("group-anagrams", "duplicate words preserved"),
         ("group-anagrams", "same letters with different counts"),
         ("group-anagrams", "different letter sets must stay separate"),
+        ("group-anagrams", "long words with swapped letter counts"),
         ("contains-duplicate-ii", "k zero cannot reuse index"),
         ("longest-consecutive-sequence", "duplicates in long run"),
         ("summary-ranges", "negative to positive range"),

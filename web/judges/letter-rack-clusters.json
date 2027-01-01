@@ -141,6 +141,23 @@
           "bb"
         ]
       ]
+    },
+    {
+      "label": "long words with swapped letter counts",
+      "input": [
+        [
+          "abbbbbbbbbbb",
+          "aaaaaaaaaaab"
+        ]
+      ],
+      "expected": [
+        [
+          "abbbbbbbbbbb"
+        ],
+        [
+          "aaaaaaaaaaab"
+        ]
+      ]
     }
   ],
   "paramNames": [

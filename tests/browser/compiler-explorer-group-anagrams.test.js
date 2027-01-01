@@ -19,6 +19,7 @@ test("group-anagrams judge rejects a distinct-letter key", () => {
     groupByKey(words, (word) => [...new Set(word)].sort().join(""));
   assert.deepEqual(rejectingLabels(problem, groupByDistinctLetters), [
     "same letters with different counts",
+    "long words with swapped letter counts",
   ]);
 });
 
@@ -39,6 +40,7 @@ test("group-anagrams judge rejects a character-code XOR key", () => {
     );
   assert.deepEqual(rejectingLabels(problem, groupByXor), [
     "different letter sets must stay separate",
+    "long words with swapped letter counts",
   ]);
 });
 
@@ -56,6 +58,18 @@ test("group-anagrams judge rejects a combined sum and XOR key", () => {
     });
   assert.deepEqual(rejectingLabels(problem, groupBySumAndXor), [
     "different letter sets must stay separate",
+  ]);
+});
+
+test("group-anagrams judge rejects a count key without separators", () => {
+  const groupByJoinedCounts = (words) =>
+    groupByKey(words, (word) => {
+      const counts = Array(26).fill(0);
+      for (const char of word) counts[char.charCodeAt(0) - 97]++;
+      return counts.join("");
+    });
+  assert.deepEqual(rejectingLabels(problem, groupByJoinedCounts), [
+    "long words with swapped letter counts",
   ]);
 });
 
