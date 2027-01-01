@@ -129,14 +129,45 @@ export function compilerDiagnosticMarkup(text, context) {
       const match = line.match(COMPILER_LOCATION);
       if (!editorLine || !match || Number(match[3]) !== editorLine)
         return escapeHtml(line);
-      const label = `${match[2]}, go to editor line ${editorLine}`;
       return (
         escapeHtml(match[1]) +
-        `<button type="button" class="diagnostic-location" data-diagnostic-line="${editorLine}" aria-label="${escapeHtml(label)}">${escapeHtml(match[2])}</button>` +
+        locationButton(match[2], editorLine) +
         escapeHtml(line.slice(match[0].length))
       );
     })
     .join("\n");
+}
+
+function locationButton(text, editorLine) {
+  const label = `${text}, go to editor line ${editorLine}`;
+  return `<button type="button" class="diagnostic-location" data-diagnostic-line="${editorLine}" aria-label="${escapeHtml(label)}">${escapeHtml(text)}</button>`;
+}
+
+// The suffix the Python driver and the JavaScript worker end an error with. A
+// name in it may hold no parenthesis, so a location the candidate wrote into
+// the message cannot pass for the suffix.
+const RUNTIME_LOCATION = / \((line (\d+))(?:, in [^()\n]*)?\)$/;
+
+/// Escaped runtime error text with the runner's own location made operable.
+/// The message is the candidate's and may read like a location, so the line
+/// comes from the runner as a field, and the suffix only shows where it is.
+export function runtimeErrorMarkup(text, line, lineCount) {
+  const error = String(text);
+  const match = error.match(RUNTIME_LOCATION);
+  if (
+    !match ||
+    !Number.isSafeInteger(lineCount) ||
+    line < 1 ||
+    line > lineCount ||
+    Number(match[2]) !== line
+  )
+    return escapeHtml(error);
+  const start = match.index + " (".length;
+  return (
+    escapeHtml(error.slice(0, start)) +
+    locationButton(match[1], line) +
+    escapeHtml(error.slice(start + match[1].length))
+  );
 }
 
 export function resultsMarkup(
@@ -146,10 +177,25 @@ export function resultsMarkup(
   diagnosticContext = null,
 ) {
   const statusMarkup = runnerStatusMarkup(status);
+  // Where a location button reports a run the editor has moved on from, so
+  // only markup holding a button gets one. The text around a button is
+  // escaped, quotes included, so only a button's own attribute matches.
+  const navigationStatus = (markup) =>
+    markup.includes('data-diagnostic-line="')
+      ? '<p class="muted small" role="status" aria-live="polite" data-diagnostic-navigation-status></p>'
+      : "";
+  const lineCount = diagnosticContext?.lineCount;
   if (summary.setupError) {
+    const setupError = diagnosticContext?.locations
+      ? compilerDiagnosticMarkup(summary.setupError, diagnosticContext)
+      : runtimeErrorMarkup(
+          summary.setupError,
+          summary.setupErrorLine,
+          lineCount,
+        );
     return {
       label: "Test results",
-      body: `${statusMarkup}<p class="critical small"><strong>Couldn't run your code</strong></p><pre>${compilerDiagnosticMarkup(summary.setupError, diagnosticContext)}</pre>${diagnosticContext === null ? "" : '<p class="muted small" role="status" aria-live="polite" data-diagnostic-navigation-status></p>'}`,
+      body: `${statusMarkup}<p class="critical small"><strong>Couldn't run your code</strong></p><pre>${setupError}</pre>${navigationStatus(setupError)}`,
     };
   }
   // `pass === null` is a candidate case with no expectation, so it is an
@@ -164,7 +210,7 @@ export function resultsMarkup(
     const detail = passed
       ? ""
       : item.error
-        ? `${input}${escapeHtml(item.error)}`
+        ? `${input}${runtimeErrorMarkup(item.error, item.errorLine, lineCount)}`
         : observed(item)
           ? `${input}got ${escapeHtml(item.got)}`
           : `${input}expected ${escapeHtml(item.expected)}\ngot ${escapeHtml(item.got)}`;
@@ -220,6 +266,7 @@ export function resultsMarkup(
     ${hiddenCount ? `<p class="muted small">${hiddenCount} passed test${hiddenCount === 1 ? "" : "s"} hidden</p>` : ""}
     ${judgeCases ? `<ul class="result-list">${judgeCases}</ul>` : ""}
     ${candidateCases ? `<h3>Your cases</h3><ul class="result-list">${candidateCases}</ul>` : ""}
+    ${navigationStatus(judgeCases + candidateCases)}
   `,
   };
 }

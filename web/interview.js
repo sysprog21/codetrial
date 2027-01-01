@@ -5031,21 +5031,26 @@ function renderResults(summary, contentOnly = false) {
   });
 }
 
+/// The snapshot facts a result's locations are checked against: a compiler's
+/// verified locations, or for Python and JavaScript only the line count, since
+/// their runners name an error's line in a field of its own.
 function diagnosticContext(summary, snapshot) {
-  if (
-    !snapshot ||
-    !COMPILED_LANGUAGES.includes(snapshot.language) ||
-    summary.diagnostic?.category !== "other"
-  )
-    return null;
+  if (!snapshot) return null;
   const lineCount = snapshot.code.split("\n").length;
+  if (!COMPILED_LANGUAGES.includes(snapshot.language)) return { lineCount };
+  if (summary.diagnostic?.category !== "other") return null;
   return {
     lineCount,
     locations: compilerDiagnosticLocations(summary.setupError, lineCount),
   };
 }
 
+// Counts presses, so a stale press's message, due a task later, gives way to
+// a later press: one after the edit was undone navigates and clears it.
+let diagnosticPresses = 0;
+
 function navigateToDiagnostic(location) {
+  const press = ++diagnosticPresses;
   const status = nodes.resultsContent.querySelector(
     "[data-diagnostic-navigation-status]",
   );
@@ -5055,9 +5060,37 @@ function navigateToDiagnostic(location) {
     currentCode() !== snapshot.code ||
     state.language !== snapshot.language
   ) {
-    if (status)
-      status.textContent =
-        "Code or language has changed. Run tests again to navigate to this location.";
+    if (status) {
+      // Said above the pressed output, beside the error that holds the
+      // button: after every row the message could sit out of view, and after
+      // the output a case printed it could sit a drawer's height below the
+      // button. A live region moved with its text already set reads as a new
+      // one, which a screen reader may not announce, and an unchanged text is
+      // not announced again: so it moves empty and gets its text a task later.
+      status.textContent = "";
+      location.closest("pre")?.before(status);
+      setTimeout(() => {
+        // Results rebuilt in between, by the filter or a run that finished,
+        // detached the status with its row: a detached box measures zero and
+        // would scroll the new results by the drawer's offset.
+        if (!status.isConnected || press !== diagnosticPresses) return;
+        status.textContent =
+          "Code or language has changed. Run tests again to navigate to this location.";
+        // Only the drawer scrolls, and the page stays where it was: down
+        // until the pressed button is in view, else up as far as the message
+        // needs but never so far that the button leaves the drawer, which a
+        // location deep in a long compiler output would.
+        // The drawer's visible area, inside its border.
+        const top =
+          nodes.resultsBody.getBoundingClientRect().top +
+          nodes.resultsBody.clientTop;
+        const bottom = top + nodes.resultsBody.clientHeight;
+        const down = location.getBoundingClientRect().bottom - bottom;
+        const up = Math.min(top - status.getBoundingClientRect().top, -down);
+        if (down > 0) nodes.resultsBody.scrollTop += down;
+        else if (up > 0) nodes.resultsBody.scrollTop -= up;
+      });
+    }
     return;
   }
   const line = Number(location.dataset.diagnosticLine);

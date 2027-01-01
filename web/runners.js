@@ -509,6 +509,7 @@ export async function runBrowserTests(
         ...base,
         runnerUnavailable: raw.runnerUnavailable,
         setupError: raw.setupError || "The run produced no results.",
+        ...editorLine("setupErrorLine", raw.setupErrorLine),
         diagnostic: raw.diagnostic || null,
       };
     const cases = runnable.cases.map((testCase, index) => {
@@ -523,6 +524,7 @@ export async function runBrowserTests(
           expected: observed ? undefined : renderValue(testCase.expected),
           input: renderValue(testCase.input),
           error: result?.error || "No result produced.",
+          ...editorLine("errorLine", result?.errorLine),
           ...printedOutput(result?.output),
           timeMs: Math.round(result?.timeMs || 0),
           candidate,
@@ -565,6 +567,7 @@ export async function runBrowserTests(
         ? { runnerUnavailable: error?.runnerUnavailable !== false }
         : {}),
       setupError: errorText(error),
+      ...editorLine("setupErrorLine", error?.editorLine),
       diagnostic: error?.name === "TimeoutError" ? DIAGNOSTIC.timeout : null,
     };
   }
@@ -584,6 +587,13 @@ function printedOutput(text) {
   return /^(?:\r\n?|\n)?$/.test(head.slice(PRINTED_OUTPUT_LIMIT).join(""))
     ? { output: head.join("") }
     : { output: head.slice(0, PRINTED_OUTPUT_LIMIT).join(""), outputCut: true };
+}
+
+/// The editor line a runner named beside an error's text, kept apart from the
+/// text so the page can make it operable; a page-only field, which
+/// `testPayload` does not send to the agent.
+function editorLine(key, line) {
+  return Number.isSafeInteger(line) && line >= 1 ? { [key]: line } : {};
 }
 
 async function runCompilerExplorer(
@@ -975,6 +985,8 @@ const JS_RUNNER_SOURCE = `
       const cutText = ${cutText};
       const errorText = ${errorText};
       const clipName = ${clipName};
+      // Gives the text, and the editor line it names as a field of its own,
+      // since the message is the candidate's and can read like a location.
       const candidateError = (error) => {
         // The cut runs inside the try too: the code may have replaced a String
         // method it calls, and that must fail its case, not end the run.
@@ -1040,7 +1052,11 @@ const JS_RUNNER_SOURCE = `
             });
           }
           for (const line of frames) {
-            if (line <= lines) {
+            // A call site of the code's own may give any value for its line,
+            // and one that is not a number would fail the whole run when the
+            // results are posted to the page. Checked with operators alone,
+            // since the code may have replaced Number's functions.
+            if (typeof line === "number" && line % 1 === 0 && line >= 1 && line <= lines) {
               const suffix = showLine ? " (line " + line + ")" : "";
               // Only an Error reads well as text with its type; another value
               // with a stack, such as one given Error.captureStackTrace, keeps
@@ -1051,13 +1067,16 @@ const JS_RUNNER_SOURCE = `
                 Object.prototype.toString.call(error) === "[object Error]"
                   ? shown(String(error))
                   : message();
-              return cutText(text, ERROR_LENGTH - suffix.length) + suffix;
+              return {
+                error: cutText(text, ERROR_LENGTH - suffix.length) + suffix,
+                ...(showLine ? { errorLine: line } : {}),
+              };
             }
           }
         } catch {
           // Falls back to the message alone.
         }
-        return message();
+        return { error: message() };
       };
       const sanitize = (value) => {
         const normalized = value === undefined ? null : value;
@@ -1366,7 +1385,7 @@ const JS_RUNNER_SOURCE = `
           }
           results.push({ actual: sanitize(actual), timeMs: elapsed ?? performance.now() - started });
         } catch (error) {
-          results.push({ error: candidateError(error), timeMs: elapsed ?? performance.now() - started });
+          results.push({ ...candidateError(error), timeMs: elapsed ?? performance.now() - started });
         }
         const printed = takePrinted();
         if (printed) results[results.length - 1].output = printed;
@@ -1466,6 +1485,16 @@ function runWorker(code, spec) {
       // Only the script's own location is an editor line; an error from eval
       // or new Function reports a line of that source and no file.
       let lineno = event.filename === url ? event.lineno : 0;
+      // The console capture shares a line with the code, so an error thrown
+      // in its columns, a stack overflow under a log call say, names no line
+      // of the code, as candidateError drops such a frame.
+      if (
+        capture &&
+        lineno === capture[0] &&
+        event.colno >= capture[1] &&
+        event.colno <= capture[2]
+      )
+        lineno = 0;
       if (/^SyntaxError\b/.test(message) && lineno > lines) {
         message =
           "SyntaxError: the code ends before a block, string, comment or statement is finished";
@@ -1473,12 +1502,13 @@ function runWorker(code, spec) {
       }
       // An event with no line gives 0, and a throw from the runner's own top
       // level, past the code, names no editor line.
-      const line =
-        showLine && lineno >= 1 && lineno <= lines ? ` (line ${lineno})` : "";
+      const named = showLine && lineno >= 1 && lineno <= lines;
+      const line = named ? ` (line ${lineno})` : "";
       const error = new Error(
         cutText(message, ERROR_LENGTH - line.length) + line,
       );
       error.runnerUnavailable = false;
+      if (named) error.editorLine = lineno;
       reject(error);
     };
     worker.postMessage({ spec, name, lines, showLine, capture });
@@ -1762,16 +1792,18 @@ def _prepare_args(case, spec, arg_types=None):
 
 # How an error reaches the Tests panel. The code is compiled as <candidate>, so its frames are the ones the editor shows; a check of this driver's own, a _HarnessCheck, raises with none and keeps its bare message.
 # The frames are walked through tb_next rather than traceback.extract_tb, which honours a sys.tracebacklimit the code may have set, and a frame with no line to name, as code stripped of its line table has, gives way to its caller.
-# A SyntaxError's own text names the file it parsed, so only its message is kept: its line when that file is the candidate's and the line is a positive int within the code, else the frame that raised it; a frame's line is held to the code too.
+# A SyntaxError's own text names the file it parsed, so only its message is kept. Its line is named only when it came from parsing the candidate's code (parsed) and is a positive int within the code: one the code raises can claim any line, so it is named by the frame that raised it, as a frame's line, held to the code too, since a traceback the code builds can pair one of its frames with any line, names any other error; only a frame of a code object the driver compiled from this run's code counts.
 # The candidate chooses the exception, its class and the function name, and formatting can fail (an int past the digit limit of str, a __str__ that raises, exits or interrupts): that fails only its case, never the run, so every BaseException is caught here.
-# The type's name is read through type's own descriptor, and it, the message and the function name are each copied to a plain str before they are measured or formatted, so neither a metaclass nor a str subclass runs any code; one with no text is named by its type, and a long name cannot crowd the message out of the page's bound.
+# The type's name is read through type's own descriptor, and it and the message are each copied to a plain str before they are measured or formatted, so neither a metaclass nor a str subclass runs any code; a function name comes only from code the driver compiled, a plain str already; one with no text is named by its type, and a long name cannot crowd the message out of the page's bound.
 # An exception object raised in one case and again in a later one keeps its old frames at the end of its traceback, so they are dropped once read and the later case names its own raise; one raised and caught earlier in the same case, or before the cases ran, still names that first raise.
-# Its traceback is read and cleared through BaseException itself so an exception's own __setattr__ or __getattribute__ cannot refuse; an attribute it refuses all the same costs the line, never the run.
+# Its traceback is read and cleared through BaseException itself so an exception's own __setattr__ or __getattribute__ cannot refuse, a SyntaxError's lineno is read only from the parser's own error, since an audit hook the code added fires inside that compile and may raise one whose lineno runs code or claims any line, and a frame is matched by its code object's identity, so none of the candidate's methods runs while the line is found; an audit hook it added still does, on the frame reads, which is why that lookup is caught whole (a trace or profile function it set runs on the driver's calls too, which this does not cover).
 # The candidate's code shares this interpreter and may rebind a builtin (builtins.str = ...), so the formatter reads its own copies, bound before that code runs.
-# Bound once per interpreter: the Pyodide worker runs this driver again for every run, in the globals the last run left, after its code may have rebound a builtin.
+# Bound once per interpreter: the Pyodide worker runs this driver again for every run, in the globals the last run left, after its code may have rebound a builtin; compile among them, since only the driver's own parse may name the line a SyntaxError holds, and exec, which runs the code.
 if "_str" not in globals():
-    _str, _type, _len, _int, _issubclass = str, type, len, int, issubclass
+    _str, _type, _len, _int, _issubclass, _compile, _exec = str, type, len, int, issubclass, compile, exec
     _SyntaxError, _BaseException = SyntaxError, BaseException
+    _IndentationError, _TabError = IndentationError, TabError
+    _CodeType, _id = type((lambda: None).__code__), id
     _BytesIO, _TextIOWrapper = io.BytesIO, io.TextIOWrapper
     _bytes, _max, _memoryview, _getattr = bytes, max, memoryview, getattr
 
@@ -1781,7 +1813,17 @@ def _clip(text, width=${ERROR_NAME_WIDTH}):
 def _line(value, lines):
     return value if _type(value) is _int and 0 < value <= lines else None
 
-def _codetrial_error(exc, lines, limit=${ERROR_LENGTH}):
+# The code objects compiled from this run's code, by identity: Pyodide keeps one interpreter, so a frame of an earlier run's code, from a hook it added, or of code the candidate compiled under the same file name, is no line of this run's editor. Code objects compare by content, so two runs of one source would match; id does not.
+def _codetrial_codes(program):
+    codes, pending = {}, [program]
+    while pending:
+        code = pending.pop()
+        if _id(code) not in codes:
+            codes[_id(code)] = code
+            pending.extend(item for item in code.co_consts if _type(item) is _CodeType)
+    return codes
+
+def _codetrial_error(exc, lines, codes, parsed=False, limit=${ERROR_LENGTH}):
     is_syntax = _issubclass(_type(exc), _SyntaxError)
     kind = _clip(_str.__str__(_type.__dict__["__name__"].__get__(_type(exc))))
     try:
@@ -1789,26 +1831,38 @@ def _codetrial_error(exc, lines, limit=${ERROR_LENGTH}):
         text = message if _type(exc) is _HarnessCheck else f"{kind}: {message}" if message else kind
     except _BaseException:
         text = f"{kind}: <exception str() failed>"
-    where = None
+    where = line = None
+    # CPython audits reading a traceback's frame and a frame's code, so an audit hook the code added runs while the line is found; whatever it raises costs this error its line, never the run.
     try:
-        if is_syntax and exc.filename == "<candidate>" and _line(exc.lineno, lines):
-            where = f"line {exc.lineno}"
+        raised, cls = _BaseException.__traceback__.__get__(exc), _type(exc)
+        # Only the driver's own parse (parsed) of the candidate's code may name the line its error holds. The parser raises from C, so its error carries the driver's frame alone, in one of the classes it raises; one that an audit hook raised inside that compile carries the hook's frame too, and a builtin the code made its entry raises in a case, not the parse: both are the code's, named by a frame. Classes are compared by identity, which no metaclass of the code's can answer.
+        if parsed and raised is not None and raised.tb_next is None and (cls is _SyntaxError or cls is _IndentationError or cls is _TabError):
+            line = _line(exc.lineno, lines)
+            if line:
+                where = f"line {line}"
         if where is None:
-            tb, last = _BaseException.__traceback__.__get__(exc), None
+            tb, last = raised, None
             while tb is not None:
-                if tb.tb_frame.f_code.co_filename == "<candidate>" and _line(tb.tb_lineno, lines):
+                if _id(tb.tb_frame.f_code) in codes and _line(tb.tb_lineno, lines):
                     last = tb
                 tb = tb.tb_next
             if last is not None:
-                name = _clip(_str.__str__(last.tb_frame.f_code.co_name))
-                where = f"line {last.tb_lineno}" if name == "<module>" else f"line {last.tb_lineno}, in {name}"
+                name = _clip(last.tb_frame.f_code.co_name)
+                line = last.tb_lineno
+                where = f"line {line}" if name == "<module>" else f"line {line}, in {name}"
     except _BaseException:
-        where = None
+        where = line = None
     _BaseException.with_traceback(exc, None)
     suffix = f" ({where})" if where else ""
     # A lone surrogate, which the code can put in the message or a name, would reach the page as one through json and make the agent drop the packet; each becomes U+FFFD, as cutText makes it on the page.
     # Done by comparison alone, since a codec lookup reads the builtins the code may have rebound.
-    return "".join("\\ufffd" if "\\ud800" <= c <= "\\udfff" else c for c in text[: limit - _len(suffix)] + suffix)
+    text = "".join("\\ufffd" if "\\ud800" <= c <= "\\udfff" else c for c in text[: limit - _len(suffix)] + suffix)
+    # The line goes beside the text as a field of its own: the message is the candidate's and can read like a location.
+    return text, line
+
+def _codetrial_failure(key, exc, lines, codes, parsed=False):
+    text, line = _codetrial_error(exc, lines, codes, parsed)
+    return {key: text, key + "Line": line} if line else {key: text}
 
 # What an answer prints, as the bytes under the sys.stdout it gets, so what is
 # written to sys.stdout.buffer or its raw is kept too. Closing it does nothing,
@@ -1890,10 +1944,14 @@ def _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed):
     lines = len(user_code.replace("\\r\\n", "\\n").replace("\\r", "\\n").split("\\n"))
     # SystemExit is not an Exception: catch it too, so an answer's sys.exit()
     # fails its own case, or the setup, instead of ending the whole run.
+    # One try for both steps, so what the top level printed is flushed whichever failed; no program means the parse did.
+    program, codes = None, {}
     try:
-        exec(compile(user_code, "<candidate>", "exec"), ns)
+        program = _compile(user_code, "<candidate>", "exec")
+        codes = _codetrial_codes(program)
+        _exec(program, ns)
     except (Exception, SystemExit) as exc:
-        return json.dumps({"setupError": _codetrial_error(exc, lines)})
+        return json.dumps(_codetrial_failure("setupError", exc, lines, codes, parsed=program is None))
     finally:
         # What the top level prints belongs to no case; it goes to the real
         # stdout, cut as a case's is.
@@ -1996,7 +2054,7 @@ def _codetrial_run(user_code, spec_json, real_stdout, own_stdout, printed):
                 actual = repr(actual)
             results.append({"actual": actual, "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
         except (Exception, SystemExit) as exc:
-            results.append({"error": _codetrial_error(exc, lines), "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
+            results.append({**_codetrial_failure("error", exc, lines, codes), "timeMs": elapsed if elapsed is not None else (time.perf_counter() - t0) * 1000})
         _flush_stdout()
         output = printed.getvalue()
         if output:
