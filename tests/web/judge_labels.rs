@@ -216,6 +216,7 @@ fn browser_judges_cover_tricky_cases() {
             "minimum-window-substring",
             "a shorter span lies between longer spans",
         ),
+        ("minimum-window-substring", "reordered markers"),
         (
             "substring-with-concatenation-of-all-words",
             "duplicate words",
