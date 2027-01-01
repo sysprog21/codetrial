@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { read, root } from "./source.js";
+import { read, root, settled } from "./source.js";
 import { browser, browserSuite, it, openPage, waitForText } from "./suite.js";
 
 const helper = join(root, ".claude/skills/codetrial-review/workbench.py");
@@ -1684,12 +1684,7 @@ async function afterPoll(page) {
   );
   await response.finished();
   // The page renders what it received before its next two frames.
-  await page.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      ),
-  );
+  await settled(page);
 }
 const CACHE_FILES = [{ path: "src/cache.rs", additions: 2, deletions: 1 }];
 

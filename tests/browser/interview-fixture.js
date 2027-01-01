@@ -7,6 +7,13 @@ import {
 } from "../../web/avatar/model.js";
 import { serveLiveKit } from "./suite.js";
 
+// Append only to the interview module served by drawing tests. Signal the
+// same readiness as a room join and leave the phase and round checks intact.
+export const DRAWING_READY = `
+board.ready = true;
+exampleBoard.refresh();
+`;
+
 // Real MediaStream tracks with deterministic microphone samples exercise the
 // existing readiness gate without depending on headless audio scheduling.
 // The room transport is fake; reload still discards the whole page state.

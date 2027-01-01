@@ -2,15 +2,22 @@
 
 import assert from "node:assert/strict";
 
-import { DEFAULT_RUNTIME_CONFIG } from "./source.js";
+import {
+  checkDividerRecaptures,
+  DEFAULT_RUNTIME_CONFIG,
+  dividerCaptured,
+  holdDivider,
+  settled,
+} from "./source.js";
 import { browserSuite, it, openPage, gotoInterview } from "./suite.js";
 
 const STORAGE_KEY = "codetrial:testDrawerHeight";
+const TALL_TOOLBAR = "10rem";
 
 browserSuite({ runtimeConfig: DEFAULT_RUNTIME_CONFIG });
 
-async function openInterview(page) {
-  await gotoInterview(page);
+async function openInterview(page, query = "") {
+  await gotoInterview(page, query);
   await page.waitForFunction(
     () => document.querySelector("#test-drawer-resizer").ariaValueNow !== null,
   );
@@ -46,15 +53,33 @@ const layout = (page) =>
     };
   }, STORAGE_KEY);
 
-async function carry(page, dy) {
-  const box = await page.locator("#test-drawer-resizer").boundingBox();
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x, y + dy, { steps: 4 });
-  await page.evaluate(() => new Promise(requestAnimationFrame));
+// Keep the layout change, the final coordinate and both capture checks
+// in one task. An observer could otherwise finish the drag for us.
+async function releaseDrawer(page, clientY, change) {
+  const captured = await page.locator("#test-drawer-resizer").evaluate(
+    (handle, { clientY, change, height }) => {
+      const before = handle.hasPointerCapture(1);
+      if (change === "grow")
+        document.querySelector(".editor-toolbar").style.minHeight = height;
+      if (change === "collapse")
+        document.querySelector("#results-toggle").click();
+      handle.dispatchEvent(
+        new PointerEvent("pointerup", { pointerId: 1, clientY }),
+      );
+      return [before, handle.hasPointerCapture(1)];
+    },
+    { clientY, change, height: TALL_TOOLBAR },
+  );
+  assert.deepEqual(captured, [true, false]);
   await page.mouse.up();
+}
+
+async function checkReopenedDrawer(page, chosen) {
+  const reopened = await layout(page);
+  assert.equal(reopened.resultsHidden, false);
+  assert.equal(reopened.drawer, chosen.drawer);
+  assert.equal(reopened.stored, chosen.stored);
+  await checkDividerRecaptures(page, "#test-drawer-resizer");
 }
 
 it("the test drawer resizes vertically and remembers the chosen height", async (t) => {
@@ -65,7 +90,10 @@ it("the test drawer resizes vertically and remembers the chosen height", async (
   const initial = await layout(page);
   assert.equal(initial.stored, null);
 
-  await carry(page, -48);
+  const { x, y } = await holdDivider(page, "#test-drawer-resizer");
+  await page.mouse.move(x, y - 48, { steps: 4 });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.mouse.up();
   const taller = await layout(page);
   assert.equal(taller.drawer, Math.round(initial.drawer) + 48);
   assert.equal(taller.editor, initial.editor - 48);
@@ -107,9 +135,9 @@ it("the test drawer resizes vertically and remembers the chosen height", async (
   assert.equal(await page.locator("#test-drawer-resizer").isVisible(), true);
   assert.equal(reopened.now, chosen.drawer);
 
-  await page.locator(".editor-toolbar").evaluate((toolbar) => {
-    toolbar.style.minHeight = "10rem";
-  });
+  await page.locator(".editor-toolbar").evaluate((toolbar, height) => {
+    toolbar.style.minHeight = height;
+  }, TALL_TOOLBAR);
   await page.waitForFunction(
     (height) =>
       document.querySelector("#test-drawer").getBoundingClientRect().height <
@@ -157,6 +185,129 @@ it("the test drawer resizes vertically and remembers the chosen height", async (
   const reloaded = await layout(page);
   assert.equal(reloaded.drawer, chosen.drawer);
   assert.equal(reloaded.now, chosen.drawer);
+});
+
+it("closing Example keeps the drawer height while results stay open", async (t) => {
+  const page = await openPage(t, { viewport: { width: 900, height: 800 } });
+  await openInterview(page, "exampleDrawing=1");
+  const example = page.locator("#example-board > summary");
+  await page.click("#results-toggle");
+  await settled(page);
+  const results = await layout(page);
+  assert.equal(results.resultsHidden, false);
+  await example.click();
+  await settled(page);
+  const withDrawing = await layout(page);
+  assert.ok(withDrawing.drawer > results.drawer);
+
+  await example.click();
+  await settled(page);
+  const closed = await layout(page);
+  assert.equal(await page.locator("#example-board[open]").count(), 0);
+  assert.equal(closed.resultsHidden, false);
+  assert.equal(closed.drawer, withDrawing.drawer);
+  assert.equal(closed.editor, withDrawing.editor);
+  assert.equal(closed.now, withDrawing.now);
+
+  // Reopening Example still follows the panel until the user resizes it.
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await settled(page);
+  assert.equal((await layout(page)).drawer, withDrawing.drawer);
+  await example.click();
+  await settled(page);
+  const automatic = await page
+    .locator(".editor-panel")
+    .evaluate((panel) => Math.round(panel.clientHeight * 0.45));
+  assert.ok(automatic > withDrawing.drawer);
+  const reopened = await layout(page);
+  assert.equal(Math.round(reopened.drawer), automatic);
+  assert.equal(reopened.now, automatic);
+});
+
+it("a drawer drag uses the release position after the last move", async (t) => {
+  const page = await openPage(t);
+  await openInterview(page);
+  const initial = await layout(page);
+  const { x, y } = await holdDivider(page, "#test-drawer-resizer");
+  await page.mouse.move(x, y - 10);
+  // Playwright releases at the last move. Send a final coordinate that
+  // arrives on pointerup alone while the handle still holds the pointer.
+  await releaseDrawer(page, y - 30);
+  const released = await layout(page);
+  assert.equal(released.drawer, Math.round(initial.drawer) + 30);
+  assert.equal(released.now, released.drawer);
+  assert.equal(released.stored, String(released.drawer));
+});
+
+it("a taller toolbar lowers the limit of an active drawer drag", async (t) => {
+  const page = await openPage(t);
+  await openInterview(page);
+  const initial = await layout(page);
+  await holdDivider(page, "#test-drawer-resizer");
+  await releaseDrawer(page, 1, "grow");
+  await settled(page);
+  const released = await layout(page);
+  assert.ok(released.max < initial.max);
+  assert.equal(released.drawer, released.max);
+  assert.equal(released.stored, String(released.max));
+});
+
+it("collapsing results ends an active drawer drag", async (t) => {
+  const page = await openPage(t);
+  await openInterview(page);
+  const handle = page.locator("#test-drawer-resizer");
+  await handle.focus();
+  await page.keyboard.press("ArrowUp");
+  const chosen = await layout(page);
+  await page.focus("#results-toggle");
+  const { x, y } = await holdDivider(page, "#test-drawer-resizer");
+  await page.keyboard.press("Enter");
+  await settled(page);
+  assert.equal(await dividerCaptured(handle), false);
+  await page.mouse.move(x, y - 48);
+  await page.mouse.up();
+  assert.equal((await layout(page)).resultsHidden, true);
+  await page.keyboard.press("Enter");
+  await settled(page);
+  await checkReopenedDrawer(page, chosen);
+});
+
+it("closing results releases the divider even when the editor stays at its minimum", async (t) => {
+  const page = await openPage(t, { viewport: { width: 320, height: 640 } });
+  await openInterview(page);
+  await page.locator("#candidate-case > summary").click();
+  const handle = page.locator("#test-drawer-resizer");
+  await handle.press("End");
+  await settled(page);
+  const chosen = await layout(page);
+  assert.equal(chosen.editor, chosen.editorMin);
+  await page.focus("#results-toggle");
+  await handle.scrollIntoViewIfNeeded();
+  const { x, y } = await holdDivider(page, "#test-drawer-resizer");
+  await page.keyboard.press("Enter");
+  await settled(page);
+  assert.equal(await handle.isHidden(), true);
+  assert.equal((await layout(page)).editor, chosen.editor);
+  assert.equal(await dividerCaptured(handle), false);
+  // Reopening the drawer while still pressed must not revive the drag.
+  await page.keyboard.press("Enter");
+  await settled(page);
+  await page.mouse.move(x, y + 48);
+  await page.mouse.up();
+  await checkReopenedDrawer(page, chosen);
+});
+
+it("a release before the hide notification cannot resize the drawer", async (t) => {
+  const page = await openPage(t);
+  await openInterview(page);
+  const handle = page.locator("#test-drawer-resizer");
+  await handle.press("ArrowUp");
+  const chosen = await layout(page);
+  const { y } = await holdDivider(page, "#test-drawer-resizer");
+  await releaseDrawer(page, y - 48, "collapse");
+  const closed = await layout(page);
+  assert.equal(closed.resultsHidden, true);
+  assert.equal(closed.stored, chosen.stored);
 });
 
 it("the horizontal divider supports keys and keeps both panels usable", async (t) => {

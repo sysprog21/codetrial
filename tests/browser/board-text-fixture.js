@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { hasFocus, settled } from "./source.js";
 
 export async function exerciseTextPalmRejection(page, canvas) {
   await canvas.evaluate((node) => {
@@ -244,10 +245,7 @@ export async function exerciseTextDraft(page, canvas, textTool) {
     .first();
   const eraser = surface.locator('#board-eraser, [data-tool="eraser"]');
   assert.equal(await canvas.evaluate((node) => node.tabIndex), -1);
-  assert.equal(
-    await input.evaluate((node) => node === document.activeElement),
-    true,
-  );
+  assert.equal(await input.evaluate(hasFocus), true);
   assert.equal(
     await box
       .getByRole("button", { name: "Black text" })
@@ -348,10 +346,7 @@ export async function exerciseTextDraft(page, canvas, textTool) {
     width: viewport.width - 160,
     height: viewport.height,
   });
-  await page.evaluate(async () => {
-    await new Promise(requestAnimationFrame);
-    await new Promise(requestAnimationFrame);
-  });
+  await settled(page);
   const afterResize = await coordinates();
   for (const key of Object.keys(beforeResize))
     assert.ok(
@@ -411,10 +406,7 @@ export async function exerciseTextDraft(page, canvas, textTool) {
     /Text exceeds the board or input limits/,
   );
   assert.equal(await input.getAttribute("aria-invalid"), "true");
-  assert.equal(
-    await input.evaluate((node) => node === document.activeElement),
-    true,
-  );
+  assert.equal(await input.evaluate(hasFocus), true);
   assert.equal(await canvas.evaluate((node) => node.toDataURL()), blank);
   await input.fill("head");
   assert.equal(await error.textContent(), "");
@@ -443,10 +435,7 @@ export async function exerciseTextDraft(page, canvas, textTool) {
   await input.press("Control+Enter");
   assert.equal(await box.count(), 0);
   assert.notEqual(await canvas.evaluate((node) => node.toDataURL()), blank);
-  assert.equal(
-    await canvas.evaluate((node) => node === document.activeElement),
-    true,
-  );
+  assert.equal(await canvas.evaluate(hasFocus), true);
   await textTool.click();
   await exerciseTextPalmRejection(page, canvas);
   return blank;

@@ -741,14 +741,104 @@ export async function closeSetupCheck(page) {
   );
 }
 
-/// Two frames, so scroll handlers and layout observers have run.
-export function settled(page) {
+/// Let scroll handlers and layout observers run. With a paused clock, pass
+/// the native frame callback saved before installing the clock.
+export function settled(page, frame) {
   return page.evaluate(
-    () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
+    (next = requestAnimationFrame) =>
+      new Promise((done) => next(() => next(done))),
+    frame,
   );
+}
+
+export function dividerCaptured(handle) {
+  return handle.evaluate((node) => node.hasPointerCapture(1));
+}
+
+/// Releasing capture alone can leave a stale drag blocking the next press.
+export async function checkDividerRecaptures(page, selector) {
+  await page.locator(selector).scrollIntoViewIfNeeded();
+  await holdDivider(page, selector);
+  await page.mouse.up();
+}
+
+export async function holdDivider(page, selector) {
+  const handle = page.locator(selector);
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  assert.ok(await dividerCaptured(handle), selector);
+  return { x, y };
+}
+
+export function hasFocus(node) {
+  return node === document.activeElement;
+}
+
+function probeCenter(node) {
+  const box = node.getBoundingClientRect();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  return {
+    x,
+    y,
+    buttonWidth: box.width,
+    buttonHeight: box.height,
+    hit: node.contains(document.elementFromPoint(x, y)),
+  };
+}
+
+export async function hitsCenter(locator) {
+  return (await locator.evaluate(probeCenter)).hit;
+}
+
+/// Probe without scrolling the button into view. Keep the geometry on a miss
+/// for the measurements, and click only a hit at the point we tested.
+export async function actionCenter(page, action, frame) {
+  await settled(page, frame);
+  return page
+    .getByRole("button", { name: action, exact: true })
+    .evaluate(probeCenter);
+}
+
+const EXAMPLE_UNDO = "#example-board [data-action=undo]";
+
+export function canUndo(page) {
+  return page.locator(EXAMPLE_UNDO).isEnabled();
+}
+
+/// Start each click with an empty board. Otherwise one successful Confirm
+/// leaves Undo enabled even if the next label is lost.
+export async function clickTextAction(page, action, { x, y }, context) {
+  assert.equal(await canUndo(page), false, `${context}: Undo before ${action}`);
+  await page.mouse.click(x, y);
+  await page
+    .locator("#example-board .board-text-draft")
+    .waitFor({ state: "hidden" });
+  const confirm = action === "Confirm";
+  assert.equal(
+    await canUndo(page),
+    confirm,
+    `${context}: ${action} ${confirm ? "keeps" : "discards"} the label`,
+  );
+  // A locator click would scroll the toolbar into view between positions.
+  if (confirm)
+    await page.locator(EXAMPLE_UNDO).evaluate((button) => button.click());
+}
+
+export async function checkTextActions(page, context = "drawing") {
+  const targets = {};
+  for (const action of ["Confirm", "Cancel"]) {
+    const target = await actionCenter(page, action);
+    assert.ok(
+      target.hit,
+      `${context}: ${action} must receive a click at its centre`,
+    );
+    targets[action] = target;
+  }
+  return targets;
 }
 
 /// Stops a page's installed fake clock about where it stands. Playwright pauses
