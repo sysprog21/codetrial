@@ -1193,11 +1193,9 @@ test("taking the offline summary releases the room", () => {
 
   assert.match(
     show,
-    /state\.room\?\.disconnect/,
+    /detachRoom\(\)/,
     "the offline report leaves the agent connected",
   );
-  assert.match(show, /state\.room = null/);
-  assert.match(show, /state\.connected = false/);
 });
 
 /// "Skip report and exit": the way out of the report wait that discards the
@@ -1360,6 +1358,7 @@ test("skip waits for agent acknowledgement before disconnecting", async () => {
       },
       topics: { control: "control" },
       skipReportPayload,
+      pendingPublishes: [],
       endSent: Promise.resolve(),
       publish: async () => events.push("publish"),
       stopEndingEscape() {},

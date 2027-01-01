@@ -1459,6 +1459,7 @@ it("leaving waits for the recording to finish before navigating", async (t) => {
       `with (scope) { ${source}\nreturn leaveRoom; }`,
     )({
       state: { phase: "ending" },
+      pendingPublishes: [],
       nodes: {},
       beforeUnloadGuard: { dispose() {} },
       stopEndingClock() {},

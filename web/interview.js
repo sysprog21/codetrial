@@ -2755,7 +2755,7 @@ async function connectLiveKit(connection, preflight, presenting = false) {
             new TextEncoder().encode(JSON.stringify(receipt)),
             { reliable: true, topic: topics.control },
           ),
-        (report, flushed) => receiveReport(room, report, flushed),
+        receiveReport,
       );
     },
   );
@@ -2858,8 +2858,7 @@ async function connectLiveKit(connection, preflight, presenting = false) {
     // the one it lost, so the candidate who ended the interview was left
     // waiting on an overlay for a report that could not arrive.
     if (state.phase === "report_recovery") reportRecovery.finish();
-    state.room = null;
-    dropPendingPublishes();
+    detachRoom({ disconnect: false });
     // A lost input may have been awaiting replacement when this room left.
     if (preserveMicrophone) localRecording.refreshMicrophone();
     if (strict) setAgentStateLabel("Not connected");
@@ -3018,9 +3017,9 @@ async function settleEndedJoin(room, preflight) {
   // the devices before this stream existed, so the tracks stop here and no
   // stream is claimed.
   stopPreflight(preflight);
-  // A report being received holds this room through the handler's closure and
-  // leaves it once its receipt is out, perhaps before the join got here, so the
-  // room is left to it. Only recovery retries through `state.room`.
+  // A report being received leaves this room itself once its receipt is out,
+  // perhaps before the join got here, so the room is left to it. Only recovery
+  // retries through `state.room`.
   if (state.phase !== "report_recovery") return "reporting";
   state.room = room;
   state.connected = true;
@@ -3095,9 +3094,10 @@ let detachSelfView = () => {};
 /// left only once that notice is acknowledged or given up on.
 function abandonStart(preflight, { preserveMicrophone = false, flushed } = {}) {
   const joined = state.room;
-  state.connected = false;
-  state.room = null;
-  dropPendingPublishes();
+  const left = detachRoom({
+    after: flushed,
+    stopTracks: !preserveMicrophone,
+  });
   if (joined) audioPlayback.release(joined);
   releaseStart();
   stopPreflight(preflight, { preserveMicrophone });
@@ -3106,12 +3106,9 @@ function abandonStart(preflight, { preserveMicrophone = false, flushed } = {}) {
     stopIntegrityMonitoring();
   } else stopLocalMedia({ endRecording: false });
   state.interviewerReadiness?.fail();
-  if (!joined) return;
-  const leave = () =>
-    void joined.disconnect?.(!preserveMicrophone)?.catch?.(() => {});
-  if (!flushed) return leave();
+  if (!joined || !flushed) return;
   state.startupCleanupRoom = joined;
-  return flushed.then(leave);
+  return left;
 }
 
 /// Tells the server this start will not join. Fire and forget: the server
@@ -3228,10 +3225,7 @@ const reportRecovery = createReportRecovery({
   // terminal disconnect and the page exit both land here, and a report that
   // waited for a room to render through was a report that was never saved.
   finalize: (raw) => {
-    void receiveReport(
-      state.room,
-      new TextEncoder().encode(JSON.stringify(raw)),
-    );
+    void receiveReport(new TextEncoder().encode(JSON.stringify(raw)));
   },
   keep: (raw) => {
     void saveHistory(sanitizeReport(raw));
@@ -3297,7 +3291,7 @@ window.addEventListener("pagehide", (event) => {
 /// `flushed` settles once the report receipt has had its chance to leave; the
 /// room stays up until then so the agent can stop retransmitting. Recovery's
 /// own finalize has no receipt to wait for.
-async function receiveReport(room, payload, flushed = Promise.resolve()) {
+async function receiveReport(payload, flushed = Promise.resolve()) {
   // A late packet must never restart report handling after Skip.
   if (state.reportSkipped) return;
   // The wait ended when this packet arrived, whatever becomes of it below.
@@ -3365,9 +3359,7 @@ async function receiveReport(room, payload, flushed = Promise.resolve()) {
     renderAttempted = true;
     renderReport();
     rendered = true;
-    void flushed.then(() => room?.disconnect()).catch(() => {});
-    state.room = null;
-    state.connected = false;
+    void detachRoom({ after: flushed });
     // Done navigates away, which would drop a receipt still leaving.
     const [saved] = await Promise.all([saving, flushed]);
     state.reportReceiving = false;
@@ -3393,9 +3385,7 @@ async function receiveReport(room, payload, flushed = Promise.resolve()) {
     // shown, until the candidate pressed something.
     stopAvatar();
     stopLocalMedia();
-    void flushed.then(() => room?.disconnect()).catch(() => {});
-    state.room = null;
-    state.connected = false;
+    void detachRoom({ after: flushed });
     // The interviewer closed this one itself, and the `ended` row for it sits
     // behind the parse that threw, so the replay would just stop. The button
     // has to go with it: `endInterview` returns on any phase but "live", so
@@ -5204,13 +5194,8 @@ function endInterview(reason) {
     state.practiceStartupEnd?.abort();
     state.interviewerReadiness.fail();
     stopLocalMedia();
-    const room = state.room;
-    state.room = null;
-    state.connected = false;
-    if (room) {
-      state.startupCleanupRoom = room;
-      void room.disconnect?.()?.catch?.(() => {});
-    }
+    state.startupCleanupRoom = state.room ?? state.startupCleanupRoom;
+    detachRoom();
   }
   if (strict) updateRunAvailability();
   editorFind.syncLock();
@@ -5333,7 +5318,12 @@ function endInterview(reason) {
     // An end that never left (a full outage queue, a failed drain) leaves no
     // report coming, so the offline summary is offered at once.
     endSent.catch(() => {
-      if (state.phase === "ending" && !state.reportSkipped)
+      if (
+        state.phase === "ending" &&
+        !state.reportSkipped &&
+        !state.reportUnreadable &&
+        !state.reportReceiving
+      )
         nodes.forceReport.hidden = false;
     });
   }
@@ -5479,7 +5469,9 @@ async function leaveRoom(practiceButton = null, destination = null) {
   try {
     beforeUnloadGuard.dispose();
     stopEndingClock();
-    void state.room?.disconnect?.()?.catch?.(() => {});
+    // The page stays when the return is stopped or fails, so what the outage
+    // queue holds is settled here rather than left to the unload.
+    detachRoom();
     stopAvatar();
     stopLocalMedia();
     await localRecording.stop();
@@ -5532,9 +5524,7 @@ async function showReport() {
   // can leave the agent in an interview nobody is attending. Receiving an
   // agent report ends assessment; a local summary cannot do that, and the
   // candidate would otherwise still be paying for a Gemini session.
-  void state.room?.disconnect?.().catch?.(() => {});
-  state.room = null;
-  state.connected = false;
+  detachRoom();
   const passed = state.latestSummary?.passed || 0;
   const total = state.latestSummary?.total || 0;
   // Only the candidate's own turns count as having communicated. Jim's greeting
@@ -5947,12 +5937,23 @@ async function deliverResults(room, payload) {
   }
 }
 
-/// Rejects every packet the outage queue holds, for a room that is gone for
-/// good: nothing will drain it, and a run waiting on one of them would wait
-/// for ever.
-function dropPendingPublishes() {
-  const dropped = pendingPublishes.splice(0, pendingPublishes.length);
-  for (const { reject } of dropped) reject(new Error("room disconnected"));
+/// Leaves a room for good. Its Disconnected handler then ignores the queue, so
+/// every packet still held is rejected here: nothing will drain it, and a run
+/// waiting on one of them would wait for ever.
+///
+/// The room taken here is disconnected at once. `after` is what it still owes,
+/// such as a report receipt, and holds the disconnect until that settles,
+/// either way. `disconnect: false` is for a room LiveKit has already closed.
+/// `stopTracks: false` keeps a microphone the local recording still uses.
+function detachRoom({ after, disconnect = true, stopTracks = true } = {}) {
+  const { room } = state;
+  state.room = null;
+  for (const { reject } of pendingPublishes.splice(0))
+    reject(new Error("room disconnected"));
+  state.connected = false;
+  if (!disconnect) return;
+  const leave = () => void room?.disconnect?.(stopTracks)?.catch?.(() => {});
+  return after ? after.then(leave, leave) : leave();
 }
 
 /// How long End waits for a run's results before sending anyway. The end

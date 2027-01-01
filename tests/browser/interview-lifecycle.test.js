@@ -367,7 +367,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
         mediaStopped += 1;
       },
       releaseStart() {},
-      dropPendingPublishes() {},
+      pendingPublishes: [],
       localRecording: { needsMicrophone: false, stop() {} },
       setBanner: (_source, text) => {
         banner = text;
@@ -389,7 +389,7 @@ test("the actual connection preserves refusal reasons and gates the init deadlin
       console: { warn: (_message, error) => warnings.push(error?.message) },
     };
     const running = runInNewContext(
-      `${functionBody(read("web/replay-feed.js"), "postStartJson").replace("export ", "")}\n}\n${functionBody(page, "abandonStart")}\n}\n${functionBody(page, "connect")}\n}\n(async () => {${tail}\n})()`,
+      `${functionBody(read("web/replay-feed.js"), "postStartJson").replace("export ", "")}\n}\n${functionBody(page, "detachRoom")}\n}\n${functionBody(page, "abandonStart")}\n}\n${functionBody(page, "connect")}\n}\n(async () => {${tail}\n})()`,
       context,
     );
     await new Promise((resolve) => setImmediate(resolve));
@@ -647,6 +647,7 @@ function loadLeaveRoom(target, overrides = {}) {
   return loadInterview(LEAVE_ROOM, {
     globalThis: {},
     reportRecovery: {},
+    pendingPublishes: [],
     beforeUnloadGuard: createBeforeUnloadGuard(target),
     window: target,
     stopEndingClock: () => {},
@@ -683,7 +684,6 @@ test("the Leave button releases the warning before tearing down the session", as
       guard.dispose();
     },
   };
-  let rejectDisconnect = false;
   const state = {
     phase: "ending",
     workStarted: true,
@@ -691,9 +691,7 @@ test("the Leave button releases the warning before tearing down the session", as
     room: {
       disconnect() {
         calls.push("disconnect");
-        return rejectDisconnect
-          ? Promise.reject(new Error("disconnect failed"))
-          : Promise.resolve();
+        return Promise.reject(new Error("disconnect failed"));
       },
     },
   };
@@ -725,17 +723,16 @@ test("the Leave button releases the warning before tearing down the session", as
   assert.equal(endingDetail.textContent, "");
   assert.equal(state.leavingRoom, false);
   assert.ok(calls.every((call) => !call.startsWith("navigate:")));
+  assert.ok(calls.includes("disconnect"));
   assert.equal(beforeUnloadEvent(target).defaultPrevented, true);
   state.reportPersisted = true;
   rejectStop = false;
-  rejectDisconnect = true;
   calls.length = 0;
   await leaveRoom();
 
   assert.deepEqual(calls, [
     "guard-off",
     "stop-clock",
-    "disconnect",
     "stop-avatar",
     "stop-media",
     "navigate:/index.html",
@@ -751,6 +748,35 @@ test("the Leave button releases the warning before tearing down the session", as
   });
   await downloadReport();
   assert.ok(!state.downloadingReport);
+});
+
+test("a return that stays on the page settles the outage queue and leaves once", async () => {
+  const target = new CountingTarget();
+  const stopped = () =>
+    Promise.reject(new DOMException("Stopped", "AbortError"));
+  target.navigation = {
+    navigate: () => ({ committed: stopped(), finished: stopped() }),
+  };
+  const rejected = [];
+  let left = 0;
+  const state = {
+    phase: "ending",
+    workStarted: true,
+    connected: false,
+    room: { disconnect: async () => (left += 1) },
+  };
+  const { leaveRoom } = loadLeaveRoom(target, {
+    state,
+    nodes: { endingLeaveStatus: { textContent: "" } },
+    pendingPublishes: [{ reject: (error) => rejected.push(error.message) }],
+  });
+
+  await leaveRoom();
+  assert.equal(state.leavingRoom, false);
+  assert.deepEqual(rejected, ["room disconnected"]);
+  assert.equal(state.room, null);
+  await leaveRoom();
+  assert.equal(left, 1);
 });
 
 test("a cancelled return stays quiet while a failed one offers a retry", async () => {
@@ -1397,6 +1423,7 @@ test("Practice this stores the selected item and stays on failure", async () => 
       "setTimeout",
       "REQUEST_TIMEOUT_MS",
       "LOBBY_PATH",
+      "pendingPublishes",
       `${leaveRoomSource(source)}\nreturn leaveRoom;`,
     )(
       {
@@ -1423,6 +1450,7 @@ test("Practice this stores the selected item and stays on failure", async () => 
       () => {},
       10_000,
       LOBBY_PATH,
+      [],
     );
     await leaveRoom(button);
     // The report's own problem goes with the item, so the lobby can offer

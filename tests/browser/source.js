@@ -79,6 +79,7 @@ export const LEAVE_ROOM = [
   "warnBeforeUnload",
   "updateBeforeUnloadGuard",
   "restoreRoomDeparture",
+  "detachRoom",
   "leaveRoom",
 ];
 

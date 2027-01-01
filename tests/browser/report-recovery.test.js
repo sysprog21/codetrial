@@ -257,6 +257,7 @@ function pageHarness(phase = "live") {
       "retryReport",
       "editor",
       "ending",
+      "end",
       "forceReport",
       "skipReport",
       "leaveRoom",
@@ -294,6 +295,7 @@ function pageHarness(phase = "live") {
     clearCandidateCaseUndo: () => {},
     stopAvatar: () => events.push("stop-avatar"),
     stopLocalMedia: () => events.push("stop-media"),
+    pendingPublishes: [],
     localRecording: { dispose() {}, stop: async () => {} },
     startEndingClock: () => {},
     stopEndingClock: () => {},
@@ -327,6 +329,7 @@ function pageHarness(phase = "live") {
   );
   const names = [
     "receiveReport",
+    "detachRoom",
     "leaveRoom",
     "updateAgentState",
     "receiveControl",
@@ -359,14 +362,18 @@ const control = (value) => packet(value);
 test("page saves the transient failure on arrival, then once more on leaving", async () => {
   for (const phase of ["live", "ending"]) {
     const page = pageHarness(phase);
-    await page.receiveReport(page.room, packet(raw));
+    await page.receiveReport(packet(raw));
     assert.equal(page.scope.state.phase, "report_recovery");
     assert.ok(page.events.includes("stop-media"));
     assert.equal(saveCount(page), 1);
     assert.equal(page.saves[0].summary, "503");
     assert.equal(page.saves[0].incomplete, true);
     assert.ok(!page.events.includes("disconnect"));
+    let rejected = 0;
+    page.scope.pendingPublishes.push({ reject: () => rejected++ });
     page.leaveRoom();
+    assert.equal(page.scope.pendingPublishes.length, 0);
+    assert.equal(rejected, 1);
     await settle();
     assert.equal(page.scope.state.phase, "report");
     assert.equal(saveCount(page), 2);
@@ -379,13 +386,13 @@ test("page saves the transient failure on arrival, then once more on leaving", a
 
 test("page finalizes a regeneration once, cancelling provisional timers", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   page.advance(30_000);
   assert.equal(page.reportRecovery.retry(), true);
   page.receiveControl(control({ type: "report_retry", status: "accepted" }));
   const final = { incomplete: true, summary: "final outcome" };
-  await page.receiveReport(page.room, packet(final));
-  await page.receiveReport(page.room, packet(final));
+  await page.receiveReport(packet(final));
+  await page.receiveReport(packet(final));
   page.advance(500_000);
   await settle();
   assert.equal(saveCount(page), 2);
@@ -402,7 +409,7 @@ test("page finalizes a regeneration once, cancelling provisional timers", async 
 
 test("page keeps the room for a report held through the rejoin grace", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   page.advance(30_000);
   assert.equal(page.reportRecovery.retry(), true);
   page.receiveControl(control(accepted));
@@ -413,7 +420,6 @@ test("page keeps the room for a report held through the rejoin grace", async () 
   assert.equal(page.scope.state.room, page.room);
   assert.ok(!page.events.includes("disconnect"));
   await page.receiveReport(
-    page.room,
     packet({ incomplete: true, summary: "retained regeneration" }),
   );
   await settle();
@@ -423,7 +429,7 @@ test("page keeps the room for a report held through the rejoin grace", async () 
 
 test("the agent's closing notice finalizes the page through its control topic", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   page.advance(30_000);
   page.reportRecovery.retry();
   page.receiveControl(control({ type: "report_retry", status: "closed" }));
@@ -434,7 +440,7 @@ test("the agent's closing notice finalizes the page through its control topic", 
 
 test("a report packet that parses to null is still delivered", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(null));
+  await page.receiveReport(packet(null));
   assert.equal(page.scope.state.phase, "report");
   assert.ok(page.events.includes("render"));
   assert.equal(saveCount(page), 1);
@@ -442,7 +448,7 @@ test("a report packet that parses to null is still delivered", async () => {
 
 test("a regenerated report that fails to render does not keep the recovery overlay", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   page.advance(30_000);
   page.reportRecovery.retry();
   assert.equal(
@@ -455,7 +461,6 @@ test("a regenerated report that fails to render does not keep the recovery overl
   page.scope.reportRenderFailed = () => page.events.push("render-failed");
   page.scope.console = { warn() {} };
   await page.receiveReport(
-    page.room,
     packet({ incomplete: true, summary: "final outcome" }),
   );
   assert.ok(page.events.includes("render-failed"));
@@ -472,7 +477,6 @@ test("a regenerated report that fails to render does not keep the recovery overl
 test("a refused offer in a live interview writes its end frame once", async () => {
   const page = pageHarness();
   await page.receiveReport(
-    page.room,
     packet({
       ...raw,
       endReason: "time_up",
@@ -487,7 +491,7 @@ test("a refused offer in a live interview writes its end frame once", async () =
 
 test("agent departure at cooldown boundary still finalizes the original failure", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   page.advance(28_000);
   page.updateAgentState();
   page.advance(2000);
@@ -500,7 +504,7 @@ test("agent departure at cooldown boundary still finalizes the original failure"
 
 test("terminal room disconnect finalizes recovery before clearing the room", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   const source = read("web/interview.js");
   const start =
     source.indexOf("room.on(livekit.RoomEvent.Disconnected, () => {") +
@@ -517,7 +521,8 @@ test("terminal room disconnect finalizes recovery before clearing the room", asy
   page.scope.stopPreflight = (media, options) =>
     mediaCleanup.push([media, options]);
   let dropped = 0;
-  page.scope.dropPendingPublishes = () => (dropped += 1);
+  page.scope.detachRoom = page.detachRoom;
+  page.scope.pendingPublishes.push({ reject: () => (dropped += 1) });
   const disconnect = new Function(
     "scope",
     `with(scope) { return () => { ${body} }; }`,
@@ -530,7 +535,8 @@ test("terminal room disconnect finalizes recovery before clearing the room", asy
   ]);
   assert.equal(page.scope.state.room, null);
   assert.equal(page.scope.state.connected, false);
-  assert.equal(dropped, 1, "the disconnect drops the dead room's outage queue");
+  assert.equal(page.scope.pendingPublishes.length, 0);
+  assert.equal(dropped, 1, "recovery and disconnect reject each packet once");
   assert.equal(page.scope.state.phase, "report");
   assert.equal(saveCount(page), 2);
   page.advance(500_000);
@@ -539,7 +545,7 @@ test("terminal room disconnect finalizes recovery before clearing the room", asy
 
 test("a finalization with no room left still renders and saves", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   page.scope.state.room = null;
   page.reportRecovery.finish();
   await settle();
@@ -550,7 +556,7 @@ test("a finalization with no room left still renders and saves", async () => {
 
 test("page exit finalizes once, after the arrival save already landed", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   assert.equal(saveCount(page), 1);
   page.finalizeRecoveryOnPageHide();
   assert.equal(saveCount(page), 2);
@@ -562,7 +568,7 @@ test("page exit finalizes once, after the arrival save already landed", async ()
 
 test("a returning agent cancels failure finalization during delivery grace", async () => {
   const page = pageHarness();
-  await page.receiveReport(page.room, packet(raw));
+  await page.receiveReport(packet(raw));
   page.advance(28_000);
   page.updateAgentState();
   page.updateAgentState();
@@ -576,7 +582,6 @@ test("a returning agent cancels failure finalization during delivery grace", asy
 test("quota recovery waits for the provider cooldown and hides framework hints", async () => {
   const page = pageHarness();
   await page.receiveReport(
-    page.room,
     packet({
       ...raw,
       reportRecovery: { expiresInSeconds: 300, retryAfterSeconds: 60 },
@@ -625,4 +630,134 @@ test("an interviewer leaving after Skip does not reopen the report wait", () => 
     page.scope.nodes.endingDetail.textContent,
     "You can return to the lobby.",
   );
+});
+
+/// The page's `detachRoom` over a room that records how it is left.
+function detachHarness() {
+  const left = [];
+  const rejected = [];
+  const room = (name, disconnect = async () => {}) => ({
+    disconnect(stopTracks) {
+      left.push([name, stopTracks]);
+      return disconnect();
+    },
+  });
+  const state = { room: room("captured"), connected: true };
+  const pendingPublishes = ["edit", "end"].map((name) => ({
+    reject: (error) => rejected.push([name, error.message]),
+  }));
+  const detachRoom = new Function(
+    "state",
+    "pendingPublishes",
+    `${functionBody(read("web/interview.js"), "detachRoom")}\n}\nreturn detachRoom;`,
+  )(state, pendingPublishes);
+  return { detachRoom, state, pendingPublishes, left, rejected, room };
+}
+
+test("detachRoom disconnects only once the receipt settles", async () => {
+  const { detachRoom, left } = detachHarness();
+  const receipt = Promise.withResolvers();
+  const leaving = detachRoom({ after: receipt.promise });
+  await settle();
+  assert.deepEqual(left, [], "the receipt is still leaving");
+  receipt.resolve();
+  await leaving;
+  assert.deepEqual(left, [["captured", true]]);
+});
+
+test("detachRoom still disconnects when the receipt fails", async () => {
+  const { detachRoom, left } = detachHarness();
+  await detachRoom({ after: Promise.reject(new Error("receipt failed")) });
+  assert.deepEqual(left, [["captured", true]]);
+});
+
+test("detachRoom leaves the room it took, not its replacement", async () => {
+  const { detachRoom, state, left, room } = detachHarness();
+  const receipt = Promise.withResolvers();
+  const leaving = detachRoom({ after: receipt.promise });
+  const replacement = room("replacement");
+  state.room = replacement;
+  state.connected = true;
+  receipt.resolve();
+  await leaving;
+  assert.deepEqual(left, [["captured", true]]);
+  assert.equal(state.room, replacement);
+  assert.equal(state.connected, true);
+});
+
+test("detachRoom disconnects once however often the page leaves", async () => {
+  const { detachRoom, left, rejected } = detachHarness();
+  await Promise.all([detachRoom({ after: Promise.resolve() }), detachRoom()]);
+  assert.deepEqual(left, [["captured", true]]);
+  assert.equal(rejected.length, 2);
+});
+
+test("detachRoom rejects the queue without waiting for the receipt", () => {
+  const { detachRoom, state, pendingPublishes, rejected } = detachHarness();
+  void detachRoom({ after: new Promise(() => {}) });
+  assert.deepEqual(rejected, [
+    ["edit", "room disconnected"],
+    ["end", "room disconnected"],
+  ]);
+  assert.equal(pendingPublishes.length, 0);
+  assert.equal(state.room, null);
+  assert.equal(state.connected, false);
+});
+
+test("detachRoom leaves at once unless told otherwise", () => {
+  const { detachRoom, state, left, rejected } = detachHarness();
+  detachRoom();
+  assert.deepEqual(left, [["captured", true]]);
+  assert.equal(rejected.length, 2);
+  assert.equal(state.room, null);
+});
+
+test("detachRoom leaves a room LiveKit has closed alone", async () => {
+  const { detachRoom, state, left, rejected } = detachHarness();
+  detachRoom({ disconnect: false });
+  await settle();
+  assert.deepEqual(left, []);
+  assert.equal(rejected.length, 2);
+  assert.equal(state.room, null);
+});
+
+test("detachRoom can leave the microphone running", () => {
+  const { detachRoom, left } = detachHarness();
+  detachRoom({ stopTracks: false });
+  assert.deepEqual(left, [["captured", false]]);
+});
+
+test("detachRoom absorbs a disconnect that fails", async () => {
+  const { detachRoom, state, left, room } = detachHarness();
+  state.room = room("failing", () => Promise.reject(new Error("closed")));
+  detachRoom();
+  await settle();
+  assert.deepEqual(left, [["failing", true]]);
+});
+
+test("a report keeps its room until the receipt settles, drawn or not", async () => {
+  for (const drawn of [true, false]) {
+    const page = pageHarness();
+    Object.assign(page.scope, {
+      reportRenderFailed: () => page.events.push("render-failed"),
+      console: { warn() {} },
+    });
+    const receipt = Promise.withResolvers();
+    const received = page.receiveReport(
+      drawn ? packet({ summary: "final" }) : new Uint8Array(),
+      receipt.promise,
+    );
+    await settle();
+    assert.equal(page.events.includes("render"), drawn);
+    assert.equal(page.scope.state.room, null);
+    assert.ok(!page.events.includes("disconnect"), `drawn ${drawn}`);
+    receipt.resolve();
+    await received;
+    await settle();
+    assert.equal(
+      page.events.filter((event) => event === "disconnect").length,
+      1,
+      `drawn ${drawn}`,
+    );
+  }
 });
