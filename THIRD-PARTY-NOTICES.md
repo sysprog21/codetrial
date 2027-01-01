@@ -55,7 +55,7 @@ The builds also patch three Rust crates, kept in source form with their licenses
   say what changed
 - `vendor/tauri-plugin-single-instance/`
   ([tauri-plugin-single-instance](https://crates.io/crates/tauri-plugin-single-instance)
-  2.5.5, Apache-2.0 or MIT), used by the desktop app only and moved to zbus 6.10
+  2.5.5, Apache-2.0 or MIT), used by the desktop app only and moved to zbus 6.12
   on Linux; its `README.md` says what changed
 
 The executable compiles in Mozilla's root certificates from
