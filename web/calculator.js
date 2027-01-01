@@ -98,14 +98,14 @@ function tokenize(text) {
   return tokens;
 }
 
-/// A result as the calculator shows it. An integer up to 2^53, which a double
-/// holds exactly, is shown whole, so `2^50` is not rounded; anything else keeps
-/// fifteen significant digits, so `sin(30)` in degrees reads 0.5 and not
-/// 0.49999999999999994.
+/// Show integers up to 2^53 in full. For other results, fifteen significant
+/// digits let `sin(30)` in degrees read 0.5 instead of 0.49999999999999994.
 export function formatResult(value) {
   if (Number.isInteger(value) && Math.abs(value) <= 2 ** 53)
     return String(value);
-  return String(Number(value.toPrecision(15)));
+  // Rounding a magnitude near `Number.MAX_VALUE` to fifteen digits can overflow.
+  const rounded = Number(value.toPrecision(15));
+  return String(Number.isFinite(rounded) ? rounded : value);
 }
 
 /// The value of `text`, an arithmetic expression: numbers, `+ - * / // %`,

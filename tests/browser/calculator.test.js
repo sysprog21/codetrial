@@ -286,7 +286,19 @@ test("a function is called with the arguments it takes", () => {
   });
 });
 
-test("results show twelve significant digits", () => {
+test("rounding a finite result for display cannot turn it into infinity", () => {
+  const largest = "2^1023 * (2 - 2^-52)";
+  assert.equal(formatResult(evaluate(largest)), "1.7976931348623157e+308");
+  assert.equal(
+    formatResult(evaluate(`-(${largest})`)),
+    "-1.7976931348623157e+308",
+  );
+  // Adjacent values on either side of the rounding boundary.
+  assert.equal(formatResult(1.7976931348623151e308), "1.7976931348623151e+308");
+  assert.equal(formatResult(1.797693134862315e308), "1.79769313486231e+308");
+});
+
+test("results show fifteen significant digits unless kept exact", () => {
   assert.equal(formatResult(evaluate("sin(30)", { angle: "deg" })), "0.5");
   assert.equal(formatResult(evaluate("acos(0.5)", { angle: "deg" })), "60");
   assert.equal(formatResult(evaluate("sin(pi / 6)")), "0.5");
