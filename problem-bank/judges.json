@@ -16343,6 +16343,13 @@
           10
         ],
         "expected": 89
+      },
+      {
+        "label": "maximum destination",
+        "input": [
+          45
+        ],
+        "expected": 1836311903
       }
     ],
     "paramNames": [
