@@ -838,6 +838,7 @@ test("a quantified project prose line stays in the items", () => {
       "Built for 2024 hackathon participants",
       "Built in 2024 for 500 users",
       "Used by 300 NTU students",
+      "Used by over 500 Stanford students",
       "Used by 500 GitHub users",
     ]) {
       const { entries } = decomposeResume([
@@ -884,6 +885,7 @@ test("a quantified project prose line stays in the items", () => {
     "Built for 2024 hackathon at MIT",
     "Built for a 2024 hackathon at MIT",
     "Built in 2024 using React and Node",
+    "Designed for the 2024-2025 school year",
     "Built with React, Node.js",
     "Written in Rust",
   ]) {
