@@ -23,7 +23,7 @@ use futures_util::{Stream, StreamExt};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::agent::RuntimeState;
+use crate::agent::{BoardInk, RuntimeState};
 use crate::gemini::GeminiLiveSession;
 use crate::runtime::TOPIC_BOARD_IMAGE;
 
@@ -45,6 +45,16 @@ pub(crate) const MAX_BOARD_BYTES: usize = 512 * 1024;
 /// realtime image per stroke.
 const BOARD_SEND_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Pages whose boards are remembered at once, each one weighing up to
+/// `MAX_BOARD_BYTES`: those held for Gemini, and those it was last shown.
+///
+/// The browser's `MAX_PAGES`, which a board unit test reads from
+/// `web/whiteboard.js` to keep the two equal, so a whiteboard never reaches it.
+/// Only a stream naming pages the browser does not have would, and the oldest
+/// page is then forgotten rather than memory spent on every page number it
+/// names.
+const MAX_BOARD_PAGES: usize = 4;
+
 /// Boards that may be waiting for the room loop at once.
 ///
 /// Small, because each one may weigh `MAX_BOARD_BYTES` and a board is the whole
@@ -55,13 +65,22 @@ const BOARD_QUEUE: usize = 2;
 
 /// Board streams this process reads at once.
 ///
-/// The browser sends one at a time, so two is one more than it ever uses. A
-/// reader holds up to `MAX_BOARD_BYTES` while it drains and then waits for room
-/// in the queue rather than dropping its board, so without a cap a client that
-/// is not the browser could open streams until the agent ran out of memory.
-/// With it, what boards can hold is this many in flight plus `BOARD_QUEUE`
-/// waiting, and a stream past the cap is refused before any of it is read.
-const MAX_BOARD_READERS: usize = 2;
+/// The browser writes one stream at a time, but opens the next as soon as the
+/// last is written, and after a reconnect it sends back to back every held
+/// checkpoint, the held board of every page but the one on screen, and the
+/// board on screen, which replaces the one held of its page. A reader keeps its
+/// permit until the room loop takes its board, so a loop held up by a slow
+/// write leaves that whole burst in flight, and a board refused here is one the
+/// browser counts as sent and never sends again. Hence one reader for each page
+/// and each coding phase.
+///
+/// A reader holds up to `MAX_BOARD_BYTES` while it drains and then waits for
+/// room in the queue rather than dropping its board, so without a cap a client
+/// that is not the browser could open streams until the agent ran out of
+/// memory. With it, what boards can hold is this many in flight plus
+/// `BOARD_QUEUE` waiting, 6 MiB, and a stream past the cap is refused before
+/// any of it is read.
+const MAX_BOARD_READERS: usize = MAX_BOARD_PAGES + crate::agent::REACTO_PHASE_IDS.len();
 
 /// The longest the report waits for boards still on their way when the
 /// interview ends.
@@ -77,32 +96,31 @@ const BOARD_FINAL_WAIT: Duration = Duration::from_secs(2);
 ///
 /// The SDK ends an incoming stream only on its trailer or when the sender
 /// leaves the room, so a writer that never closes would otherwise hold its
-/// reader, and the permit with it, for the rest of the interview; two of them
-/// and every later board is refused. A real board is tens of kilobytes and
-/// arrives in well under a second, so this is generous for a slow link and
-/// still short against an interview.
+/// reader, and the permit with it, for the rest of the interview;
+/// `MAX_BOARD_READERS` of them and every later board is refused. A real board
+/// is tens of kilobytes and arrives in well under a second, so this is generous
+/// for a slow link and still short against an interview.
 const BOARD_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One board as it left the browser.
 pub(in crate::livekit) struct BoardSnapshot {
     bytes: Vec<u8>,
-    /// How many strokes the browser counted on the board it sent. The
-    /// candidate's own claim about their own work, exactly like the editor
-    /// contents, and used the same way: to say how much is there, never to
-    /// decide whether it is any good.
-    strokes: u32,
+    /// The ink the browser counted when it captured this board, used to say
+    /// how much is there, never to decide whether it is any good.
+    ink: BoardInk,
     /// The REACTO phase whose completion caused this snapshot, when it is a
     /// checkpoint rather than the ordinary settled board sent to Jim.
     checkpoint: Option<&'static str>,
     /// The order the browser took this checkpoint in, when it said.
     taken: Option<u32>,
-}
-
-impl BoardSnapshot {
-    /// How many strokes the browser counted on this board.
-    pub(in crate::livekit) fn strokes(&self) -> u32 {
-        self.strokes
-    }
+    /// When the browser captured this board, when it said. A retry keeps the
+    /// number, so this, not the order boards arrive in, tells a board held
+    /// after a failed upload from one drawn since; the readers, up to
+    /// `MAX_BOARD_READERS` at once, can also finish in either order.
+    order: Option<u64>,
+    /// When the candidate last edited the whiteboard before this board was
+    /// captured, when the browser said; see `Board::edited`.
+    edited: Option<u64>,
 }
 
 /// The label of the checkpoint the report reads a restatement on the board
@@ -122,13 +140,40 @@ pub(in crate::livekit) struct ReportBoard {
     pub(in crate::livekit) bytes: Vec<u8>,
 }
 
-/// The latest board, and when one last went out.
+/// The latest board, the boards of other pages still owed, and when one last
+/// went out.
 pub(in crate::livekit) struct Board {
     latest: Option<Vec<u8>>,
+    /// The whiteboard page `latest` shows, so a board of another page is told
+    /// apart from a change to this one.
+    latest_page: Option<u32>,
+    /// The newest `order` taken in, which a board with none leaves as it was.
+    /// A board captured before it that arrives after it is not the board as it
+    /// is now; see `record`.
+    latest_order: Option<u64>,
+    /// The newest `edited` counted as new work. A board captured later carries
+    /// every edit one captured earlier does, and a page switch is no edit, so a
+    /// board whose `edited` is above this shows an edit no board taken in
+    /// counted, whatever page it shows and whenever it arrives; a retry keeps
+    /// the one it was captured with. A checkpoint kept only for the report
+    /// leaves it, so the ordinary board sent beside it still counts.
+    edited: Option<u64>,
+    /// What is kept of each page beside `latest`, the page touched last at the
+    /// back. Held boards go out in this order, the page left first at the
+    /// front. Past `MAX_BOARD_PAGES` the page touched longest ago is forgotten
+    /// whole, so its newest capture, its held board and the board Gemini was
+    /// shown of it cannot outlive one another.
+    pages: Vec<PageBoards>,
+    /// The strokes the browser counted on the board `keep` took in last, which
+    /// a task room's `read_board` reports.
+    kept_strokes: u32,
     example: bool,
-    /// Whether `latest` is newer than the last board Gemini was shown. Set by
-    /// every board that arrives and cleared by every send, so a board the
-    /// interval held back is still owed and goes out once it lapses.
+    /// Whether `latest` is owed to Gemini as the last board it has. Set by
+    /// every board that arrives, by `send_held`, after which a board of
+    /// another page is the last Gemini has, and by a session with no
+    /// resumption, which has none; cleared by every send of `latest`,
+    /// so a board the interval held back is still owed and goes out once it
+    /// lapses.
     unsent: bool,
     /// At most one image per coding phase. Kept beside the socket rather than
     /// in `RuntimeState` for the same reason as `latest`: these JPEGs are not
@@ -145,8 +190,54 @@ pub(in crate::livekit) struct Board {
     readers: Arc<Semaphore>,
 }
 
+/// What `Board` keeps of one whiteboard page beside the board on screen.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PageBoards {
+    page: u32,
+    /// The `order` of the newest board taken in of the page, so a late board
+    /// does not replace a newer one of it.
+    newest: Option<u64>,
+    /// The newest board of the page, left before Gemini saw it. Apart from
+    /// `latest`, so `read_board` still answers with the page on screen; see
+    /// `hold`.
+    held: Option<Vec<u8>>,
+    /// The last board Gemini was shown of the page, so a page left with the
+    /// board Gemini already has of it is not held to be shown it again.
+    seen: Option<Vec<u8>>,
+}
+
 impl Board {
-    pub(in crate::livekit) fn recovery_image(&self) -> Option<Vec<u8>> {
+    /// Starts a Gemini session that has no resumption, and returns the board it
+    /// is shown: the page on screen. Such a session has seen nothing the old
+    /// one was shown, so what `seen` holds is forgotten, and every other page
+    /// the old session was shown is held for this one, ahead of the pages
+    /// already held, since it was left before their boards were drawn; the page
+    /// on screen goes out again after them. Otherwise a page the candidate
+    /// never goes back to is one the interviewer is told holds ink and never
+    /// sees. Those pages move to the front, as touched before the others, so
+    /// they are also the first forgotten past `MAX_BOARD_PAGES`. The page on
+    /// screen is owed until `recovered_image` says this one got it, so a
+    /// failed write leaves it for the next send.
+    pub(in crate::livekit) fn image_for_new_session(&mut self) -> Option<Vec<u8>> {
+        let latest_page = self.latest_page;
+        let (again, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pages)
+            .into_iter()
+            .map(|mut entry| {
+                let shown = entry.seen.take();
+                let again =
+                    shown.is_some() && entry.held.is_none() && Some(entry.page) != latest_page;
+                if again {
+                    entry.held = shown;
+                }
+                (again, entry)
+            })
+            .partition(|(again, _)| *again);
+        self.pages = again
+            .into_iter()
+            .chain(others)
+            .map(|(_, entry)| entry)
+            .collect();
+        self.unsent = self.latest.is_some();
         self.latest.clone()
     }
 
@@ -159,6 +250,7 @@ impl Board {
         self.last_sent = Some(at);
         if self.latest.as_deref() == Some(bytes) {
             self.unsent = false;
+            self.saw(self.latest_page.unwrap_or(0), bytes.to_vec());
         }
     }
 
@@ -166,6 +258,11 @@ impl Board {
         let (tx, rx) = channel(BOARD_QUEUE);
         Self {
             latest: None,
+            latest_page: None,
+            latest_order: None,
+            edited: None,
+            pages: Vec::new(),
+            kept_strokes: 0,
             example: false,
             unsent: false,
             checkpoints: Vec::new(),
@@ -253,7 +350,7 @@ impl Board {
     /// upload failed and went out after a later one.
     ///
     /// First among those that arrived is not first taken: an Example image
-    /// still held when the interview ends, or ignored while both readers were
+    /// still held when the interview ends, or ignored while every reader was
     /// busy, leaves a Repeat taken second at the front. So a Repeat image goes
     /// to the report as the Repeat checkpoint only when it was taken first, and
     /// otherwise under `UNPLACED_REPEAT`, which no rule credits. A label rather
@@ -318,13 +415,16 @@ fn claim_reader<R>(topic: &str, take: impl FnOnce() -> Option<R>) -> Option<Opti
 /// Whether a stream that just opened is a board this interview wants.
 ///
 /// Coding interviews use the same bounded stream for auxiliary example
-/// drawings. Identity and byte limits apply to both surfaces.
+/// drawings. Identity and byte limits apply to both surfaces, and so does the
+/// page `ink_from_attributes` read: a board naming one past the pages a
+/// whiteboard has would make `Board::touch` forget a page drawn on.
 pub(in crate::livekit) fn board_stream_refusal(
     mode: crate::agent::InterviewMode,
     enabled: bool,
     sender: &str,
     candidate_identity: &str,
     declared_length: Option<u64>,
+    page: u32,
 ) -> Option<&'static str> {
     if !mode.is_whiteboard() && !enabled {
         return Some("example drawing is disabled");
@@ -335,22 +435,41 @@ pub(in crate::livekit) fn board_stream_refusal(
     if declared_length.is_some_and(|length| length > MAX_BOARD_BYTES as u64) {
         return Some("declared larger than a board may be");
     }
+    if !usize::try_from(page).is_ok_and(|page| page < MAX_BOARD_PAGES) {
+        return Some("names a page the whiteboard does not have");
+    }
     None
 }
 
-/// How many strokes the browser says the board it sent carries.
+/// The ink the browser says the board it sent carries: the strokes on the page
+/// the image shows, the strokes on the pages it does not, and that page. The
+/// browser leaves the last two out at zero, and so from every board that has a
+/// single page.
 ///
 /// The attributes are the only part of the header this reads, and they are
 /// strings on the wire, so the parse is where a browser and an agent can come
 /// to disagree; `tests/fixtures/board-stream.json` is the browser's own output
-/// and this is tested against it. Anything missing or unparseable is zero
+/// and this is tested against it. A count missing or unparseable is zero
 /// rather than an error: the picture is the message, and a board is still worth
-/// showing when the count beside it did not survive.
-pub(in crate::livekit) fn strokes_from_attributes(attributes: &HashMap<String, String>) -> u32 {
-    attributes
-        .get("strokes")
-        .and_then(|strokes| strokes.parse::<u32>().ok())
-        .unwrap_or(0)
+/// showing when the count beside it did not survive. A page is which board the
+/// image is, not a count: a missing one is page 0, as the browser leaves it,
+/// and one that does not parse, like one past the pages a whiteboard has,
+/// is a page `board_stream_refusal` turns away, as the replay's `replayPage`
+/// refuses it.
+pub(in crate::livekit) fn ink_from_attributes(attributes: &HashMap<String, String>) -> BoardInk {
+    let count = |key: &str| {
+        attributes
+            .get(key)
+            .and_then(|count| count.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    BoardInk {
+        strokes: count("strokes"),
+        other_strokes: count("other_strokes"),
+        page: attributes
+            .get("page")
+            .map_or(0, |page| page.parse().unwrap_or(u32::MAX)),
+    }
 }
 
 /// A browser-provided phase id, reduced to the six values a whiteboard report
@@ -371,15 +490,42 @@ pub(in crate::livekit) fn checkpoint_from_attributes(
     }
 }
 
-/// The order the browser says it took a checkpoint in, counted from one. Like
-/// the stroke count it is the candidate's own page speaking, and it only orders
-/// images the page already chose to send; anything missing, zero or unparseable
-/// is no order, and that checkpoint keeps its place of arrival.
-fn taken_from_attributes(attributes: &HashMap<String, String>) -> Option<u32> {
+/// An order the browser put on what it sent, under `key`: `taken`, the order
+/// it took a checkpoint in, counted from one, or `captured`, when it captured a
+/// board, in milliseconds (see `nextBoardCapture` in `web/lib.js`). Like the
+/// stroke counts it is the candidate's own page speaking, and it only orders
+/// images the page already chose to send; anything missing, zero or
+/// unparseable is no order, so a checkpoint keeps its place of arrival and a
+/// board is older than no other.
+fn order_from_attributes(attributes: &HashMap<String, String>, key: &str) -> Option<u64> {
     attributes
-        .get("taken")
-        .and_then(|taken| taken.parse::<u32>().ok())
-        .filter(|taken| *taken > 0)
+        .get(key)
+        .and_then(|order| order.parse::<u64>().ok())
+        .filter(|order| *order > 0)
+}
+
+/// The `taken` order of a checkpoint, which the checkpoints keep as a `u32`;
+/// one too large for that is no order either.
+fn taken_from_attributes(attributes: &HashMap<String, String>) -> Option<u32> {
+    order_from_attributes(attributes, "taken").and_then(|taken| u32::try_from(taken).ok())
+}
+
+/// The `captured` order of a board. A function of its own rather than the key
+/// at the stream handler, which no test reaches, so the key stays tested.
+fn captured_from_attributes(attributes: &HashMap<String, String>) -> Option<u64> {
+    order_from_attributes(attributes, "captured")
+}
+
+/// The `edited` of a whiteboard board: when the candidate last edited it, in
+/// the milliseconds `captured` counts in, so a reload does not start it over.
+fn edited_from_attributes(attributes: &HashMap<String, String>) -> Option<u64> {
+    order_from_attributes(attributes, "edited")
+}
+
+/// Whether a board captured at `order` was captured before one at `than`;
+/// either without a number is older than nothing.
+fn older(order: Option<u64>, than: Option<u64>) -> bool {
+    order.zip(than).is_some_and(|(order, than)| order < than)
 }
 
 /// Reads one board off the wire and hands it to the room loop.
@@ -396,8 +542,10 @@ fn taken_from_attributes(attributes: &HashMap<String, String>) -> Option<u32> {
 /// this worth a test.
 async fn drain<C, E>(
     chunks: impl Stream<Item = Result<C, E>> + Unpin,
-    strokes: u32,
+    ink: BoardInk,
     checkpoint: Option<(&'static str, Option<u32>)>,
+    order: Option<u64>,
+    edited: Option<u64>,
     tx: Sender<BoardSnapshot>,
 ) where
     C: AsRef<[u8]>,
@@ -416,18 +564,19 @@ async fn drain<C, E>(
     };
     let snapshot = BoardSnapshot {
         bytes,
-        strokes,
+        ink,
         checkpoint: checkpoint.map(|(label, _)| label),
         taken: checkpoint.and_then(|(_, taken)| taken),
+        order,
+        edited,
     };
 
     // Every board waits for room rather than being dropped. Dropping the one
     // that found the queue full threw away the newest and kept the older ones,
     // and a candidate who then stopped drawing left the interviewer on a stale
-    // board for good. Waiting keeps them in the order they were read, so the
-    // newest is the last the loop records. What it costs is bounded by
-    // `MAX_BOARD_READERS`, and the room loop stays free because this is the
-    // spawned drain task.
+    // board for good. Two readers can still finish out of order, which `order`
+    // lets `record` tell. What it costs is bounded by `MAX_BOARD_READERS`, and
+    // the room loop stays free because this is the spawned drain task.
     let _ = tx.send(snapshot).await;
 }
 
@@ -468,43 +617,88 @@ where
 /// The counts land in the interview state whether or not the image ever reaches
 /// the socket, because they are what the candidate drew.
 ///
-/// A checkpoint taken before one already kept arrived late, its upload held
-/// after a failure: it takes its place among the checkpoints, and its strokes
-/// still count as drawn, but nothing else, since the board and counts after it
-/// are already here, and as the newest board it would show the interviewer, and
-/// the report as its final board, a drawing the candidate has moved past. Only
-/// a later checkpoint tells: an ordinary board carries no number, so a
-/// checkpoint retried after one is the newest until the board the page sends
-/// behind it arrives, a known limit. A checkpoint whose phase is already kept
-/// is not filed again, but is still the newest board, since it can be the only
-/// upload carrying a stroke drawn since; see `file_checkpoint`.
+/// A checkpoint takes its place among the checkpoints whenever it arrives, and
+/// a checkpoint whose phase is already kept is not filed again; see
+/// `file_checkpoint`. Whether it is also the newest board is its capture's to
+/// say, as for any board: the number it was taken with restarts at one when the
+/// page reloads, so it decides only for a checkpoint that carries no capture,
+/// which is late when taken before one already kept.
+///
+/// A board captured before the newest one taken in is late, whether its
+/// upload was held and retried or its reader finished after the newer one's:
+/// a retry opens a new stream, so only the capture number the browser sends
+/// tells it from a board drawn since. A late board still counts as drawn, and
+/// is held as its page's board when it is the newest capture of a page left,
+/// since a checkpoint whose upload the browser saw succeed can be the only
+/// capture of that page's last drawing; but it is not the board on screen, and
+/// the page and counts stay those of the newer board. Taking it in as the
+/// newest would put the page left back on screen for `read_board` until the
+/// candidate sent another board. Nor is a late board new work: the newer
+/// board taken in was captured after it, with every edit it shows, and counted
+/// them; see `Board::edited`.
+///
+/// Returns whether the board is new work: the hint ladder and the
+/// completed-coding idle count both read it, so a switch alone restarts
+/// neither. A whiteboard's board says so by its `edited`, which a page switch
+/// leaves as it was, whatever page it shows and whenever it arrives. A board
+/// that carries none, as the Example drawing's does not, is new work when the
+/// newest board differs from the one before it on the same page.
 pub(in crate::livekit) fn record(
     board: &mut Board,
     state: &mut RuntimeState,
     snapshot: BoardSnapshot,
 ) -> bool {
     board.example = !state.interview_mode.is_whiteboard();
-    let strokes = snapshot.strokes;
-    if file_checkpoint(board, &snapshot) {
-        // Not the newest board, but drawn on all the same: a later board may be
-        // a cleared one, and the evidence that something was drawn is kept.
-        state.board_drawn |= strokes >= crate::agent::MIN_BOARD_STROKES;
+
+    // Every page's ink, since work spread over pages is still work drawn, and a
+    // late board or a report-only checkpoint is still drawn on.
+    state.board_drawn |= snapshot.ink.total() >= crate::agent::MIN_BOARD_STROKES;
+
+    // A checkpoint taken while another page holds ink shows every page with
+    // ink, not the page on screen (`checkpointBoard` in web/interview.js), so
+    // it is kept for the report alone: shown to the interviewer or answering
+    // `read_board`, it would be pages not on screen, and against the board
+    // before it, a change the candidate never made. The browser sends the page
+    // on screen as an ordinary board after the steps it records together.
+    if snapshot.checkpoint.is_some() && snapshot.ink.other_strokes > 0 {
+        file_checkpoint(board, &snapshot);
+        return false;
+    }
+    let filed_late = file_checkpoint(board, &snapshot);
+    if older(snapshot.order, board.latest_order) || (filed_late && snapshot.order.is_none()) {
+        // Not the newest board, but drawn on all the same, as counted above: a
+        // later board may be a cleared one.
+        board.late(snapshot.ink.page, snapshot.order, snapshot.bytes);
         return false;
     }
     let changed = board.latest.as_deref() != Some(snapshot.bytes.as_slice());
+
+    // Without `edited`, a board of another page is a switch, not work: going
+    // back to a drawn page would otherwise count as acting on a hint.
+    let same_page = board
+        .latest_page
+        .is_none_or(|page| page == snapshot.ink.page);
+    let revised = match snapshot.edited {
+        Some(edited) => board.count_edit(edited),
+        None => changed && same_page,
+    };
     state.board_snapshots = state.board_snapshots.saturating_add(1);
     let revisions = &mut state.hint_attempt.board_revisions;
-    *revisions = revisions.saturating_add(u32::from(changed));
-    state.board_strokes = snapshot.strokes;
-    state.board_drawn |= snapshot.strokes >= crate::agent::MIN_BOARD_STROKES;
+    *revisions = revisions.saturating_add(u32::from(revised));
+    state.board_ink = snapshot.ink;
     state.last_board_at_ms = Some(crate::agent::elapsed_ms(state));
+
+    board.latest_order = snapshot.order.or(board.latest_order);
+    if let Some(order) = snapshot.order {
+        board.touch(snapshot.ink.page, |entry| entry.newest = Some(order));
+    }
 
     // Held whether or not it can go out yet, so a board that is too soon to
     // send is still the one `read_board` answers with. Dropping it here would
     // mean asking for the board during a busy stretch of drawing returns the
     // one before it.
-    board.keep(snapshot);
-    changed
+    board.hold(snapshot.ink.page, snapshot.bytes);
+    revised
 }
 
 /// Keeps a checkpoint among the others, in the order the browser took them, and
@@ -512,9 +706,10 @@ pub(in crate::livekit) fn record(
 /// newest board. A phase already kept is not filed again.
 ///
 /// Ordered by when each was taken, not by when it arrived: one whose upload
-/// failed is held and sent after a later one, and the readers that drain two
-/// streams at once can finish out of order. The sort is stable, so checkpoints
-/// that carry no order keep the one they arrived in, behind those that do.
+/// failed is held and sent after a later one, and the readers, up to
+/// `MAX_BOARD_READERS` at once, can finish out of order. The sort is stable, so
+/// checkpoints that carry no order keep the one they arrived in, behind those
+/// that do.
 ///
 /// The first image of a phase is the one kept, with its number. A page takes
 /// each phase once and sends it again only as a retry of that held capture, so
@@ -579,12 +774,15 @@ impl Board {
         let Some(reader) = claimed else {
             return true;
         };
+        let attributes = reader.info().attributes();
+        let ink = ink_from_attributes(&attributes);
         if let Some(refusal) = board_stream_refusal(
             mode,
             enabled,
             &participant_identity.0,
             candidate_identity,
             reader.info().total_length,
+            ink.page,
         ) {
             eprintln!("ignoring a board stream: {refusal}");
             return true;
@@ -593,27 +791,167 @@ impl Board {
             eprintln!("ignoring a board stream: {MAX_BOARD_READERS} are already being read");
             return true;
         };
-        let attributes = reader.info().attributes();
-        let strokes = strokes_from_attributes(&attributes);
         let checkpoint = checkpoint_from_attributes(&attributes)
             .map(|label| (label, taken_from_attributes(&attributes)));
+        let captured = captured_from_attributes(&attributes);
+        let edited = edited_from_attributes(&attributes);
         let tx = self.sender();
         tokio::spawn(async move {
-            drain(reader, strokes, checkpoint, tx).await;
+            drain(reader, ink, checkpoint, captured, edited, tx).await;
             drop(permit);
         });
         true
     }
 
-    /// Makes `snapshot` the board `read_board` and the next send will show. All
-    /// a room with no interview state to count boards in does with one.
+    /// Takes `snapshot` in as a task room's board, with its strokes, unless it
+    /// was captured before the board kept: a task room's readers can finish
+    /// out of order as an interview's do, and a drawing the learner then
+    /// cleared must not come back, picture or strokes, once both have arrived.
+    /// The same picture captured again is still taken in, as an interview's is.
     pub(in crate::livekit) fn keep(&mut self, snapshot: BoardSnapshot) {
-        self.latest = Some(snapshot.bytes);
+        if older(snapshot.order, self.latest_order) {
+            return;
+        }
+        self.latest_order = snapshot.order.or(self.latest_order);
+        self.kept_strokes = snapshot.ink.strokes;
+        self.hold(snapshot.ink.page, snapshot.bytes);
+    }
+
+    /// The strokes the browser counted on the board `keep` took in last.
+    pub(in crate::livekit) fn kept_strokes(&self) -> u32 {
+        self.kept_strokes
+    }
+
+    /// Makes `bytes`, a board of `page`, the board `read_board` and the next
+    /// send of the page on screen will show.
+    ///
+    /// A board of another page leaves the page before it, and that page's
+    /// board, unless it is the one Gemini was last shown of that page, is held
+    /// to go out ahead of this one rather than replaced: it can carry the last
+    /// stroke drawn there. Held boards go out in the order their pages were
+    /// left, and a page moved back to is no longer held, since its board is now
+    /// the one on screen.
+    fn hold(&mut self, page: u32, bytes: Vec<u8>) {
+        if let Some(entry) = self.page_mut(page) {
+            entry.held = None;
+        }
+        if let Some(left) = self.latest_page.replace(page).filter(|left| *left != page)
+            && let Some(board) = self.latest.take()
+            && self.seen_of(left) != Some(board.as_slice())
+        {
+            self.touch(left, |entry| entry.held = Some(board));
+        }
+        self.latest = Some(bytes);
         self.unsent = true;
     }
 
-    /// Shows Gemini the newest board if it has not seen it and the interval
-    /// allows.
+    /// Whether the newest board, whose `edited` is `edited`, shows an edit no
+    /// board taken in has counted, which then counts; see `Board::edited`.
+    fn count_edit(&mut self, edited: u64) -> bool {
+        let new = self.edited.is_none_or(|highest| edited > highest);
+        if new {
+            self.edited = Some(edited);
+        }
+        new
+    }
+
+    /// Keeps `bytes`, a late board of `page`, as the board held of its page
+    /// when it is the newest of a page left, and drops it otherwise: the page
+    /// on screen goes out as it is now. The newest of a page left that is the
+    /// board Gemini was already shown of it is not held, and clears any older
+    /// board held of that page, which a stroke drawn and undone before the
+    /// switch otherwise leaves for Gemini to be shown.
+    ///
+    /// Older means captured earlier, as in `record`: a board no older than the
+    /// newest of its page is that page's newest, so a checkpoint retried after
+    /// a board drawn since on its page does not replace that board.
+    ///
+    /// Held among the others by when it was captured rather than at the back,
+    /// so the held boards still go out in the order their pages were left: a
+    /// page is held when the board of the next page arrives, which was
+    /// captured after every board of the page left.
+    fn late(&mut self, page: u32, order: Option<u64>, bytes: Vec<u8>) {
+        let newer = self
+            .page(page)
+            .and_then(|entry| entry.newest)
+            .is_some_and(|newest| older(order, Some(newest)));
+        if newer || self.latest_page == Some(page) {
+            return;
+        }
+        let shown = self.seen_of(page) == Some(bytes.as_slice());
+        self.touch(page, |entry| {
+            entry.newest = order.or(entry.newest);
+            entry.held = (!shown).then_some(bytes);
+        });
+        if !shown {
+            self.sort_held();
+        }
+    }
+
+    /// Puts the held boards in the order they were captured in, among the
+    /// pages kept, leaving each page that holds none where it is.
+    fn sort_held(&mut self) {
+        let slots = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.held.is_some())
+            .map(|(slot, _)| slot)
+            .collect::<Vec<_>>();
+        let mut held = slots
+            .iter()
+            .filter_map(|slot| self.pages.get_mut(*slot).map(std::mem::take))
+            .collect::<Vec<_>>();
+        held.sort_by_key(|entry| entry.newest);
+        for (slot, entry) in slots.into_iter().zip(held) {
+            if let Some(place) = self.pages.get_mut(slot) {
+                *place = entry;
+            }
+        }
+    }
+
+    /// What is kept of `page`, if anything is.
+    fn page(&self, page: u32) -> Option<&PageBoards> {
+        self.pages.iter().find(|entry| entry.page == page)
+    }
+
+    /// Changes what is kept of `page`, if anything is, where it is: unlike
+    /// `touch`, it leaves the order the held boards go out in.
+    fn page_mut(&mut self, page: u32) -> Option<&mut PageBoards> {
+        self.pages.iter_mut().find(|entry| entry.page == page)
+    }
+
+    /// Changes what is kept of `page`, which becomes the page touched last,
+    /// and forgets the page touched longest ago past `MAX_BOARD_PAGES`.
+    fn touch(&mut self, page: u32, change: impl FnOnce(&mut PageBoards)) {
+        let mut entry = match self.pages.iter().position(|entry| entry.page == page) {
+            Some(slot) => self.pages.remove(slot),
+            None => PageBoards {
+                page,
+                ..PageBoards::default()
+            },
+        };
+        change(&mut entry);
+        self.pages.push(entry);
+        if self.pages.len() > MAX_BOARD_PAGES {
+            self.pages.remove(0);
+        }
+    }
+
+    /// The board Gemini was last shown of `page`.
+    fn seen_of(&self, page: u32) -> Option<&[u8]> {
+        self.page(page).and_then(|entry| entry.seen.as_deref())
+    }
+
+    /// Notes that Gemini has been shown `bytes` of `page`.
+    fn saw(&mut self, page: u32, bytes: Vec<u8>) {
+        self.touch(page, |entry| entry.seen = Some(bytes));
+    }
+
+    /// Shows Gemini the oldest board held of a page left, or else the newest
+    /// board of the page on screen if it has not seen it, when the interval
+    /// allows: at most one board a second, on a board's arrival or a watch
+    /// tick, with the page on screen last.
     ///
     /// Called for every board that arrives and on every watch tick. The tick is
     /// what makes a board the interval held back go out once it lapses, rather
@@ -624,10 +962,49 @@ impl Board {
         gemini: &mut GeminiLiveSession,
         now: Instant,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if self.example || !self.unsent || too_soon(self.last_sent, now) {
+        if self.example || too_soon(self.last_sent, now) {
+            return Ok(());
+        }
+        if self.pages.iter().any(|entry| entry.held.is_some()) {
+            return self.send_held(gemini, now).await;
+        }
+        if !self.unsent {
             return Ok(());
         }
         self.send(gemini, now).await
+    }
+
+    /// Shows Gemini the oldest board held of a page left, after which the page
+    /// on screen is owed again, even one `read_board` just showed, so it is
+    /// the last image Gemini has. A failed write puts the held board back where
+    /// it was, still the first to go out and still owed, as `send` leaves the
+    /// board on screen; moving its page would change which page `touch`
+    /// forgets first.
+    async fn send_held(
+        &mut self,
+        gemini: &mut GeminiLiveSession,
+        now: Instant,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some((page, bytes)) = self
+            .pages
+            .iter_mut()
+            .find_map(|entry| Some((entry.page, entry.held.take()?)))
+        else {
+            return Ok(());
+        };
+        self.last_sent = Some(now);
+        if let Err(error) = gemini
+            .send_video_frame(&bytes, crate::gemini::GEMINI_IMAGE_MIME_TYPE)
+            .await
+        {
+            if let Some(entry) = self.page_mut(page) {
+                entry.held = Some(bytes);
+            }
+            return Err(error);
+        }
+        self.saw(page, bytes);
+        self.unsent = self.latest.is_some();
+        Ok(())
     }
 
     /// Puts the board the interviewer already has in front of it again, for
@@ -665,6 +1042,14 @@ impl Board {
         // the one before it; `last_sent` is set either way, which spaces those
         // tries out.
         self.unsent = false;
+
+        // A board Gemini already has of its page, as a repeated `read_board`
+        // sends, is not copied into `seen` again.
+        let page = self.latest_page.unwrap_or(0);
+        let shown = (self.seen_of(page) != Some(bytes.as_slice())).then(|| bytes.clone());
+        if let Some(shown) = shown {
+            self.saw(page, shown);
+        }
         Ok(())
     }
 

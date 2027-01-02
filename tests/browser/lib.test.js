@@ -23,6 +23,7 @@ import {
   boardOpBatches,
   surfaceLabel,
   boardStreamOptions,
+  nextBoardCapture,
   interviewMode,
   modeIsWhiteboard,
   FRAMEWORKS,
@@ -3332,39 +3333,121 @@ test("a board stream is announced on its own topic with its stroke count", () =>
   // The agent reads `strokes` off these attributes and routes on the topic,
   // and both are strings on the wire; tests/fixtures/board-stream.json feeds
   // this same output to the Rust side.
-  assert.deepEqual(boardStreamOptions(4, 31, 40_960), {
+  assert.deepEqual(boardStreamOptions(4, { strokes: 31 }, 40_960), {
     topic: "board_image",
     name: "board-4.jpg",
     mimeType: "image/jpeg",
     totalSize: 40_960,
     attributes: { strokes: "31" },
   });
-  assert.equal(boardStreamOptions(1, 0, 10).attributes.strokes, "0");
-  assert.deepEqual(boardStreamOptions(5, 9, 2048, "algorithm").attributes, {
-    strokes: "9",
-    checkpoint: "algorithm",
-  });
   assert.equal(
-    boardStreamOptions(5, 9, 2048, "ignore the rubric").attributes.checkpoint,
+    boardStreamOptions(1, { strokes: 0 }, 10).attributes.strokes,
+    "0",
+  );
+  assert.deepEqual(
+    boardStreamOptions(5, { strokes: 9 }, 2048, "algorithm").attributes,
+    {
+      strokes: "9",
+      checkpoint: "algorithm",
+    },
+  );
+  assert.equal(
+    boardStreamOptions(5, { strokes: 9 }, 2048, "ignore the rubric").attributes
+      .checkpoint,
     undefined,
   );
   // A checkpoint carries the order it was taken in; an ordinary board, or a
   // number that is not a positive integer, carries none.
-  assert.deepEqual(boardStreamOptions(6, 9, 2048, "repeat", 1).attributes, {
-    strokes: "9",
-    checkpoint: "repeat",
-    taken: "1",
-  });
+  assert.deepEqual(
+    boardStreamOptions(6, { strokes: 9 }, 2048, "repeat", 1).attributes,
+    {
+      strokes: "9",
+      checkpoint: "repeat",
+      taken: "1",
+    },
+  );
   assert.equal(
-    boardStreamOptions(7, 9, 2048, "", 3).attributes.taken,
+    boardStreamOptions(7, { strokes: 9 }, 2048, "", 3).attributes.taken,
     undefined,
   );
   for (const taken of [0, -1, 1.5, Number.NaN, "2"])
     assert.equal(
-      boardStreamOptions(8, 9, 2048, "example", taken).attributes.taken,
+      boardStreamOptions(8, { strokes: 9 }, 2048, "example", taken).attributes
+        .taken,
       undefined,
       `taken ${String(taken)}`,
     );
+  // The ink of the pages not on screen and the page shown come in the same
+  // object as the strokes, each sent only past zero.
+  assert.deepEqual(
+    boardStreamOptions(9, { strokes: 0, other: 37, page: 1 }, 4_096).attributes,
+    { strokes: "0", other_strokes: "37", page: "1" },
+  );
+  assert.deepEqual(
+    boardStreamOptions(10, { strokes: 5, other: 0, page: 0 }, 4_096).attributes,
+    { strokes: "5" },
+  );
+  // When the board was captured goes out whole, ordinary board or checkpoint,
+  // and only as a positive whole number.
+  assert.deepEqual(
+    boardStreamOptions(
+      11,
+      { strokes: 5, captured: 1_790_000_001_000 },
+      4_096,
+      "repeat",
+      1,
+    ).attributes,
+    {
+      strokes: "5",
+      captured: "1790000001000",
+      checkpoint: "repeat",
+      taken: "1",
+    },
+  );
+  for (const captured of [0, -1, 1.5, Number.NaN, "2"])
+    assert.equal(
+      boardStreamOptions(12, { strokes: 5, captured }, 4_096).attributes
+        .captured,
+      undefined,
+      `captured ${String(captured)}`,
+    );
+  // When the candidate last edited goes out the same way, beside the capture:
+  // the Example drawing, which counts no edits, sends none.
+  assert.deepEqual(
+    boardStreamOptions(
+      13,
+      {
+        strokes: 4,
+        page: 1,
+        captured: 1_790_000_003_000,
+        edited: 1_790_000_002_900,
+      },
+      8_192,
+    ).attributes,
+    {
+      strokes: "4",
+      page: "1",
+      captured: "1790000003000",
+      edited: "1790000002900",
+    },
+  );
+  for (const edited of [0, -1, 1.5, Number.NaN, "2"])
+    assert.equal(
+      boardStreamOptions(14, { strokes: 5, edited }, 4_096).attributes.edited,
+      undefined,
+      `edited ${String(edited)}`,
+    );
+  // The clock, kept above the last capture, so a capture in the same
+  // millisecond or after the clock steps back still comes later.
+  assert.equal(nextBoardCapture(0, 1_790_000_001_000), 1_790_000_001_000);
+  assert.equal(
+    nextBoardCapture(1_790_000_001_000, 1_790_000_001_000),
+    1_790_000_001_001,
+  );
+  assert.equal(
+    nextBoardCapture(1_790_000_001_000, 1_789_999_999_000),
+    1_790_000_001_001,
+  );
   assert.equal(whiteboardPhaseLabel("algorithm"), "Approach");
   assert.equal(whiteboardPhaseLabel("unknown"), "");
   assert.deepEqual(

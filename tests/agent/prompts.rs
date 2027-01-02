@@ -234,8 +234,8 @@ fn prompt_golden_digest_matches_versions() {
     // its hash is a string nothing checks. The pair is still asserted, because
     // the failure worth catching is a version bumped with the golden left
     // alone, which a digest comparison on its own reads as fine.
-    let recorded_versions = (40, 30);
-    let recorded_digest = "126813e534db45893bf6d0b2fbe5498cb50a10f9395fd4ce4ae3746eff93c69a";
+    let recorded_versions = (41, 31);
+    let recorded_digest = "067a5f79cb1cebe590c6866cb2a45a64c44d45db1698ce883e1cfb20d2530fe0";
 
     assert_eq!(
         (LIVE_PROMPT_VERSION, REPORT_PROMPT_VERSION),
@@ -1387,17 +1387,17 @@ fn interview_contract_versions_are_one_closed_bundle() {
         "the bundle table has no row for {INTERVIEW_CONTRACT_BUNDLE_VERSION}"
     );
 
-    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 54);
-    assert_eq!(LIVE_PROMPT_VERSION, 40);
-    assert_eq!(REPORT_PROMPT_VERSION, 30);
+    assert_eq!(INTERVIEW_CONTRACT_BUNDLE_VERSION, 55);
+    assert_eq!(LIVE_PROMPT_VERSION, 41);
+    assert_eq!(REPORT_PROMPT_VERSION, 31);
     assert_eq!(RUBRIC_VERSION, 1);
     assert_eq!(REPORT_SCHEMA_VERSION, 4);
     assert_eq!(
         interview_contract_json(),
         json!({
-            "bundleVersion": 54,
-            "livePromptVersion": 40,
-            "reportPromptVersion": 30,
+            "bundleVersion": 55,
+            "livePromptVersion": 41,
+            "reportPromptVersion": 31,
             "rubricVersion": 1,
             "reportSchemaVersion": 4,
         })

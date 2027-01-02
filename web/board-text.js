@@ -58,7 +58,7 @@ function visibleSurface(host) {
 // their existing recording and publishing paths only when Confirm succeeds.
 export function mountBoardText(
   canvas,
-  { active, locked, commit, activity, pointers },
+  { active, locked, commit, activity, closed, pointers },
 ) {
   const document = canvas.ownerDocument;
   const host = canvas.parentElement;
@@ -245,6 +245,7 @@ export function mountBoardText(
     if (previous?.target.hasPointerCapture(previous.id))
       previous.target.releasePointerCapture(previous.id);
     if (focus) canvas.focus({ preventScroll: true });
+    closed?.();
   }
   function refresh() {
     if (!draft) return;
@@ -582,5 +583,11 @@ export function mountBoardText(
     { capture: true, passive: true },
   );
   window.addEventListener("resize", refresh);
-  return { refresh, refit, cancel: close, busy: () => gesture !== null };
+  return {
+    refresh,
+    refit,
+    cancel: close,
+    busy: () => gesture !== null,
+    active: () => draft !== null,
+  };
 }

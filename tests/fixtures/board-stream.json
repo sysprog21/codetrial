@@ -39,6 +39,52 @@
       }
     },
     {
+      "name": "a blank page beside drawn pages",
+      "options": {
+        "topic": "board_image",
+        "name": "board-19.jpg",
+        "mimeType": "image/jpeg",
+        "totalSize": 4096,
+        "attributes": {
+          "strokes": "0",
+          "other_strokes": "37",
+          "page": "1"
+        }
+      }
+    },
+    {
+      "name": "a checkpoint of every page with ink",
+      "options": {
+        "topic": "board_image",
+        "name": "board-20.jpg",
+        "mimeType": "image/jpeg",
+        "totalSize": 30720,
+        "attributes": {
+          "strokes": "0",
+          "other_strokes": "37",
+          "page": "1",
+          "captured": "1790000000500",
+          "checkpoint": "repeat",
+          "taken": "1"
+        }
+      }
+    },
+    {
+      "name": "a board of the second page after an edit",
+      "options": {
+        "topic": "board_image",
+        "name": "board-23.jpg",
+        "mimeType": "image/jpeg",
+        "totalSize": 8192,
+        "attributes": {
+          "strokes": "4",
+          "page": "1",
+          "captured": "1790000003000",
+          "edited": "1790000002900"
+        }
+      }
+    },
+    {
       "name": "an example checkpoint ahead of a held repeat",
       "options": {
         "topic": "board_image",
@@ -47,6 +93,7 @@
         "totalSize": 30720,
         "attributes": {
           "strokes": "12",
+          "captured": "1790000002000",
           "checkpoint": "example",
           "taken": "2"
         }
@@ -61,6 +108,7 @@
         "totalSize": 28672,
         "attributes": {
           "strokes": "9",
+          "captured": "1790000001000",
           "checkpoint": "repeat",
           "taken": "1"
         }

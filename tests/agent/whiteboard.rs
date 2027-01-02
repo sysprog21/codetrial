@@ -6,6 +6,60 @@
 
 use super::*;
 
+/// Golden samples of a blank whiteboard page on screen while the candidate's
+/// other pages hold the work, which no single-page board can show.
+pub(super) fn other_page_samples(evidence: &str) -> [(&'static str, String); 4] {
+    let cold = RuntimeState {
+        interview_mode: InterviewMode::Whiteboard,
+        board_snapshots: 5,
+        board_ink: BoardInk {
+            other_strokes: 37,
+            ..BoardInk::default()
+        },
+        ..RuntimeState::default()
+    };
+    [
+        (
+            "boardSilenceBlankPage",
+            board_silence_nudge(
+                evidence,
+                BoardInk {
+                    strokes: 0,
+                    other_strokes: 37,
+                    page: 0,
+                },
+                false,
+            ),
+        ),
+        (
+            "boardSilenceOtherPages",
+            board_silence_nudge(
+                evidence,
+                BoardInk {
+                    strokes: 17,
+                    other_strokes: 37,
+                    page: 0,
+                },
+                false,
+            ),
+        ),
+        ("boardColdRestartOtherPages", cold_restart(&cold)),
+        (
+            "readBoardOtherPages",
+            read_board_text(
+                BoardInk {
+                    strokes: 0,
+                    other_strokes: 37,
+                    page: 0,
+                },
+                5,
+                Some(9),
+                31,
+            ),
+        ),
+    ]
+}
+
 /// The whiteboard prompt must not send the interviewer looking for a surface
 /// the session does not have; coding examples accompany the editor.
 ///
@@ -164,7 +218,7 @@ fn evidence_from_the_other_surface_is_refused() {
     let mut editor = with_written_code(RuntimeState::default());
     for snapshots in [0, 1] {
         editor.board_snapshots = snapshots;
-        editor.board_strokes = 1;
+        editor.board_ink.strokes = 1;
         assert_eq!(
             note_observed(
                 &mut editor,
@@ -207,7 +261,16 @@ fn a_board_reports_its_own_age_and_an_empty_one_says_so() {
 #[test]
 fn read_board_states_the_stroke_count_the_whiteboard_judge_matches() {
     for strokes in [4, 20, 68] {
-        let text = read_board_text(strokes, 3, Some(12), 30);
+        let text = read_board_text(
+            BoardInk {
+                strokes,
+                other_strokes: 0,
+                page: 0,
+            },
+            3,
+            Some(12),
+            30,
+        );
         assert!(
             text.contains(&format!(
                 "image: {strokes} strokes, as the candidate last left it"
@@ -216,8 +279,36 @@ fn read_board_states_the_stroke_count_the_whiteboard_judge_matches() {
         );
     }
     // An undrawn board says there is nothing to count, and so cannot match one.
-    let empty = read_board_text(0, 0, None, 30);
+    let empty = read_board_text(
+        BoardInk {
+            strokes: 0,
+            other_strokes: 0,
+            page: 0,
+        },
+        0,
+        None,
+        30,
+    );
     assert!(!empty.contains("strokes"), "{empty}");
+
+    // A blank page on screen still states its count, which the judge's token
+    // matches, and says the other pages hold work the image does not show.
+    let blank = read_board_text(
+        BoardInk {
+            strokes: 0,
+            other_strokes: 37,
+            page: 0,
+        },
+        5,
+        Some(12),
+        30,
+    );
+    assert!(
+        blank.contains("as the candidate last left it")
+            && blank.contains("the page on screen holds 0 strokes")
+            && blank.contains("other whiteboard pages hold 37 more strokes"),
+        "{blank}"
+    );
 }
 
 /// The reviewer of a whiteboard interview is pointed at the board and at
@@ -309,4 +400,19 @@ fn the_algorithm_step_asks_the_cost_of_a_first_idea_before_a_faster_one() {
             "{mode:?}"
         );
     }
+}
+
+/// The ink on every page, which the hint hold and the board's floor both read
+/// from this one sum, so the two cannot count it differently. It saturates
+/// rather than wraps, since a wrapped count would read as an empty board.
+#[test]
+fn board_ink_totals_every_page() {
+    let ink = |strokes, other_strokes| BoardInk {
+        strokes,
+        other_strokes,
+        page: 1,
+    };
+    assert_eq!(ink(2, 3).total(), 5);
+    assert_eq!(ink(0, 0).total(), 0);
+    assert_eq!(ink(u32::MAX, 1).total(), u32::MAX);
 }

@@ -650,6 +650,25 @@
           >
             <kbd class="board-shortcut-key" aria-hidden="true">P</kbd>
           </div>
+          <div
+            class="board-page-controls"
+            role="group"
+            aria-label="Whiteboard pages"
+          >
+            <label class="board-page-label" for="board-page-select">
+              Page
+              <select
+                id="board-page-select"
+                class="board-page-select"
+                aria-label="Whiteboard page"
+              >
+                <option>1</option>
+              </select>
+            </label>
+            <button id="board-add-page" class="board-tool" type="button">
+              Add page
+            </button>
+          </div>
           <button
             id="board-eraser"
             class="board-tool"
@@ -692,8 +711,15 @@
           </button>
           <div class="sync-state"><span></span>Live-synced to Jim</div>
         </div>
+        <!-- Floating, so a message shown or cleared mid-stroke never moves the
+             canvas under the pointer. -->
         <div class="board-warning-layer">
           <p id="board-status" class="board-status small" role="status"></p>
+          <p
+            id="board-page-status"
+            class="board-status board-page-status muted small"
+            role="status"
+          ></p>
         </div>
         <div class="board-surface">
           <canvas
@@ -705,8 +731,9 @@
           ></canvas>
         </div>
         <p class="board-note muted small">
-          Jim sees the board a moment after you stop drawing. Nothing here runs:
-          trace your examples by hand.
+          Jim sees the page on screen a moment after you stop drawing or switch
+          pages. The page on screen when you end is the report's final board.
+          Nothing here runs: trace your examples by hand.
         </p>
       </section>
 

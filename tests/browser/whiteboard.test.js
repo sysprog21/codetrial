@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 
 import {
   applyOp,
@@ -12,16 +13,26 @@ import {
   BOARD_WIDTH,
   ERASER_WIDTH,
   ERASER_WIDTHS,
+  MAX_PAGES,
   MAX_POINTS,
   MAX_STROKE_WIDTH,
   MAX_STROKES,
+  PAGE_GUTTER,
+  PAGE_LABEL_HEIGHT,
   PEN_COLORS,
   PEN_WIDTH,
   boardPoint,
+  checkpointPages,
   createBoard,
+  createBoardPages,
   createBoardPainter,
   createPointerGate,
+  createReplayPages,
   drawBoard,
+  drawPages,
+  otherPagesInk,
+  pagesImageSize,
+  replayPage,
 } from "../../web/whiteboard.js";
 import { base, browserSuite, it, openPage } from "./suite.js";
 
@@ -45,6 +56,7 @@ function recordingContext() {
       calls.push([name, ...args]);
   return {
     calls,
+    canvas: {},
     save: record("save"),
     restore: record("restore"),
     beginPath: record("beginPath"),
@@ -56,6 +68,10 @@ function recordingContext() {
     fillRect: record("fillRect"),
     drawImage: record("drawImage"),
     fillText: record("fillText"),
+    translate: record("translate"),
+    scale: record("scale"),
+    rect: record("rect"),
+    clip: record("clip"),
     measureText: () => ({
       fontBoundingBoxAscent: 30,
       fontBoundingBoxDescent: 8,
@@ -144,6 +160,112 @@ test("invalid text does not discard redo or add recorded operations", () => {
     assert.deepEqual(board.takeOps(), []);
   }
   assert.equal(board.redo(), true);
+});
+
+test("board pages keep independent editing histories", () => {
+  const pages = createBoardPages();
+  const first = pages.get(0);
+  const secondIndex = pages.add();
+  const second = pages.get(secondIndex);
+
+  assert.equal(pages.count(), 2);
+  assert.equal(pages.get(0), first);
+  assert.equal(pages.get(secondIndex), second);
+  assert.equal(first.strokeCount(), 0);
+  assert.equal(second.strokeCount(), 0);
+
+  stroke(first, 10, 10, 20, 20);
+  stroke(second, 30, 30, 40, 40);
+  assert.equal(first.strokeCount(), 1);
+  assert.equal(second.strokeCount(), 1);
+
+  assert.equal(first.undo(), true);
+  assert.equal(first.strokeCount(), 0);
+  assert.equal(second.strokeCount(), 1);
+  assert.equal(first.canRedo(), true);
+  assert.equal(second.canRedo(), false);
+
+  assert.equal(first.redo(), true);
+  assert.equal(first.strokeCount(), 1);
+  assert.equal(second.strokeCount(), 1);
+
+  assert.equal(first.clear(), true);
+  assert.equal(first.strokeCount(), 0);
+  assert.equal(second.strokeCount(), 1);
+  assert.equal(first.canUndo(), true);
+  assert.equal(second.canUndo(), true);
+
+  assert.equal(first.undo(), true);
+  assert.equal(first.strokeCount(), 1);
+  assert.equal(second.strokeCount(), 1);
+  assert.equal(first.canRedo(), true);
+  assert.equal(second.canRedo(), false);
+  assert.deepEqual(
+    first.takeOps().map((op) => op.op),
+    ["stroke", "undo", "redo", "clear", "undo"],
+  );
+  assert.deepEqual(
+    second.takeOps().map((op) => op.op),
+    ["stroke"],
+  );
+});
+
+test("board pages reject invalid access without creating a page", () => {
+  const pages = createBoardPages();
+
+  assert.equal(pages.get(1), undefined);
+  assert.equal(pages.count(), 1);
+  for (let index = pages.count(); index < MAX_PAGES; index += 1) {
+    assert.equal(pages.add(), index);
+  }
+  assert.equal(pages.count(), MAX_PAGES);
+  assert.equal(pages.add(), -1);
+  assert.equal(pages.get(-1), undefined);
+  assert.equal(pages.get(MAX_PAGES), undefined);
+  assert.equal(pages.get(0.5), undefined);
+  assert.equal(pages.get("0"), undefined);
+  assert.equal(pages.count(), MAX_PAGES);
+});
+
+test("a replay keeps each page's operations on that page", () => {
+  const board = createBoard();
+  stroke(board, 5, 5, 50, 50);
+  const [first] = board.takeOps();
+  stroke(board, 60, 60, 90, 60);
+  const [second] = board.takeOps();
+  const replay = createReplayPages();
+  const shown = () => [replay.page(), replay.shown().strokes().length];
+
+  // A recording made before pages carries no page: all of it is page 0.
+  replay.apply({ ops: [first] });
+  assert.deepEqual(shown(), [0, 1]);
+  replay.apply({ ops: [], page: 1 });
+  assert.deepEqual(shown(), [1, 0]);
+  replay.apply({ ops: [second], page: 1 });
+  replay.apply({ ops: [{ op: "clear" }], page: 1 });
+  assert.deepEqual(shown(), [1, 0]);
+  replay.apply({ ops: [], page: 0 });
+  assert.deepEqual(shown(), [0, 1], "clearing page 2 left page 1 alone");
+  replay.apply({ ops: [{ op: "undo" }], page: 1 });
+  assert.deepEqual(shown(), [1, 1], "undo restored page 2's cleared stroke");
+  replay.apply({ ops: [], page: 0 });
+  assert.deepEqual(shown(), [0, 1]);
+
+  // A page this build cannot hold is ignored, as an unknown op is.
+  for (const page of [-1, MAX_PAGES, 0.5, "1", null]) {
+    replay.apply({ ops: [{ op: "clear" }], page });
+    assert.deepEqual(shown(), [0, 1], String(page));
+  }
+});
+
+test("a replay event names the page it leaves on screen", () => {
+  // No page is page 0, every recording made before pages.
+  assert.equal(replayPage({ ops: [] }), 0);
+  assert.equal(replayPage(undefined), 0);
+  for (const page of [0, 1, MAX_PAGES - 1])
+    assert.equal(replayPage({ ops: [], page }), page);
+  for (const page of [-1, MAX_PAGES, 0.5, "1", null])
+    assert.equal(replayPage({ ops: [], page }), undefined, String(page));
 });
 
 test("text, ink, erasing and clear replay each history transition", () => {
@@ -445,6 +567,132 @@ test("a board is painted background first, then its strokes in order", () => {
     ["stroke"],
     ["restore"],
   ]);
+});
+
+test("a checkpoint shows every page with ink once a page off screen holds some", () => {
+  const pages = createBoardPages();
+  pages.add();
+  pages.add();
+  assert.deepEqual(checkpointPages(pages, 0), [], "no ink anywhere");
+  stroke(pages.get(0), 0, 0, 10, 10);
+  assert.deepEqual(checkpointPages(pages, 0), [], "ink only on screen");
+  assert.deepEqual(checkpointPages(pages, 1), [0], "ink only off screen");
+  stroke(pages.get(2), 0, 0, 10, 10);
+  assert.deepEqual(checkpointPages(pages, 0), [0, 2]);
+  assert.deepEqual(checkpointPages(pages, 1), [0, 2]);
+});
+
+// The agent keeps a checkpoint for the report alone when it carries
+// `other_strokes`, and the browser paints every page when `checkpointPages`
+// says so: one count decides both, so the two cannot drift apart.
+test("the ink off screen is the one count a checkpoint of every page follows", () => {
+  const pages = createBoardPages();
+  pages.add();
+  pages.add();
+  const both = (shown) => [
+    otherPagesInk(pages, shown),
+    checkpointPages(pages, shown).length > 0,
+  ];
+  assert.deepEqual(both(0), [0, false], "no ink anywhere");
+  stroke(pages.get(0), 0, 0, 10, 10);
+  stroke(pages.get(0), 0, 20, 10, 30);
+  assert.deepEqual(both(0), [0, false], "ink only on screen");
+  assert.deepEqual(both(1), [2, true], "ink only off screen");
+  stroke(pages.get(2), 0, 0, 10, 10);
+  assert.deepEqual(both(0), [1, true]);
+  assert.deepEqual(both(2), [2, true]);
+  pages.get(0).clear();
+  pages.get(2).clear();
+  assert.deepEqual(both(1), [0, false], "ink cleared off screen");
+});
+
+// The interview, the Example drawing and the replay export boards side by side
+// on one report, so a quality written out in one of them is one that can
+// drift from the others.
+test("every board is exported at the one JPEG quality", () => {
+  const literal = /["']image\/jpeg["']\s*,\s*\d*\.\d/;
+  const web = new URL("../../web/", import.meta.url);
+  const written = readdirSync(web)
+    .filter((name) => name.endsWith(".js"))
+    .filter((name) => literal.test(readFileSync(new URL(name, web), "utf8")));
+  assert.deepEqual(written, []);
+});
+
+test("pages share one image, each under its label, at half size past one", () => {
+  assert.deepEqual(pagesImageSize(1), {
+    width: BOARD_WIDTH,
+    height: PAGE_LABEL_HEIGHT + BOARD_HEIGHT,
+    scale: 1,
+    columns: 1,
+  });
+  assert.deepEqual(pagesImageSize(2), {
+    width: BOARD_WIDTH + PAGE_GUTTER,
+    height: PAGE_LABEL_HEIGHT + BOARD_HEIGHT / 2,
+    scale: 0.5,
+    columns: 2,
+  });
+  // Four pages take the pixels of one board and its label bands, and the gap
+  // between the two columns.
+  assert.deepEqual(pagesImageSize(4), {
+    width: BOARD_WIDTH + PAGE_GUTTER,
+    height: 2 * (PAGE_LABEL_HEIGHT + BOARD_HEIGHT / 2),
+    scale: 0.5,
+    columns: 2,
+  });
+
+  const pages = createBoardPages();
+  pages.add();
+  pages.add();
+  stroke(pages.get(0), 0, 0, 10, 10);
+  stroke(pages.get(2), 5, 5, 15, 15);
+  stroke(pages.get(2), 0, 100, 0, 200, "eraser");
+  const context = recordingContext();
+  drawPages(context, pages, [0, 2]);
+  const { width, height } = pagesImageSize(2);
+  assert.deepEqual(
+    [context.canvas.width, context.canvas.height],
+    [width, height],
+    "the canvas is sized to the layout drawn on it",
+  );
+  assert.deepEqual(
+    context.calls
+      .filter(([name]) => name === "fillText")
+      .map(([, text]) => text),
+    ["Page 1", "Page 3"],
+  );
+  // Each page is clipped to its own rectangle before its strokes: the eraser
+  // at x = 0 on the right-hand page would otherwise paint over the page to its
+  // left. And each page draws its own strokes, which a count would not tell
+  // from the first page drawn twice.
+  assert.deepEqual(
+    context.calls.filter(([name]) =>
+      ["translate", "scale", "rect", "clip", "moveTo"].includes(name),
+    ),
+    [
+      ["translate", 0, PAGE_LABEL_HEIGHT],
+      ["scale", 0.5, 0.5],
+      ["rect", 0, 0, BOARD_WIDTH, BOARD_HEIGHT],
+      ["clip"],
+      ["moveTo", 0, 0],
+      ["translate", BOARD_WIDTH / 2 + PAGE_GUTTER, PAGE_LABEL_HEIGHT],
+      ["scale", 0.5, 0.5],
+      ["rect", 0, 0, BOARD_WIDTH, BOARD_HEIGHT],
+      ["clip"],
+      ["moveTo", 5, 5],
+      ["moveTo", 0, 100],
+    ],
+  );
+  // The gap between the columns is the background showing through, not paint
+  // laid over the pages after they were drawn, which would hide the ink along
+  // the edges it covers.
+  assert.deepEqual(
+    context.calls.filter(([name]) => name === "fillRect"),
+    [
+      ["fillRect", 0, 0, width, height],
+      ["fillRect", 0, 0, BOARD_WIDTH, BOARD_HEIGHT],
+      ["fillRect", 0, 0, BOARD_WIDTH, BOARD_HEIGHT],
+    ],
+  );
 });
 
 test("a click with no drag is painted as a dot", () => {

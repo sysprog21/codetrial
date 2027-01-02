@@ -8,7 +8,7 @@
 import { formatTime, isAgent } from "/lib.js";
 import { peakLevel } from "/audio-check.js";
 import { createRemoteAudio } from "/remote-audio.js";
-import { applyOp, createBoard, createBoardPainter } from "/whiteboard.js";
+import { createBoardPainter, createReplayPages } from "/whiteboard.js";
 import {
   ANALYSER_FFT_SIZE,
   ANALYSER_WINDOW,
@@ -165,10 +165,10 @@ function attachCandidate(track) {
 /// The drawing, rebuilt from the replay as it plays.
 ///
 /// Held across events because the operations accumulate: a `board` row is what
-/// changed, and the board is every row so far applied in order. It is built
-/// with the same module the candidate drew on, so a stroke that was refused
-/// there is refused here.
-const board = createBoard();
+/// changed on one page, and each page is every row for it so far applied in
+/// order. It is built with the same module the candidate drew on, so a stroke
+/// that was refused there is refused here.
+const board = createReplayPages();
 const painter = createBoardPainter();
 
 /// One replay event onto the page.
@@ -203,9 +203,12 @@ export function applyReplayEvent(event) {
         nodes.code.hidden = payload.surface !== "example";
       }
       nodes.board.classList.toggle("example", payload.surface === "example");
-      for (const op of Array.isArray(payload.ops) ? payload.ops : [])
-        applyOp(board, op);
-      painter.paint(nodes.board.getContext("2d"), board.strokes(), false);
+      board.apply(payload);
+      painter.paint(
+        nodes.board.getContext("2d"),
+        board.shown().strokes(),
+        false,
+      );
       break;
     case "tests":
       nodes.tests.replaceChildren(testsLine(payload));

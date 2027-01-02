@@ -55,10 +55,15 @@ fn editor_and_test_report(state: &RuntimeState) -> String {
     if state.interview_mode.is_whiteboard() {
         let board = if state.board_snapshots == 0 {
             "(the candidate has not drawn anything yet)".to_string()
-        } else {
+        } else if state.board_ink.other_strokes == 0 {
             format!(
                 "(the board holds {} strokes, as in the latest image of it you have been sent)",
-                state.board_strokes
+                state.board_ink.strokes
+            )
+        } else {
+            format!(
+                "({}; the latest image of the page on screen is the one you have been sent)",
+                state.board_ink.pages_clause()
             )
         };
         return untrusted_block("BOARD", "", &board);

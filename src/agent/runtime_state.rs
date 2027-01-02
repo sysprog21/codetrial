@@ -117,7 +117,7 @@ impl Default for RuntimeState {
             language: "python".to_string(),
             language_chosen: false,
             board_snapshots: 0,
-            board_strokes: 0,
+            board_ink: crate::agent::BoardInk::default(),
             board_drawn: false,
             last_board_at_ms: None,
             board_resend_requested: false,
