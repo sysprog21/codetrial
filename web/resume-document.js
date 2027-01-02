@@ -400,7 +400,7 @@ const leadingProjectProse =
   /^(?:used|built|written|designed)\s(?:for|in|with|to|by)\s/iu;
 const midlineProjectProse = /\sused\s(?:for|in|with|to|by)\s/u;
 const projectToolVersions =
-  /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:(?:\S+\s\d{1,2}(?:\.\d+)*|\d[\d,.]*%\s+\p{Lu}\S*)(?:,|\sand)\s)*(?:\S+\s\d{1,2}(?:\.\d+)*|\d[\d,.]*%\s+\p{Lu}\S*)(?=\s|$)/u;
+  /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:(?:\S+\s\d{1,2}(?:\.\d+)*|\d[\d,.]*%\s+(?:\p{Ll}\S*\s+)?\p{Lu}\S*)(?:,|\sand)\s)*(?:\S+\s\d{1,2}(?:\.\d+)*|\d[\d,.]*%\s+(?:\p{Ll}\S*\s+)?\p{Lu}\S*)(?=\s|$)/u;
 const projectYear =
   /\b(?:(?:in|the|an?|our|spring|summer|fall|autumn|winter)\s(?:19|20)\d{2}\b(?![,.]\d|[+%])|for\s(?:19|20)\d{2}(?=\shackathon(?:[.!?]?$|\s(?:at|in)\b)))/giu;
 const projectFieldSeparator = /\s+(?:\||@|[\u2013\u2014-])\s+/u;
@@ -414,11 +414,11 @@ const quantifiedProjectProse = (text) =>
     ));
 
 function projectSubtitle(line, titleSize) {
-  if (/\s(?:built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(line.text))
-    return false;
   // A leading cue can describe a project in just a few words.
   if (leadingProjectProse.test(line.text))
     return !projectFieldSeparator.test(line.text);
+  if (/\s(?:built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(line.text))
+    return false;
   if (entryFields(line.text, "").organization || /\d/u.test(line.text))
     return false;
   if (titleSize && line.size <= titleSize * 0.9) return true;
