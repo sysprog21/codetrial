@@ -1647,9 +1647,14 @@ failure that has no symptom until it has a bad one.
 
 So an upgrade is one-way. Schema 16 added `drive_upload_pending` and
 `drive_create_sent_at`, schema 17 only an index over the size of replay events,
-and schema 18 adds `drive_permission_expires_at`; once a build at 18 has opened
-a database, a build from before it refuses that database, and going back means
-restoring a copy taken before the upgrade.
+schema 18 adds `drive_permission_expires_at`, and schema 19 adds
+`reports.interview_id`; once a build at 19 has opened a database, a build from
+before it refuses that database, and going back means restoring a copy taken
+before the upgrade. That refusal is checked only when a build starts: an older
+server already running on the database keeps saving reports with no
+`interview_id`, so the lobby lists them and their replays say no report was
+saved, and the backfill never runs again to fill them in. Stop every older
+server before starting one at 19.
 
 ### `recordings`
 

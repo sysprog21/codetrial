@@ -618,7 +618,7 @@ fn the_replay_ceiling_is_summed_from_an_index_an_upgrade_adds() {
 }
 
 /// How SQLite says it will answer `query`, which takes one text parameter.
-fn query_plan(path: &Path, query: &str) -> String {
+pub(super) fn query_plan(path: &Path, query: &str) -> String {
     rusqlite::Connection::open(path)
         .unwrap()
         .query_row(&format!("EXPLAIN QUERY PLAN {query}"), ["any"], |row| {
@@ -813,6 +813,13 @@ fn index_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The indexes a migration put on `reports`, by name.
+pub(super) fn report_indexes(path: &Path) -> Vec<String> {
+    let mut names = index_names(path);
+    names.retain(|name| name.starts_with("reports_"));
+    names
+}
+
 fn session_ids(path: &Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(path).unwrap();
     let mut statement = connection.prepare("SELECT id FROM sessions").unwrap();
@@ -879,12 +886,12 @@ fn an_existing_database_gains_the_report_index_on_upgrade() {
     assert!(user_id_for(&accounts_at(&path), &session) > 0);
     // Rewind to the shape a v1 binary left behind.
     rewind_to(&path, 1);
-    assert!(!index_names(&path).contains(&"reports_by_user".to_string()));
+    assert!(report_indexes(&path).is_empty());
 
     initialize_account_database(&path).unwrap();
 
     assert_eq!(user_version(&path), ACCOUNT_SCHEMA_VERSION);
-    assert!(index_names(&path).contains(&"reports_by_user".to_string()));
+    assert_eq!(report_indexes(&path), ["reports_by_interview"]);
     assert_eq!(logins(&path), vec!["early-candidate".to_string()]);
     assert!(
         session_user(&accounts_at(&path), &session)
