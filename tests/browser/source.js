@@ -267,7 +267,11 @@ import ast, contextlib, json, sys
 request = json.load(sys.stdin)
 module = ast.parse(request["driver"])
 last = module.body.pop()
-scope = {"_CODETRIAL_CODE": request["code"], "_CODETRIAL_SPEC": request["spec"]}
+scope = {
+    "_CODETRIAL_CODE": request["code"],
+    "_CODETRIAL_SPEC": request["spec"],
+    "_CODETRIAL_ON_CASE": lambda running: None,
+}
 with contextlib.redirect_stdout(sys.stderr):
     exec(compile(module, "<driver>", "exec"), scope)
     try:
@@ -288,7 +292,7 @@ import ast, contextlib, json, sys
 request = json.load(sys.stdin)
 module = ast.parse(request["driver"])
 last = module.body.pop()
-scope = {"_CODETRIAL_SPEC": request["spec"]}
+scope = {"_CODETRIAL_SPEC": request["spec"], "_CODETRIAL_ON_CASE": lambda running: None}
 replies = []
 with contextlib.redirect_stdout(sys.stderr):
     for code in request["codes"]:
