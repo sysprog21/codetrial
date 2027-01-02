@@ -1,5 +1,6 @@
 import { isModifierKey } from "./editor.js";
 import { IDENTIFIER_PART, IDENTIFIER_START } from "./identifiers.js";
+import { caretOffset } from "./editor-caret.js";
 
 const word = new RegExp(
   `(?<!${IDENTIFIER_PART.source})${IDENTIFIER_START.source}${IDENTIFIER_PART.source}*`,
@@ -116,32 +117,9 @@ export function mountEditorCompletion(
   }
 
   function position() {
-    // A textarea exposes selection offsets but no caret rectangle. Match its
-    // text metrics in a temporary mirror, including wrapping and tab stops.
-    const style = getComputedStyle(editor);
-    const mirror = document.createElement("div");
-    mirror.className = "editor-completion-mirror";
-    for (const property of [
-      "font",
-      "letterSpacing",
-      "lineHeight",
-      "padding",
-      "tabSize",
-      "whiteSpace",
-      "overflowWrap",
-      "wordBreak",
-    ])
-      mirror.style[property] = style[property];
-    mirror.style.width = `${editor.clientWidth}px`;
-    mirror.textContent = editor.value.slice(0, editor.selectionStart);
-    const caret = document.createElement("span");
-    caret.textContent = editor.value.slice(editor.selectionStart) || "\u200b";
-    mirror.append(caret);
-    editor.parentNode.append(mirror);
-    const x = editor.offsetLeft + caret.offsetLeft - editor.scrollLeft;
-    const y = editor.offsetTop + caret.offsetTop - editor.scrollTop;
-    mirror.remove();
-    const line = parseFloat(style.lineHeight);
+    const { line, ...caret } = caretOffset(editor);
+    const x = editor.offsetLeft + caret.x - editor.scrollLeft;
+    const y = editor.offsetTop + caret.y - editor.scrollTop;
     const bottom = editor.offsetTop + editor.clientHeight;
     const above = Math.max(0, y - editor.offsetTop);
     const below = Math.max(0, bottom - y - line);

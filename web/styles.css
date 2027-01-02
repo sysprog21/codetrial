@@ -5597,8 +5597,8 @@ html:has(.lobby > .update-notice:not([hidden])) {
   outline-offset: -1px;
 }
 
-.editor-completion-mirror {
-  position: absolute;
+.editor-caret-mirror {
+  position: fixed;
   top: 0;
   left: 0;
   box-sizing: border-box;

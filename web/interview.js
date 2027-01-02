@@ -1,3 +1,4 @@
+import { revealCaret } from "./editor-caret.js";
 import { mountEditorCompletion } from "./editor-completion.js";
 import {
   mountWorkspace,
@@ -1278,6 +1279,7 @@ function restoreEditorHistory(redo, repair = false) {
   } finally {
     replayingEditorHistory = false;
   }
+  revealCaret(nodes.editor);
 }
 
 // Page history owns programmatic edits too. Assign the complete buffer and
@@ -1294,13 +1296,15 @@ function applyEditorEdit(next) {
   editor.setSelectionRange(next.start, next.end, direction);
   observedEditor = editorSnapshot(editor);
   editorHistory.record(before, observedEditor);
-  if (next.value === before.value) return;
-  applyingProgrammaticEdit = true;
-  try {
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-  } finally {
-    applyingProgrammaticEdit = false;
+  if (next.value !== before.value) {
+    applyingProgrammaticEdit = true;
+    try {
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    } finally {
+      applyingProgrammaticEdit = false;
+    }
   }
+  revealCaret(editor);
 }
 
 function renderJimVolume() {
@@ -1456,6 +1460,8 @@ function formatCode(repeat = false) {
       editorHistory.markFormatted();
       announceFormat("The code is already formatted.", before.value);
     } else {
+      // The row the message takes, so it does not cover the caret's.
+      nodes.formatStatus.classList.add("held");
       applyEditorEdit({
         value: result.value,
         start: result.cursor,
