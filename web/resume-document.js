@@ -402,7 +402,7 @@ const midlineProjectProse = /\sused\s(?:for|in|with|to|by)\s/u;
 const projectToolVersions =
   /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:\S+\s[\d.]+(?:,|\sand)\s)*\S+\s[\d.]+(?=\s|$)/u;
 const projectYear =
-  /\b(?:in|the|an?|our|spring|summer|fall|autumn|winter)\s(?:19|20)\d{2}\b(?![,.]\d)/giu;
+  /\b(?:(?:in|the|an?|our|spring|summer|fall|autumn|winter)\s(?:19|20)\d{2}\b(?![,.]\d)|for\s(?:19|20)\d{2}(?=\shackathon(?:[.!?]?$|\s(?:at|in)\b)))/giu;
 const projectFieldSeparator = /\s+(?:\||@|[\u2013\u2014-])\s+/u;
 const quantifiedProjectProse = (text) =>
   text.split(" ").length >= 4 &&
