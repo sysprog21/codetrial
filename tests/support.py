@@ -170,6 +170,13 @@ def step(text, name):
     return section(text, f"      - name: {name}\n", "\n      - ", f"step {name}")
 
 
+def action_step(action):
+    """A composite action's first step that has a `run: |`."""
+    text = (ROOT / f".github/actions/{action}/action.yml").read_text()
+    steps = re.split(r"^(?=    - )", text, flags=re.M)
+    return next(step for step in steps if " run: |\n" in step)
+
+
 def run_block(text):
     """The script of the first `run: |` in text, dedented to its key's indent.
 
@@ -189,12 +196,13 @@ def run_block(text):
 
 
 # The shell Actions runs a Linux step's `run:` with: `bash -e` when the step
-# names none, and `bash -eo pipefail` for `shell: bash`. Any other value, a
-# custom `bash -e {0}` included, is a KeyError, so a test cannot silently run
-# a step under the wrong options.
+# names none, `bash -eo pipefail` for `shell: bash`, and `sh -e` for
+# `shell: sh`. Any other value, a custom `bash -e {0}` included, is a KeyError,
+# so a test cannot silently run a step under the wrong options.
 ACTIONS_SHELLS = {
     None: ["bash", "-e"],
     "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"],
+    "sh": ["sh", "-e"],
 }
 
 
@@ -204,7 +212,7 @@ def actions_shell(step):
     Only a `shell:` of the step itself counts, at the column of its `run: |`
     or as the `- ` item's first key, so a line of the script, indented
     deeper, or an `env:` entry named `run` does not move it. Any value but
-    `bash`, written as the workflows write it, is a KeyError. A job or
+    `bash` or `sh`, written as the workflows write it, is a KeyError. A job or
     workflow `defaults:` is not read; test_audit.py refuses one.
     """
     key = re.search(r"^( *)run: \|\n", step, re.M)

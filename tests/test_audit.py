@@ -1,5 +1,6 @@
 """Exercise audits with real base commits and a deterministic cargo boundary."""
 
+import ast
 import json
 import os
 import re
@@ -452,17 +453,18 @@ class AuditTests(unittest.TestCase):
 
     def test_actions_shell_reads_only_the_steps_own_shell_key(self):
         script = "        run: |\n          echo one\n          shell: sh\n"
-        pipefail = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+        errexit = "bash -e".split()
+        pipefail = "bash --noprofile --norc -eo pipefail".split()
         for step, expected in (
-            (script, ["bash", "-e"]),
+            (script, errexit),
             ("        shell: bash\n" + script, pipefail),
             ("        shell:  bash  # pipefail\n" + script, pipefail),
             (script + "        shell: bash\n", pipefail),
             ("        shell: bash -e {0}\n" + script, KeyError),
-            ("        shell: sh\n" + script, KeyError),
+            ("        shell: sh\n" + script, "sh -e".split()),
             ("        shell: bash#custom\n" + script, KeyError),
             ("      - shell: bash\n" + script, pipefail),
-            ("        # shell: bash\n" + script, ["bash", "-e"]),
+            ("        # shell: bash\n" + script, errexit),
             ("        shell:\n" + script, KeyError),
             ("        shell: 'bash' # c\n" + script, pipefail),
             (
@@ -476,6 +478,38 @@ class AuditTests(unittest.TestCase):
                         support.actions_shell(step)
                 else:
                     self.assertEqual(support.actions_shell(step), expected)
+
+    def test_action_step_keeps_the_first_key_and_skips_other_steps(self):
+        # Without its first key, a `- shell: bash` step reads as bash -e.
+        for action, first in (
+            ("install-mutants", "    - shell: bash\n"),
+            ("apt-install", "    - id: install\n"),
+        ):
+            with self.subTest(action=action):
+                self.assertTrue(support.action_step(action).startswith(first))
+
+    def test_no_test_writes_a_steps_shell_options_by_hand(self):
+        # Options that differ from the ones Actions uses let a step that fails
+        # there pass here, so a step's test takes them from actions_shell.
+        # Only the snippet from a skill document, which no workflow runs,
+        # names its own.
+        found = [
+            (path.name, ast.unparse(node))
+            for path in sorted((support.ROOT / "tests").glob("*.py"))
+            if path.name != "support.py"
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, ast.List)
+            and re.match(r"\['(ba)?sh', '-(?!c')", ast.unparse(node))
+        ]
+        self.assertEqual(
+            found,
+            [
+                (
+                    "test_skill_scripts.py",
+                    "['bash', '-e', '-u', '-o', 'pipefail', '-c', snippet]",
+                )
+            ],
+        )
 
     def run_audit(
         self,

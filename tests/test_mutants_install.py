@@ -12,7 +12,6 @@ import support
 
 WORKFLOW = support.WORKFLOW
 write_executable = support.write_executable
-ACTION = support.ROOT / ".github/actions/install-mutants/action.yml"
 
 # CI's release installer, replaced so a case never reaches the network or
 # /usr/local/bin. It records its arguments and either succeeds or fails.
@@ -23,7 +22,7 @@ FAKE_CARGO = support.stub("mutants-install/cargo.sh")
 
 class MutantsInstallTests(unittest.TestCase):
     def run_install(self, *, release_fail=False, cargo_fail=False):
-        script = support.run_block(ACTION.read_text())
+        step = support.action_step("install-mutants")
         with tempfile.TemporaryDirectory(prefix="cargo test ") as directory:
             sandbox = Path(directory)
             (sandbox / "scripts").mkdir()
@@ -40,7 +39,7 @@ class MutantsInstallTests(unittest.TestCase):
                 "CARGO_FAIL": str(int(cargo_fail)),
             }
             result = subprocess.run(
-                ["bash", "-e", "-c", script],
+                [*support.actions_shell(step), "-c", support.run_block(step)],
                 env=env,
                 cwd=sandbox,
                 capture_output=True,
