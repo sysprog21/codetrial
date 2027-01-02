@@ -158,6 +158,10 @@ test("a newer release shows the notice with its link", async (t) => {
   assert.equal(lobby.elements["update-notice-link"].href, RELEASE);
   assert.match(lobby.elements["update-notice-text"].textContent, /abc1234/);
   assert.match(lobby.elements["update-notice-text"].textContent, /def5678/);
+  assert.match(
+    lobby.elements["update-notice-text"].textContent,
+    /Stop CodeTrial, extract the downloaded archive, and replace the executable\. Keep config\/ beside it\./,
+  );
   // It announces itself; it does not take the candidate's focus.
   assert.equal(lobby.root.activeElement, null);
 });

@@ -70,21 +70,31 @@ fn config_bounds_the_reply_timeout() {
 }
 
 /// The update check asks GitHub something the binary otherwise never asks, so
-/// it takes all three: the setting, a macOS build, and a commit CI recorded.
+/// it takes all three: the setting, a supported CLI build, and a commit CI
+/// recorded.
 /// A local build's HEAD is not one the `latest` release will name, so it would
 /// be told to update forever.
 #[test]
-fn the_update_check_needs_the_setting_a_macos_build_and_a_ci_commit() {
-    assert_eq!(update_check_commit(None, "abc1234", true), None);
-    assert_eq!(update_check_commit(Some("false"), "abc1234", true), None);
-    assert_eq!(update_check_commit(Some("true"), "abc1234", false), None);
-    assert_eq!(update_check_commit(Some("true"), "", true), None);
+fn the_update_check_needs_the_setting_a_supported_build_and_a_ci_commit() {
+    let cases = [
+        ("macos", None, "", None),
+        ("macos", None, "abc1234", None),
+        ("macos", Some("false"), "", None),
+        ("macos", Some("false"), "abc1234", None),
+        ("macos", Some("true"), "", None),
+        ("macos", Some("true"), "abc1234", Some("abc1234")),
+        ("windows", Some("true"), "abc1234", Some("abc1234")),
+        ("linux", Some("true"), "abc1234", None),
+    ];
+    for (platform, setting, commit, expected) in cases {
+        assert_eq!(
+            update_check_commit(setting, commit, platform).as_deref(),
+            expected,
+            "{platform}, setting={setting:?}, commit={commit:?}"
+        );
+    }
     assert_eq!(
-        update_check_commit(Some("true"), "abc1234", true).as_deref(),
-        Some("abc1234")
-    );
-    assert_eq!(
-        update_check_commit(Some("1"), "abc1234", true).as_deref(),
+        update_check_commit(Some("1"), "abc1234", "windows").as_deref(),
         Some("abc1234")
     );
 }

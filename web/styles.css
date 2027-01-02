@@ -5404,16 +5404,21 @@ html:has(body.practice-page) {
   color: var(--accent-ink);
 }
 
+/* Reserve the card's tallest height (at 320px wide) plus its bottom offset. */
+:root {
+  --update-notice-room: 19rem;
+}
+
 /* Room below the page while the card is up, so scrolling still brings the
    footer and the last rows out from under it. */
 .lobby:has(> .update-notice:not([hidden])) {
-  padding-bottom: 16rem;
+  padding-bottom: var(--update-notice-room);
 }
 
 /* And a control reached by Tab is scrolled clear of the card, not just to
    the bottom edge it sits on. */
 html:has(.lobby > .update-notice:not([hidden])) {
-  scroll-padding-bottom: 16rem;
+  scroll-padding-bottom: var(--update-notice-room);
 }
 
 /* A phone: the card spans the bottom edge. */
