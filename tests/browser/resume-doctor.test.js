@@ -108,6 +108,37 @@ test("seniority excludes a work entry labeled as an internship in its subtitle",
   );
 });
 
+test("a separated work label does not alter a dated job or its seniority", () => {
+  const date = "Jan 2023 - Dec 2024";
+  const title = "Full-time Engineer | Acme Corp";
+  const bullet = "- Reduced latency by 30%.";
+  for (const [label, group] of [
+    ["Summer Internship", "experienced"],
+    ["Taipei, Taiwan", null],
+    ["Remote", null],
+  ]) {
+    for (const source of [
+      ["Experience", title + " | " + date, label, "", bullet].join("\n"),
+      [
+        at("Experience", 40, 750, 14),
+        at(title, 40, 725),
+        at(date, 430, 725),
+        at(label, 40, 712),
+        at(bullet, 52, 600),
+      ],
+    ]) {
+      const document = decomposeResume(source);
+      const { entries } = document.sections[0];
+      assert.deepEqual(
+        entries.map(({ organization }) => organization),
+        ["Acme Corp", ""],
+        label,
+      );
+      assert.equal(assessResume(document, { today }).group, group, label);
+    }
+  }
+});
+
 test("a larger project header owns its following prose result", () => {
   const document = decomposeResume([
     at("Projects", 40, 750, 14),

@@ -643,11 +643,12 @@ export function decomposeResume(source) {
       if (
         entry?.date &&
         !projectResult &&
-        (!entry.organization ||
-          (end === index + 1 &&
-            isMetadataSubtitle(section.kind, line, previous))) &&
         entry.items.length === 0 &&
         isBulletLine(lines[end]) &&
+        (!entry.organization ||
+          (end === index + 1 &&
+            isMetadataSubtitle(section.kind, line, previous) &&
+            continuesHeader(lines[end], line))) &&
         !sentence
       ) {
         entry.organization = [
