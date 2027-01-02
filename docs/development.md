@@ -148,11 +148,11 @@ unused toolchains only when less than 40 GB is free. Running
 `./scripts/test.sh` locally still runs every gate.
 
 On a pull request a `preflight` job runs first, and the lanes, the Windows clippy
-job, the mutation plan and the shards wait for it. It reads the gate receipt the
-pushed head carries and fails when a non-Bot change in the Rust scope has none,
-so a missing receipt costs a minute instead of a Rust build. It fails closed: a
-note that cannot be fetched or read, or a head that moved while it was gathered,
-is a failure, never a pass.
+job, the macOS and mutation plans and the jobs they start wait for it. It reads
+the gate receipt the pushed head carries and fails when a non-Bot change in the
+Rust scope has none, so a missing receipt costs a minute instead of a Rust build.
+It fails closed: a note that cannot be fetched or read, or a head that moved
+while it was gathered, is a failure, never a pass.
 It is cost control, not a security boundary, because a pull request runs its own
 workflow and can edit the job; what binds is that a held run is approved only on
 the same check. The checker, the note fetcher and the gatherer are the base
@@ -172,10 +172,33 @@ before moving selected text.
 lane, the Windows clippy job and the independent security audit to succeed, and
 on a pull request the mutation plan and every shard too; shards wait for the
 gate lanes and may be skipped only when the plan found no mutants or a lane
-failed, in which case
-`check` fails on the lane. A push to main or a merge queue entry plans no
-mutants, so `check` reports as soon as the lanes, the Windows clippy job and the
-audit finish. The workflow also runs on
+failed, in which case `check` fails on the lane. Pushes to main and merge queue
+entries plan no mutants.
+
+On pull requests, `plan-macos` compares the tested merge with the main commit it
+is built on, and on merge groups with the event's base. On pushes to main it
+compares against the last release, `refs/tags/latest`. If a script change failed
+on macOS or never ran there, even a later documentation change retries the
+suites before publishing. If the tag cannot be fetched, the suites run.
+
+The `macos-scripts` job runs the fetch gate note, interview run budget and
+interactive review hook suites on `macos-15` when a change touches a path listed
+in the `Detect changes that need macOS` step of `.github/workflows/check.yml`.
+Both `check` and the rolling release require a successful plan and accept a
+skipped job only when the plan found no relevant changes.
+
+If the plan selects `macos-scripts` and the job reports `cancelled` or
+`abandoned`, `check` warns and continues to the mutation results. This can
+happen when no macOS runner picks up the job. A test failure still fails
+`check`. The rolling release requires the selected suites to pass because
+the macOS build tests only Rust.
+
+To verify the scripts after a warning, re-run `macos-scripts` or send the job
+link to a maintainer with write access. Re-running `check` alone does not run
+the suites. `scripts/ready-label.py` counts a cancelled job as failing, so the
+pull request gets no ready label until `macos-scripts` is re-run.
+
+The workflow also runs on
 `merge_group`, so once main has a merge queue, it tests each pull request on top
 of the main it will land on; two pull requests that pass against their own bases
 can still break main together. A merge group saves no caches, since its queue

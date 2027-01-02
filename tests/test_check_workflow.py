@@ -1,5 +1,6 @@
 """The shape of the mutation job and the aggregate status in check.yml."""
 
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -14,28 +15,16 @@ import support
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def header(body, key):
-    """The value of a job-level key, with a folded scalar joined to one line."""
-    found = re.search(rf"^    {key}: (.*(?:\n      .*)*)", body, re.M)
-    if found is None:
-        raise AssertionError(f"job no longer sets {key}")
-    return " ".join(found[1].replace(">-", "").split())
-
-
-def needs_of(body):
-    return set(re.findall(r"[a-z][a-z-]*", header(body, "needs")))
-
-
 class MutantsJobTests(unittest.TestCase):
     def setUp(self):
         self.body = support.job("mutants")
 
     def test_waits_for_the_gates_and_the_plan(self):
-        needs = needs_of(self.body)
+        needs = support.needs_of(self.body)
         self.assertLessEqual({"gates", "plan-mutants"}, needs)
 
     def test_starts_only_after_both_succeed_with_work_to_do(self):
-        condition = header(self.body, "if").strip("${} ")
+        condition = support.header(self.body, "if").strip("${} ")
         # Exactly these terms, all required. `!cancelled()` replaces the
         # implicit success() that would otherwise skip the job. plan-mutants
         # is skipped on push and merge_group, where its count output is empty
@@ -143,7 +132,9 @@ class MutantsLocalRunDocsTests(unittest.TestCase):
 
 class AggregateStatusTests(unittest.TestCase):
     def test_release_does_not_wait_for_mutants(self):
-        self.assertNotIn("mutants", header(support.job("release"), "needs"))
+        needs = support.needs_of(support.job("release"))
+        self.assertNotIn("mutants", needs)
+        self.assertNotIn("plan-mutants", needs)
 
 
 def steps_text(body):
@@ -175,11 +166,13 @@ class PreflightJobTests(unittest.TestCase):
         self.body = support.job("preflight")
 
     def test_runs_only_for_a_pull_request(self):
-        self.assertEqual("github.event_name == 'pull_request'", header(self.body, "if"))
+        self.assertEqual(
+            "github.event_name == 'pull_request'", support.header(self.body, "if")
+        )
 
     def test_is_bounded_and_read_only(self):
-        self.assertEqual("ubuntu-24.04", header(self.body, "runs-on"))
-        self.assertEqual("5", header(self.body, "timeout-minutes"))
+        self.assertEqual("ubuntu-24.04", support.header(self.body, "runs-on"))
+        self.assertEqual("5", support.header(self.body, "timeout-minutes"))
         perms = support.section(
             self.body, "    permissions:\n", "\n    steps:", "permissions"
         )
@@ -339,7 +332,7 @@ class PreflightJobTests(unittest.TestCase):
 class PreflightWiringTests(unittest.TestCase):
     def test_gates_wait_for_it_and_keep_the_skipped_arm(self):
         body = support.job("gates")
-        self.assertIn("preflight", needs_of(body))
+        self.assertIn("preflight", support.needs_of(body))
         self.assertEqual(
             [
                 "!cancelled()",
@@ -347,37 +340,48 @@ class PreflightWiringTests(unittest.TestCase):
                 "github.event_name != 'schedule'",
                 "github.event_name != 'workflow_dispatch'",
             ],
-            [t.strip() for t in header(body, "if").strip("${} ").split("&&")],
+            [t.strip() for t in support.header(body, "if").strip("${} ").split("&&")],
         )
 
     def test_the_plan_waits_for_it_without_cancelled(self):
         plan = support.job("plan-mutants")
-        self.assertIn("preflight", needs_of(plan))
-        self.assertNotIn("cancelled()", header(plan, "if"))
-        self.assertNotIn("always()", header(plan, "if"))
+        self.assertIn("preflight", support.needs_of(plan))
+        self.assertNotIn("cancelled()", support.header(plan, "if"))
+        self.assertNotIn("always()", support.header(plan, "if"))
 
     def test_the_aggregate_lists_it(self):
         body = support.job("check")
-        self.assertIn("preflight", needs_of(body))
+        self.assertIn("preflight", support.needs_of(body))
         self.assertIn("| preflight |", body)
         self.assertIn("PREFLIGHT: ${{ needs.preflight.result }}", body)
 
     def test_release_and_build_do_not_wait_for_it(self):
-        self.assertNotIn("preflight", needs_of(support.job("release")))
+        self.assertNotIn("preflight", support.needs_of(support.job("release")))
         self.assertNotIn("\n    needs:", support.job("build"))
 
     def test_release_survives_the_skipped_preflight_behind_the_gates(self):
         # A push skips preflight, and an implicit success() fails a job whose
         # ancestor was skipped even when its direct needs passed. Release sat
         # skipped on every push to main that way, leaving `latest` stale.
-        condition = header(support.job("release"), "if")
+        condition = support.header(support.job("release"), "if")
         results = dict.fromkeys(
-            ("gates", "audit", "build", "windows-clippy"), "success"
+            (
+                "gates",
+                "audit",
+                "build",
+                "windows-clippy",
+                "plan-macos",
+                "macos-scripts",
+            ),
+            "success",
         )
-        self.assertTrue(evaluate(condition, "push", results, outputs={}))
+        outputs = {"plan-macos.needed": "true"}
+        self.assertTrue(evaluate(condition, "push", results, outputs=outputs))
         for name in results:
             for bad in ("failure", "skipped", "cancelled"):
-                self.assertFalse(evaluate(condition, "push", {**results, name: bad}))
+                self.assertFalse(
+                    evaluate(condition, "push", {**results, name: bad}, outputs=outputs)
+                )
         self.assertFalse(evaluate(condition, "push", results, cancelled=True))
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
             self.assertFalse(evaluate(condition, event, results), event)
@@ -420,7 +424,7 @@ def evaluate(condition, event, results, cancelled=False, outputs=None, pull=None
 
 
 def direct_needs(body):
-    return needs_of(body) if "\n    needs:" in "\n" + body else set()
+    return support.needs_of(body) if "\n    needs:" in "\n" + body else set()
 
 
 def ancestors(body):
@@ -432,10 +436,17 @@ def ancestors(body):
 def simulate(event, preflight_fails=False):
     """Each gating job's result, assuming a job that starts passes."""
     results = {}
-    outputs = {"plan-mutants.count": "3"}
-    for name in ("preflight", "gates", "plan-mutants", "mutants"):
+    outputs = {"plan-mutants.count": "3", "plan-macos.needed": "true"}
+    for name in (
+        "preflight",
+        "gates",
+        "plan-macos",
+        "macos-scripts",
+        "plan-mutants",
+        "mutants",
+    ):
         body = "\n" + support.job(name)
-        condition = header(body, "if") if "\n    if:" in body else "True"
+        condition = support.header(body, "if") if "\n    if:" in body else "True"
         runs = evaluate(condition, event, results, outputs=outputs)
         if not re.search(r"\b(always|cancelled|failure|success)\(\)", condition):
             # No status function: GitHub adds success(), which a skipped or
@@ -451,8 +462,8 @@ class WindowsClippyJobTests(unittest.TestCase):
         self.body = support.job("windows-clippy")
 
     def test_lints_every_target_of_both_crates_and_runs_no_test(self):
-        self.assertEqual("windows-2025", header(self.body, "runs-on"))
-        self.assertEqual("20", header(self.body, "timeout-minutes"))
+        self.assertEqual("windows-2025", support.header(self.body, "runs-on"))
+        self.assertEqual("20", support.header(self.body, "timeout-minutes"))
         steps = steps_text(self.body)
         # A step that may fail or be skipped would let a warning through, and so
         # would another shell, directory, environment or checked-out ref.
@@ -490,16 +501,18 @@ class WindowsClippyJobTests(unittest.TestCase):
         # `check` needs success from both, and `ConditionModelTests` drives
         # the `gates` condition through `simulate()`. The one clause added
         # skips a pull request from a fork's main, which the gates refuse.
-        gates = header(support.job("gates"), "if").removesuffix(" }}")
+        gates = support.header(support.job("gates"), "if").removesuffix(" }}")
         fork_main = (
             "(github.event_name != 'pull_request'"
             " || github.event.pull_request.head.repo.full_name == github.repository"
             " || github.event.pull_request.head.ref != 'main')"
         )
-        self.assertEqual(f"{gates} && {fork_main} }}}}", header(self.body, "if"))
+        self.assertEqual(
+            f"{gates} && {fork_main} }}}}", support.header(self.body, "if")
+        )
 
     def test_skips_a_pull_request_from_a_forks_main(self):
-        condition = header(self.body, "if")
+        condition = support.header(self.body, "if")
         passed = {"preflight": "success"}
         fork = {"head.repo.full_name": "fork"}
         self.assertFalse(
@@ -517,19 +530,33 @@ class WindowsClippyJobTests(unittest.TestCase):
         )
 
     def test_the_aggregate_requires_it(self):
-        self.assertEqual({"preflight"}, needs_of(self.body))
+        self.assertEqual({"preflight"}, support.needs_of(self.body))
         body = support.job("check")
-        self.assertIn("windows-clippy", needs_of(body))
+        self.assertIn("windows-clippy", support.needs_of(body))
         self.assertIn("| windows-clippy |", body)
         self.assertIn("WINDOWS: ${{ needs.windows-clippy.result }}", body)
 
 
 class ConditionModelTests(unittest.TestCase):
+    def test_needs_ignore_comments_and_blank_lines(self):
+        for indent in ("    ", "      "):
+            with self.subTest(indent=indent):
+                body = (
+                    "    needs:  # direct dependencies\n"
+                    f"{indent}- gates\n\n"
+                    f"{indent}# - mutants\n"
+                    f"{indent}- macos-scripts\n"
+                    "    runs-on: ubuntu-24.04\n"
+                )
+                self.assertEqual(support.needs_of(body), {"gates", "macos-scripts"})
+
     def test_a_pull_request_runs_everything_when_the_evidence_holds(self):
         self.assertEqual(
             {
                 "preflight": "success",
                 "gates": "success",
+                "plan-macos": "success",
+                "macos-scripts": "success",
                 "plan-mutants": "success",
                 "mutants": "success",
             },
@@ -541,6 +568,8 @@ class ConditionModelTests(unittest.TestCase):
             {
                 "preflight": "failure",
                 "gates": "skipped",
+                "plan-macos": "skipped",
+                "macos-scripts": "skipped",
                 "plan-mutants": "skipped",
                 "mutants": "skipped",
             },
@@ -552,58 +581,345 @@ class ConditionModelTests(unittest.TestCase):
             results = simulate(event)
             self.assertEqual("skipped", results["preflight"], event)
             self.assertEqual("success", results["gates"], event)
+            self.assertEqual("success", results["macos-scripts"], event)
             self.assertEqual("skipped", results["mutants"], event)
 
     def test_a_schedule_runs_no_gates(self):
         self.assertEqual("skipped", simulate("schedule")["gates"])
 
     def test_a_cancelled_run_starts_no_gates(self):
-        gates = header(support.job("gates"), "if")
+        gates = support.header(support.job("gates"), "if")
         self.assertFalse(
             evaluate(gates, "pull_request", {"preflight": "success"}, cancelled=True)
         )
 
 
+class MacosScriptsTests(unittest.TestCase):
+    suites = (
+        "tests/test_fetch_gate_note.py",
+        "tests/test_interview_run_budget.py",
+        "tests/test_interactive_review_hook.py",
+    )
+
+    def run_plan(self, repo, base, event="pull_request", **env):
+        step = support.step(support.job("plan-macos"), "Detect changes that need macOS")
+        output = repo / ".git/output"
+        output.write_text("")
+        done = subprocess.run(
+            [*support.actions_shell(step), "-c", support.run_block(step)],
+            cwd=repo,
+            env=dict(
+                support.GIT_ENV,
+                BASE=base,
+                GITHUB_EVENT_NAME=event,
+                GITHUB_OUTPUT=str(output),
+                **env,
+            ),
+            capture_output=True,
+            text=True,
+        )
+        return done, output.read_text()
+
+    def test_shallow_checkout_fetches_only_the_event_base(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            origin = Path(scratch)
+            support.scratch_repo(origin)
+            support.commit_files(origin, {"README.md": "older"})
+            base = support.commit_files(origin, {"README.md": "base"})
+            support.git(origin, "tag", "base-tag")
+            support.commit_files(origin, {"scripts/tool": "changed"})
+            support.commit_files(origin, {"README.md": "head"})
+            repo = origin / "checkout"
+            support.git(origin, "clone", "--depth=2", origin.as_uri(), repo)
+            support.git(repo, "config", "remote.origin.tagOpt", "--tags")
+            done, output = self.run_plan(repo, base, event="merge_group")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(output, "needed=true\n")
+            self.assertEqual(support.git(repo, "rev-list", "--count", base), "1")
+            self.assertEqual(support.git(repo, "tag"), "")
+
+    def test_a_pull_request_ignores_what_main_gained_since_the_event_base(self):
+        self.assertIn("          fetch-depth: 2\n", support.job("plan-macos"))
+        for path, needed in (("README.md", "false"), ("scripts/other", "true")):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as scratch:
+                origin = Path(scratch)
+                support.scratch_repo(origin)
+                base = support.commit_files(origin, {"docs.md": "base"})
+                support.git(origin, "checkout", "-q", "-b", "topic")
+                support.commit_files(origin, {path: "changed"})
+                support.git(origin, "checkout", "-q", "-b", "merged", base)
+                support.commit_files(origin, {"scripts/tool": "changed on main"})
+                support.git(origin, "merge", "-q", "--no-ff", "-m", "merge", "topic")
+                for depth, code, expected in (
+                    (2, 0, f"needed={needed}\n"),
+                    # Without its first parent the merge cannot be judged.
+                    (1, 128, ""),
+                ):
+                    repo = origin / f"checkout-{depth}"
+                    support.git(
+                        origin, "clone", f"--depth={depth}", origin.as_uri(), repo
+                    )
+                    done, output = self.run_plan(repo, base)
+                    self.assertEqual(done.returncode, code, done.stderr)
+                    self.assertEqual(output, expected)
+
+    def test_push_checks_scripts_since_the_last_release(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            origin = Path(scratch)
+            support.scratch_repo(origin)
+            published = support.commit_files(origin, {"README.md": "base"})
+            before = support.commit_files(origin, {"scripts/tool": "changed"})
+            support.commit_files(origin, {"README.md": "head"})
+            repo = origin / "checkout"
+            support.git(origin, "clone", "--depth=1", origin.as_uri(), repo)
+            support.git(repo, "tag", "latest")
+            for latest, needed in (
+                (None, "true"),
+                (published, "true"),
+                (before, "false"),
+            ):
+                with self.subTest(latest=latest):
+                    if latest:
+                        support.git(origin, "tag", "-f", "latest", latest)
+                    done, output = self.run_plan(repo, before, event="push")
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(output, f"needed={needed}\n")
+
+    def test_change_detection_uses_the_tested_tree_and_fails_on_a_bad_base(self):
+        body = support.job("plan-macos")
+        step = support.step(body, "Detect changes that need macOS")
+        self.assertIn("        id: diff", step.splitlines())
+        self.assertIn("BASE: ${{ github.event.merge_group.base_sha }}", step)
+        self.assertIn("needed: ${{ steps.diff.outputs.needed }}", body)
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            support.scratch_repo(repo)
+            support.commit_files(repo, {"README.md": "base"})
+            for path in (
+                *self.suites,
+                "scripts/sub/tool",
+                "tests/support.py",
+                "tests/stubs/fetch-gate-note/git.sh",
+                "tests/stubs/interview-run-budget/guard-driver.cjs",
+                ".claude/skills/codetrial-review/workbench.py",
+                "package.json",
+                "package-lock.json",
+                ".editorconfig",
+                ".shellcheckrc",
+                ".github/workflows/check.yml",
+                "web/vendor/prettier/FETCH",
+                "web/vendor/SHA256SUMS",
+                "README.md",
+                None,
+            ):
+                with self.subTest(path=path):
+                    if path:
+                        base = support.git(repo, "rev-parse", "HEAD")
+                        support.commit_files(repo, {path: "changed"})
+                    else:
+                        base = "missing"
+                    done, output = self.run_plan(repo, base, event="merge_group")
+                    if path is None:
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertEqual(output, "")
+                    else:
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        needed = "false" if path == "README.md" else "true"
+                        self.assertEqual(output, f"needed={needed}\n")
+
+    def test_a_failed_comparison_fails_the_plan(self):
+        # The base is present, so only the comparison itself can fail.
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Path(scratch)
+            support.scratch_repo(repo)
+            base = support.commit_files(repo, {"README.md": "base"})
+            support.commit_files(repo, {"scripts/tool": "changed"})
+            stubs = repo / ".git/stubs"
+            stubs.mkdir()
+            support.write_executable(
+                stubs / "git",
+                "#!/bin/sh\n"
+                '[ "$1" != diff ] || { echo "stub: diff failed" >&2; exit 128; }\n'
+                f'exec {shlex.quote(shutil.which("git"))} "$@"\n',
+            )
+            path = f"{stubs}{os.pathsep}{support.GIT_ENV['PATH']}"
+            for event in ("pull_request", "merge_group"):
+                with self.subTest(event=event):
+                    done, output = self.run_plan(repo, base, event, PATH=path)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertEqual(done.stderr, "stub: diff failed\n")
+                    self.assertEqual(output, "")
+
+    def test_mac_runs_each_suite_and_stops_on_failure(self):
+        job = support.job("macos-scripts")
+        step = support.step(job, "Run the macOS script suites")
+        install = support.step(job, "Install node dependencies")
+        self.assertRegex(install, r"(?m)^ +run: npm ci\b")
+        fetch = support.step(job, "Fetch the vendored assets")
+        self.assertRegex(fetch, r"(?m)^ +run: \./scripts/fetch-vendor\.sh$")
+        self.assertLess(job.index(install), job.index(fetch))
+        self.assertLess(job.index(fetch), job.index(step))
+        limits = re.findall(r"(?m)^        timeout-minutes: (\d+)$", job)
+        self.assertEqual(len(limits), len(re.findall(r"(?m)^      - ", job)))
+        self.assertLess(
+            sum(map(int, limits)), int(support.header(job, "timeout-minutes"))
+        )
+        # Any of these keys lets a job pass without testing this tree.
+        for each in (job, support.job("plan-macos"), support.job("check")):
+            self.assertNotRegex(each, r"(?m)^ +(?:continue-on-error|ref):")
+        for each in (install, fetch, step):
+            self.assertNotRegex(each, r"(?m)^ +if:")
+        runner = "scripts/run-python-tests.py"
+        calls = [
+            f"{runner} {self.suites[0]}",
+            f"{runner} --processes --jobs 1 {self.suites[1]}",
+            f"{runner} {self.suites[2]}",
+        ]
+        stubs = """
+            timeout() { :; }
+            python3() { echo "$*" >&2; [ "$*" != "$FAIL" ]; }
+        """
+        for fail in ("", *calls):
+            with self.subTest(fail=fail):
+                done = subprocess.run(
+                    [
+                        *support.actions_shell(step),
+                        "-c",
+                        stubs + support.run_block(step),
+                    ],
+                    env=dict(os.environ, FAIL=fail),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(done.returncode, 1 if fail else 0, done.stderr)
+                expected = calls[: calls.index(fail) + 1] if fail else calls
+                self.assertEqual(done.stderr.splitlines(), expected)
+
+        # Without a timeout tool, the fetch gate suite skips itself and passes.
+        stubs = "command() { false; }; brew() { :; }; python3() { echo ran; }\n"
+        done = subprocess.run(
+            [*support.actions_shell(step), "-c", stubs + support.run_block(step)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, "")
+
+    def test_mac_runs_only_if_planned_and_check_waits_for_both_jobs(self):
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual("skipped", simulate(event)["plan-macos"])
+        plan = support.job("plan-macos")
+        self.assertIn("preflight", support.needs_of(plan))
+        # Both platform jobs answer the same events and skip a fork's main.
+        self.assertEqual(
+            support.header(support.job("windows-clippy"), "if"),
+            support.header(plan, "if"),
+        )
+        job = support.job("macos-scripts")
+        self.assertEqual(support.header(job, "runs-on"), "macos-15")
+        self.assertIn("plan-macos", support.needs_of(job))
+        for needed in ("true", "false", ""):
+            for result in ("success", "failure", "skipped"):
+                runs = evaluate(
+                    support.header(job, "if"),
+                    "merge_group",
+                    {"plan-macos": result},
+                    outputs={"plan-macos.needed": needed},
+                )
+                self.assertEqual(runs, result == "success" and needed == "true")
+        self.assertFalse(
+            evaluate(
+                support.header(job, "if"),
+                "merge_group",
+                {"plan-macos": "success"},
+                cancelled=True,
+                outputs={"plan-macos.needed": "true"},
+            )
+        )
+        check = support.job("check")
+        self.assertLessEqual({"plan-macos", "macos-scripts"}, support.needs_of(check))
+        self.assertIn("MACOS: ${{ needs.macos-scripts.result }}", check)
+        self.assertIn("MACOS_PLAN: ${{ needs.plan-macos.result }}", check)
+        self.assertIn("MACOS_NEEDED: ${{ needs.plan-macos.outputs.needed }}", check)
+
+
 class AggregatePreflightTests(unittest.TestCase):
     """Run the aggregate job's own script over preflight results."""
 
-    def run_check(self, preflight, gates="success", windows="success", audit="success"):
-        script = run_blocks(support.job("check"))[0]
-        env = dict(
-            os.environ,
-            GATES=gates,
-            WINDOWS=windows,
-            AUDIT=audit,
-            PLAN="skipped",
-            MUTANTS="skipped",
-            PREFLIGHT=preflight,
-            GITHUB_STEP_SUMMARY=os.devnull,
+    def test_only_check_can_warn_about_an_unverified_macos_run(self):
+        release = support.header(support.job("release"), "if")
+        states = (
+            "success",
+            "failure",
+            "skipped",
+            "cancelled",
+            "abandoned",
+            "timed_out",
+            "",
         )
-        return subprocess.run(
-            ["sh", "-c", script], env=env, capture_output=True, text=True
-        )
+        for plan, result, needed in product(states, states, ("true", "false", "")):
+            with self.subTest(plan=plan, macos=result, needed=needed):
+                passed = plan == "success" and (result, needed) in (
+                    ("success", "true"),
+                    ("skipped", "false"),
+                )
+                warning = (
+                    plan == "success"
+                    and needed == "true"
+                    and result in ("abandoned", "cancelled")
+                )
+                done = support.run_check(
+                    MACOS=result, MACOS_PLAN=plan, MACOS_NEEDED=needed
+                )
+                self.assertEqual(done.returncode, 0 if passed or warning else 1)
+                self.assertEqual("::warning::" in done.stdout, warning)
+                results = {
+                    "gates": "success",
+                    "audit": "success",
+                    "build": "success",
+                    "windows-clippy": "success",
+                    "plan-macos": plan,
+                    "macos-scripts": result,
+                }
+                outputs = {"plan-macos.needed": needed}
+                self.assertEqual(
+                    evaluate(release, "push", results, outputs=outputs), passed
+                )
+
+    def test_unassigned_macos_job_names_the_job_to_retry(self):
+        for result in ("abandoned", "cancelled"):
+            with self.subTest(result=result):
+                done = support.run_check(MACOS=result)
+                self.assertIn(f"::warning::macOS scripts: {result}", done.stdout)
+                self.assertNotIn("::error::", done.stdout)
+                self.assertIn("unverified", done.stdout)
+                self.assertIn("re-run macos-scripts", done.stdout)
+                self.assertIn("maintainer", done.stdout)
+        failed = support.run_check(MACOS="failure")
+        self.assertNotIn("re-run", failed.stdout)
 
     def test_success_and_skipped_pass(self):
         for result in ("success", "skipped"):
-            self.assertEqual(0, self.run_check(result).returncode, result)
+            self.assertEqual(0, support.run_check(PREFLIGHT=result).returncode, result)
 
     def test_a_failed_preflight_names_the_evidence_check(self):
         # The gates are skipped behind it, so its message has to come first.
-        done = self.run_check("failure", gates="skipped")
+        done = support.run_check(PREFLIGHT="failure", GATES="skipped")
         self.assertEqual(1, done.returncode)
         self.assertIn("evidence", done.stdout.lower())
 
     def test_a_cancelled_preflight_fails(self):
-        self.assertEqual(1, self.run_check("cancelled", gates="skipped").returncode)
+        done = support.run_check(PREFLIGHT="cancelled", GATES="skipped")
+        self.assertEqual(1, done.returncode)
 
     def test_a_failed_audit_job_fails_check_and_names_the_pins(self):
-        done = self.run_check("success", audit="failure")
+        done = support.run_check(AUDIT="failure")
         self.assertEqual(1, done.returncode)
         self.assertIn("avatar pin", done.stdout)
 
     def test_only_a_windows_clippy_success_passes(self):
         for result in ("failure", "skipped", "cancelled"):
-            done = self.run_check("success", windows=result)
+            done = support.run_check(WINDOWS=result)
             self.assertEqual(1, done.returncode, result)
             self.assertIn("windows clippy", done.stdout.lower(), result)
 

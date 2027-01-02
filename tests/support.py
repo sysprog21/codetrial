@@ -166,6 +166,24 @@ def job(name, text=None):
     return body[: following.start()] if following else body
 
 
+def header(body, key):
+    """The value of a job-level key, with continuation lines folded."""
+    found = re.search(
+        rf"^    {re.escape(key)}:(.*(?:\n(?:     |    - ).*)*)", body, re.M
+    )
+    if found is None:
+        raise AssertionError(f"job no longer sets {key}")
+    return " ".join(found[1].replace(">-", "").split())
+
+
+def needs_of(body):
+    # Job IDs cannot contain '#'. Drop comments before folding the list
+    # so a commented-out dependency cannot satisfy a gate assertion.
+    lines = (line.partition("#")[0].rstrip() for line in body.splitlines())
+    needs = header("\n".join(line for line in lines if line), "needs")
+    return set(re.findall(r"[a-zA-Z_][a-zA-Z0-9_-]*", needs))
+
+
 def step(text, name):
     return section(text, f"      - name: {name}\n", "\n      - ", f"step {name}")
 
@@ -214,3 +232,28 @@ def actions_shell(step):
     own = rf"^(?: {{{n}}}| {{{n - 2}}}- )shell:[ \t]*(.*?)(?:[ \t]+#.*)?$"
     named = re.search(own, step, re.M)
     return ACTIONS_SHELLS[named[1].strip("'\"") if named else None]
+
+
+def run_check(**overrides):
+    """Run the aggregate check with passing job results unless overridden."""
+    aggregate = step(job("check"), "Require every gate lane and mutation shard")
+    env = dict(
+        os.environ,
+        PREFLIGHT="success",
+        GATES="success",
+        WINDOWS="success",
+        AUDIT="success",
+        MACOS="success",
+        MACOS_PLAN="success",
+        MACOS_NEEDED="true",
+        PLAN="success",
+        MUTANTS="success",
+        GITHUB_STEP_SUMMARY=os.devnull,
+    )
+    env.update(overrides)
+    return subprocess.run(
+        [*actions_shell(aggregate), "-c", run_block(aggregate)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
