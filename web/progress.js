@@ -7,6 +7,7 @@ import {
   sanitizeReport,
   unclearLinesOf,
 } from "./lib.js";
+import { BROWSER_PRACTICE_SOURCE, isBrowserPractice } from "./history.js";
 import { LEVELS } from "./problem-picker.js";
 
 export const progressPhases = frameworkPhases;
@@ -135,6 +136,7 @@ export function progressEntryId(raw) {
 
 export function normalizeProgressEntry(raw) {
   const entry = unwrapEntry(raw);
+  const browserPractice = isBrowserPractice(entry.report);
   const report = sanitizeReport(entry.report);
   const recordedDecision = ["HIRE", "NO_HIRE"].includes(entry.report?.decision)
     ? entry.report.decision
@@ -157,6 +159,8 @@ export function normalizeProgressEntry(raw) {
   return {
     id: progressEntryId(raw),
     reportRevision: normalizeReportRevision(entry.reportRevision),
+    browserPractice,
+    deviceOnly: browserPractice && !raw?.payload,
     at: entryTime(raw),
     problemId: typeof entry.problemId === "string" ? entry.problemId : "",
     // Only an unchecked row with a non-blank string problem id offers a reload.
@@ -207,7 +211,12 @@ export function savedAttemptReport(attempt) {
       interviewMode: attempt.interviewMode,
     }),
     incomplete: !attempt.scored,
-    unscored: !attempt.scored && !attempt.report.incomplete,
+    unscored:
+      attempt.browserPractice ||
+      (!attempt.scored && !attempt.report.incomplete),
+    ...(attempt.browserPractice
+      ? { assessmentSource: BROWSER_PRACTICE_SOURCE }
+      : {}),
     ...attempt.savedMetrics,
   };
 }

@@ -146,6 +146,16 @@ problem selection and restores no interview progress. Neither mode treats a
 refresh as cheating. See [interview selection](docs/interview-selection.md) for
 tab behavior, storage requirements and the selection boundary.
 
+For text practice with the browser's built-in Prompt API, choose Practice,
+Coding only and Editor. In Advanced settings, select Browser AI. Start text
+practice to load the model, then use Transcript to ask questions. Run tests
+to get feedback on your code. Ungraded summaries stay on this device.
+Guest reports are temporary.
+
+This option uses no LiveKit room, microphone, camera or cloud interviewer.
+It requires a server without recording. C, C++ and Java runs still use
+Compiler Explorer when enabled.
+
 Jim asks short, targeted questions between logical blocks, offers progressive
 conceptual hints, and uses the latest test run in the final assessment. Voice
 responses stop when the candidate interrupts. Say "can I get a hint?" when

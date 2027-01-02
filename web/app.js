@@ -8,6 +8,8 @@ import {
   SHOW_SOURCES_KEY,
   clamp,
   codingLoop,
+  supportsBrowserPractice,
+  BROWSER_PRACTICE_REQUIREMENTS,
   interviewMode,
   languageLabel,
   modeIsWhiteboard,
@@ -18,6 +20,7 @@ import {
 } from "./lib.js";
 import {
   clearReportHistory,
+  isBrowserPractice,
   deleteReport,
   readDeviceHistory,
   renameLocalHistory,
@@ -453,6 +456,8 @@ function normalizePreset(raw) {
     normalizedSettings.exampleDrawing = settings.exampleDrawing;
   if (typeof settings.candidateLed === "boolean")
     normalizedSettings.candidateLed = settings.candidateLed;
+  if (typeof settings.browserPractice === "boolean")
+    normalizedSettings.browserPractice = settings.browserPractice;
   if (
     typeof settings.indent === "string" &&
     [...nodes.editorIndent.options].some(
@@ -610,6 +615,7 @@ function currentPreset() {
     interviewMode: mode,
     exampleDrawing: nodes.exampleDrawing.checked,
     candidateLed: nodes.candidateLed.checked,
+    browserPractice: browserPractice.checked,
     indent: nodes.editorIndent.value,
     editorOptions: selectedEditorOptions(),
   };
@@ -620,6 +626,8 @@ function applyPreset(settings) {
     nodes.exampleDrawing.checked = settings.exampleDrawing;
   if (typeof settings.candidateLed === "boolean")
     nodes.candidateLed.checked = settings.candidateLed;
+  if (typeof settings.browserPractice === "boolean")
+    browserPractice.checked = settings.browserPractice;
   if (typeof settings.indent === "string") {
     nodes.editorIndent.value = settings.indent;
     saveIndent(settings.indent);
@@ -1081,7 +1089,11 @@ const PROGRESS_WORDING = {
   account: "saved to your account",
   device: "saved on this device",
 };
-const progressWording = () => PROGRESS_WORDING[progressSource] ?? "saved";
+const progressWording = () =>
+  progressSource === "account" &&
+  progressNormalized.some((row) => row.deviceOnly)
+    ? "saved to your account or this device"
+    : (PROGRESS_WORDING[progressSource] ?? "saved");
 let progressLogin = null;
 const progressFilters = {
   problemId: nodes.progressProblem,
@@ -1363,6 +1375,27 @@ nodes.exampleDrawing.addEventListener("change", () => {
 });
 nodes.candidateLed.addEventListener("change", rememberSettings);
 
+const browserPractice = document.querySelector("#browser-practice");
+const practiceNote = document.querySelector("#browser-practice-note");
+browserPractice.addEventListener("change", () => {
+  rememberSettings();
+  applyCostNote();
+});
+
+function incompatiblePractice() {
+  return (
+    browserPractice.checked &&
+    !supportsBrowserPractice({
+      selection: selectionMode,
+      interviewLoop,
+      mode,
+      exampleDrawing: nodes.exampleDrawing.checked,
+      candidateLed: nodes.candidateLed.checked,
+      recordingEnabled: globalThis.CODETRIAL_RECORDING_ENABLED,
+    })
+  );
+}
+
 const start = document.querySelector("#start");
 
 let signInFirst = false;
@@ -1403,6 +1436,7 @@ function syncSelectionMode() {
 start.addEventListener("click", async () => {
   syncSelectionMode();
   if (
+    incompatiblePractice() ||
     (selectionMode === "practice" && !problem) ||
     (selectionMode === "strict" &&
       (!historyReady || accountHistory !== true)) ||
@@ -1418,6 +1452,8 @@ start.addEventListener("click", async () => {
   // button was pressed and 60 by the time it was answered, and the same for
   // the round plan and the profile beside them. One read, then go.
   const destination = new URL("/interview", window.location.origin);
+  if (browserPractice.checked)
+    destination.searchParams.set("interviewer", "local");
   // The scenario's page name, not the id: the address bar is on screen for the
   // whole interview, and the id is the published problem's slug.
   const strict = selectionMode === "strict";
@@ -1595,7 +1631,14 @@ function syncLobbyControls() {
   const accountBusy = accountUpdatePending();
   // Practice may start a manual pick during the initial history load. Strict
   // waits for a signed-in account and suggested difficulties to settle.
+  const incompatible = incompatiblePractice();
+  browserPractice.disabled = starting;
+  practiceNote.classList.toggle("visually-hidden", !incompatible);
+  practiceNote.textContent = incompatible
+    ? `${BROWSER_PRACTICE_REQUIREMENTS} Or clear Browser AI (text only) in Advanced settings for a voice interview.`
+    : "";
   start.disabled =
+    incompatible ||
     (selectionMode === "practice" && !problem) ||
     (selectionMode === "strict" &&
       (!historyReady || accountHistory !== true)) ||
@@ -2028,7 +2071,11 @@ async function renderServerHistory(generation, recheckReports401) {
     // The server reads its rows back under page names, so no map is needed.
     const rows = withLocalCode(data.reports);
     reports = rows.map(pickerEntry);
-    showProgress(rows, "account");
+    const practice = readDeviceHistory().filter(
+      (row) =>
+        isBrowserPractice(row?.report) && row.deviceLogin === progressLogin,
+    );
+    showProgress([...rows, ...practice], "account");
   } catch (error) {
     if (generation !== historyLoad) return;
     if (recheckReports401 && error.status === 401) {
@@ -2039,6 +2086,12 @@ async function renderServerHistory(generation, recheckReports401) {
     }
     showProgressError("Could not load saved account progress.");
   }
+}
+
+function belongsToCurrentLogin(row) {
+  return (
+    !row?.deviceLogin || (accountHistory && row.deviceLogin === progressLogin)
+  );
 }
 
 /// Local history saved before problems had page names carries published ids.
@@ -2063,7 +2116,10 @@ async function renderLocalHistory(generation = historyLoad) {
         pageMapLookupFailed = true;
       }
     }
-    reports = entries.map(pickerEntry);
+    entries = entries.filter(belongsToCurrentLogin);
+    reports = entries
+      .filter((row) => !isBrowserPractice(row?.report))
+      .map(pickerEntry);
     showProgress(entries, "device", pageMapLookupFailed);
   } catch {
     if (generation !== historyLoad) return;
@@ -2134,7 +2190,10 @@ async function deleteSavedReports() {
   syncLobbyControls();
   nodes.reportDeleteStatus.textContent = "";
   try {
-    const result = await clearReportHistory({ account: accountHistory });
+    const result = await clearReportHistory({
+      account: accountHistory,
+      login: progressLogin,
+    });
     if (result === "cleared") {
       showReportDeleteStatus(
         "Saved reports and progress were deleted.",
@@ -2187,6 +2246,7 @@ async function deleteSavedReport(attempt, when, button) {
     // drawn then is this device's, so only `true` names an account list.
     const result = await deleteReport(attempt.id, {
       account: accountHistory === true,
+      deviceOnly: attempt.deviceOnly,
     });
     if (result !== "failed") {
       if (result === "account-deleted-local-failed") {
@@ -2602,6 +2662,12 @@ function setInterviewMode(value) {
 /// span projects. Enabled candidate video is "any camera video" because a
 /// skipped camera or a hand-off to the presenter sends none.
 function applyCostNote() {
+  if (browserPractice.checked) {
+    nodes.costNote.hidden = false;
+    nodes.costNote.textContent =
+      "Text practice uses the browser model. No microphone, camera or LiveKit room.";
+    return;
+  }
   const voice = candidateVideo
     ? "your voice and any camera video"
     : "your voice";
@@ -2619,6 +2685,7 @@ function applyCostNote() {
 }
 
 function rememberSettings() {
+  syncLobbyControls();
   writeStored(
     SETTINGS_KEY,
     JSON.stringify({
@@ -2627,6 +2694,7 @@ function rememberSettings() {
       interviewMode: mode,
       exampleDrawing: nodes.exampleDrawing.checked,
       candidateLed: nodes.candidateLed.checked,
+      browserPractice: browserPractice.checked,
     }),
   );
 }
@@ -2643,6 +2711,7 @@ function restoreSettings() {
   if (!settings || typeof settings !== "object") return;
   nodes.exampleDrawing.checked = settings.exampleDrawing === true;
   nodes.candidateLed.checked = settings.candidateLed === true;
+  browserPractice.checked = settings.browserPractice === true;
   if (
     durations.some(
       (button) => Number(button.dataset.duration) === settings.durationMin,
@@ -2789,7 +2858,8 @@ function linkedHistoryStatus(destination, deviceEntries) {
   const deviceRow =
     accountHistory === true
       ? (deviceEntries ?? readDeviceHistory()).find(
-          (row) => progressEntryId(row) === attemptId,
+          (row) =>
+            belongsToCurrentLogin(row) && progressEntryId(row) === attemptId,
         )
       : undefined;
   const deviceCopy =
@@ -2831,7 +2901,8 @@ function showProgress(entries, source, pageMapLookupFailed = false) {
     destination,
     deviceEntries,
   );
-  const erasable = entries.length > 0 || deviceEntries?.length > 0;
+  const erasable =
+    entries.length > 0 || deviceEntries?.some(belongsToCurrentLogin);
   nodes.historyHeader.hidden =
     !erasable && nodes.recordingHistory?.hidden !== false;
   nodes.deleteReports.hidden = !erasable;

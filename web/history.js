@@ -10,6 +10,12 @@ export const reviewHistoryKey = "codetrial_review_history";
 const REVIEW_HISTORY_CAP = 500;
 const REVIEW_HISTORY_BYTES = 164 * 1024;
 
+export const BROWSER_PRACTICE_SOURCE = "browser_local";
+
+export function isBrowserPractice(report) {
+  return report?.assessmentSource === BROWSER_PRACTICE_SOURCE;
+}
+
 // Every request here is a small same-origin call, and every one of them is
 // awaited by something the candidate is looking at: a stalled save leaves the
 // report page saying "Saving report..." with no end, and a stalled clear leaves
@@ -292,6 +298,7 @@ export async function saveReportHistory(
   }
 
   const local = saveLocalReport(entry, storage);
+  if (isBrowserPractice(entry?.report)) return { local, account: "skipped" };
   const account = await inOrder(entry?.id, () =>
     saveAccountReport(entry, fetcher),
   );
@@ -331,15 +338,21 @@ function inOrder(id, save) {
 /// another tab leaves a copy this browser can no longer authenticate a delete
 /// for, and clearing the local half of that would report an erasure that only
 /// happened on this device.
+/// A known login must still match so a stale lobby cannot clear another
+/// user's reports. A signed-out lobby follows a new sign-in in another tab
+/// to clear the account copy too.
 export async function clearReportHistory({
   account = false,
+  login,
   fetcher = fetch,
   storage,
 } = {}) {
   try {
     const session = await sessionState(fetcher);
-    if (session === "failed") return "failed";
-    if (session === "in") {
+    if (!session) return "failed";
+    const currentLogin = session.signedIn ? session.user?.login : null;
+    if (login && login !== currentLogin) return "failed";
+    if (session.signedIn) {
       const deleted = await fetcher("/api/reports", {
         method: "DELETE",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -350,11 +363,16 @@ export async function clearReportHistory({
     }
     try {
       storage = deviceStorage(storage);
-      storage.removeItem(historyKey);
-      storage.removeItem(reviewHistoryKey);
+      for (const key of [historyKey, reviewHistoryKey]) {
+        const kept = storedList(key, storage)?.filter(
+          (row) => row?.deviceLogin && row.deviceLogin !== currentLogin,
+        );
+        if (kept?.length) storage.setItem(key, JSON.stringify(kept));
+        else storage.removeItem(key);
+      }
       return "cleared";
     } catch {
-      return session === "in" ? "account-cleared-local-failed" : "failed";
+      return session.signedIn ? "account-cleared-local-failed" : "failed";
     }
   } catch {
     return "failed";
@@ -372,16 +390,20 @@ export async function clearReportHistory({
 /// store held the id. A row `migrateLegacyIds` gave an id it could not write
 /// back is one: both stores still hold it without that id, so it is drawn
 /// again on the next read, and "deleted" reported a removal that never ran.
+/// Browser practice skips the session check because `saveReportHistory` never
+/// sends these reports to the account, so there is no account copy to delete.
 export async function deleteReport(
   id,
-  { account = false, fetcher = fetch, storage } = {},
+  { account = false, deviceOnly = false, fetcher = fetch, storage } = {},
 ) {
   if (typeof id !== "string" || id === "") return "failed";
   try {
-    const session = await sessionState(fetcher);
-    if (session === "failed") return "failed";
+    const session = deviceOnly
+      ? { signedIn: false }
+      : await sessionState(fetcher);
+    if (!session) return "failed";
     let fromAccount = false;
-    if (session === "in") {
+    if (session.signedIn) {
       const deleted = await fetcher(`/api/reports/${encodeURIComponent(id)}`, {
         method: "DELETE",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -391,7 +413,7 @@ export async function deleteReport(
       // the delete, and calling that missing would hide a removal.
       const body = await deleted.json().catch(() => null);
       fromAccount = body?.deleted !== 0;
-    } else if (account !== false) {
+    } else if (!deviceOnly && account !== false) {
       return "failed";
     }
     let removed = fromAccount;
@@ -592,8 +614,8 @@ export function withLocalCode(reports, storage) {
 /// memory unless recording is enabled, and the server keeps this body as sent.
 async function saveAccountReport(entry, fetcher) {
   const session = await sessionState(fetcher);
-  if (session === "out") return "skipped";
-  if (session === "failed") return "failed";
+  if (!session) return "failed";
+  if (!session.signedIn) return "skipped";
   try {
     const saved = await fetcher("/api/reports", {
       method: "POST",
@@ -607,17 +629,16 @@ async function saveAccountReport(entry, fetcher) {
   }
 }
 
-async function sessionState(fetcher) {
+export async function sessionState(
+  fetcher,
+  signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+) {
   try {
-    const response = await fetcher("/api/session", {
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (!response.ok) return "failed";
+    const response = await fetcher("/api/session", { signal });
+    if (!response.ok) return null;
     const session = await response.json();
-    if (session.signedIn === true) return "in";
-    if (session.signedIn === false) return "out";
-    return "failed";
+    return typeof session.signedIn === "boolean" ? session : null;
   } catch {
-    return "failed";
+    return null;
   }
 }
