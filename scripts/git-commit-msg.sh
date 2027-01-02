@@ -26,6 +26,10 @@
 #   git-commit-msg.sh --subject FILE|-   judge the first line alone by the
 #                              subject rules, as stored text: a pull request
 #                              title, which has no body behind it.
+#   git-commit-msg.sh --author FILE|-   judge the first line as a commit's
+#                              author, "Name <address>": 2 when it is an AI
+#                              tool, by the names and addresses a credit in a
+#                              message is judged by.
 #   git-commit-msg.sh --rules  print the rules
 
 set -u
@@ -55,6 +59,7 @@ says where, not what, and one that would fit any commit ("Fix bug",
 paragraph carries most changes; the per-decision detail belongs in the
 comment next to the code.
 No AI attribution: no Co-Authored-By for a tool, no "Generated with" footer.
+The commit's author is a person, never a tool.
 Finish an issue with Close #N on the last line; a Refs #N belongs in the
 description, never on the last line.
 EOF
@@ -63,6 +68,7 @@ fi
 
 stored=0
 subject_only=0
+author_only=0
 case "${1:-}" in
     --stored)
         stored=1
@@ -73,9 +79,14 @@ case "${1:-}" in
         subject_only=1
         shift
         ;;
+    --author)
+        stored=1
+        author_only=1
+        shift
+        ;;
 esac
 if [ $# -ne 1 ]; then
-    echo "usage: git-commit-msg.sh [--stored|--subject] FILE|-   or   --rules" >&2
+    echo "usage: git-commit-msg.sh [--stored|--subject|--author] FILE|-   or   --rules" >&2
     exit 4
 fi
 message_file=$1
@@ -203,7 +214,8 @@ LC_ALL=C
 export LC_ALL
 judge()
 {
-    awk -v subject_only="$subject_only" -f "$awk_script" >&2
+    awk -v subject_only="$subject_only" -v author_only="$author_only" \
+        -f "$awk_script" >&2
 }
 if [ "$stored" -eq 1 ]; then
 
