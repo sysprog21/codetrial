@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rejectingLabels } from "./compiler-explorer-fixture.js";
+import { pinnedCase, rejectingLabels } from "./compiler-explorer-fixture.js";
 
 const problem = "isomorphic-strings";
 const distinctCountOnly = (s, t) => new Set(s).size === new Set(t).size;
@@ -80,18 +80,21 @@ const inPlaceReplacement = (s, t) => {
   for (const [from, to] of pairs) s = s.replaceAll(from, to);
   return s === t;
 };
-const lastSeenAfterCountCheck = (s, t) => {
+const lastSeen = (s, t, Table, offset) => {
   if (!distinctCountOnly(s, t)) return false;
-  const left = new Uint32Array(128);
-  const right = new Uint32Array(128);
+  const left = new Table(128);
+  const right = new Table(128);
   for (let i = 0; i < s.length; i += 1) {
     const a = s.charCodeAt(i);
     const b = t.charCodeAt(i);
     if (left[a] !== right[b]) return false;
-    left[a] = right[b] = i;
+    left[a] = right[b] = i + offset;
   }
   return true;
 };
+const lastSeenAfterCountCheck = (s, t) => lastSeen(s, t, Uint32Array, 0);
+const bytePositions = (s, t) => lastSeen(s, t, Uint8Array, 1);
+const widePositions = (s, t) => lastSeen(s, t, Uint32Array, 1);
 const joinedIndices = (s, t, offset = 0) =>
   [...s].map((ch) => s.indexOf(ch) + offset).join("") ===
   [...t].map((ch) => t.indexOf(ch) + offset).join("");
@@ -170,6 +173,7 @@ const trailingSpaces = "two trailing spaces";
 const unchanged = "unchanged letter pairs";
 const latePair = "new pair after a long run";
 const targetSpaces = "two trailing target spaces";
+const conflictingLast = "conflicting last substitution";
 const countRejections = [
   "repeated positions differ",
   "different earlier occurrences",
@@ -184,9 +188,20 @@ const countRejections = [
   trailingSpaces,
   targetSpaces,
 ];
+
+test("isomorphic-strings: a byte wraps the last position of x", () => {
+  // The last b and x were at positions 2 and 258, both stored as 2 in a byte,
+  // so only this case rejects bytePositions in the table below.
+  const s = "ab" + "a".repeat(256) + "b";
+  const t = "xy" + "x".repeat(256) + "x";
+  assert.deepEqual(pinnedCase(problem, conflictingLast).input, [s, t]);
+});
+
 for (const [run, labels] of [
   [twoWayMapping, []],
-  [distinctCountOnly, countRejections],
+  [bytePositions, [conflictingLast]],
+  [widePositions, []],
+  [distinctCountOnly, [...countRejections, conflictingLast]],
   [sameCounts, countRejections],
   [
     forwardOnly,
@@ -210,6 +225,7 @@ for (const [run, labels] of [
       oneBasedCollision,
       trailingSpaces,
       targetSpaces,
+      conflictingLast,
     ],
   ],
   [lowercaseOnly, ["mixed character pairs", "mixed case target", outerSpaces]],
