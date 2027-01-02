@@ -42,6 +42,8 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with node 18 and Express", ["no_result"], false],
     ["Built in fall 2024 for a networking class", ["no_result"], false],
     ["Built with node 18 for a class", ["no_result"], false],
+    ["Built with node 18 support for legacy clients", ["no_result"], false],
+    ["Built with python 3 scripts", ["no_result"], false],
     ["Used by 500 users at scale", [], true],
   ]) {
     for (const header of ["Sample Cache", "Sample Cache | Storage"]) {

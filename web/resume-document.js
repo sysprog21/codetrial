@@ -402,7 +402,7 @@ const projectProse = (text) =>
   text.split(" ").length >= 5 && projectProseCue.test(text);
 const quantifiedProjectProse = (text) =>
   text.split(" ").length >= 4 &&
-  /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b)\p{Ll}/u.test(
+  /(?<![\d,.]|\p{Lu}\S*\s|^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s\S+\s)\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b(?!-))\p{Ll}/u.test(
     text,
   ) &&
   projectProseCue.test(text) &&
