@@ -767,6 +767,7 @@ test("category comparison groups improvementPlan items by canonical phase withou
     id: "curr",
     problemId: "vault-sweep",
     at: 20,
+    phases: [{ phase: "Test", score: 80 }],
     improvementPlan: [currOptimizationsItem, currAlgorithmItem],
   });
 
@@ -784,5 +785,58 @@ test("category comparison groups improvementPlan items by canonical phase withou
       currentItems: [],
       status: "no_longer_flagged",
     },
+  ]);
+});
+
+test("category comparison separates a phase left unassessed from one no longer flagged", () => {
+  const flagged = (phase) => ({
+    phase,
+    weakness: `${phase} weakness`,
+    drill: `${phase} drill`,
+    impact: "medium",
+  });
+  const statuses = (currentReport) => {
+    const comparison = compareCategoryAttempt(
+      [
+        assessedAttempt({
+          id: "prev",
+          problemId: "step-ways",
+          at: 10,
+          improvementPlan: ["Test", "Optimizations", "Action"].map(flagged),
+        }),
+      ],
+      assessedAttempt({
+        id: "curr",
+        problemId: "vault-sweep",
+        at: 20,
+        ...currentReport,
+      }),
+      categories,
+    );
+    return comparison.phaseComparisons.map((row) => [row.phase, row.status]);
+  };
+
+  // A score of zero is still an assessment.
+  assert.deepEqual(
+    statuses({
+      phases: [
+        { phase: "Test", score: 0 },
+        { phase: "Optimizations", score: null },
+        { phase: "Action", score: null },
+      ],
+      improvementPlan: [flagged("Optimizations")],
+    }),
+    [
+      ["Test", "no_longer_flagged"],
+      ["Optimizations", "still_flagged"],
+      ["Action", "not_assessed"],
+    ],
+  );
+
+  // A report saved without phase scores cannot say which phases were assessed.
+  assert.deepEqual(statuses({ rubricVersion: null }), [
+    ["Test", "no_longer_flagged"],
+    ["Optimizations", "no_longer_flagged"],
+    ["Action", "no_longer_flagged"],
   ]);
 });

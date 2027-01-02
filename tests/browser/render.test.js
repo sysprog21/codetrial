@@ -3556,6 +3556,18 @@ test("report renders same-category progress, deltas, and side-by-side phase feed
         currentItems: [],
         status: "no_longer_flagged",
       },
+      {
+        phase: "Action",
+        previousItems: [
+          {
+            phase: "Action",
+            weakness: "Left the candidate's own part unclear",
+            drill: "Retell each step in the first person",
+          },
+        ],
+        currentItems: [],
+        status: "not_assessed",
+      },
     ],
   };
   const session = {
@@ -3586,7 +3598,14 @@ test("report renders same-category progress, deltas, and side-by-side phase feed
     /<th scope="row">Test<\/th><td>60<\/td><td>50<\/td><td>-10<\/td>/,
   );
   assert.match(html, /Flagged in both attempts/);
-  assert.match(html, /No improvement item flagged in this phase/);
+  assert.match(
+    html,
+    /<strong>Test<\/strong> <span class="good small">No improvement item flagged in this phase<\/span>/,
+  );
+  assert.match(
+    html,
+    /<strong>Action<\/strong> <span class="muted small">Not assessed in this attempt<\/span>.*<h4>This attempt<\/h4><p class="muted small">Not assessed in this attempt\.<\/p>/,
+  );
   assert.match(html, /Jumped to code before recurrence/);
   assert.match(html, /Omitted space complexity of rolling variables/);
 
@@ -3619,6 +3638,10 @@ test("report renders same-category progress, deltas, and side-by-side phase feed
   assert.match(
     markdown,
     /- \*\*Test\*\* \(No improvement item flagged in this phase\)/,
+  );
+  assert.match(
+    markdown,
+    /- \*\*Action\*\* \(Not assessed in this attempt\)\n.*\n {2}- This attempt: Not assessed in this attempt\.$/m,
   );
 
   const missingMetrics = {
