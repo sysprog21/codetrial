@@ -539,6 +539,132 @@ test("a wrapped line flush with its bullet continues that bullet", () => {
   ]);
 });
 
+// The PDF draws the markers, so no line has one. A "+" row continues an item.
+const kafka = "Moved search to Kubernetes, Docker, PostgreSQL, Redis and Kafka";
+const profile = "alex@example.invalid, https://example.invalid/alex/work";
+for (const [name, ...rows] of [
+  ["wraps", [kafka, 500], ["+Prometheus, cutting p95", 99], ["+by 9 ms.", 40]],
+  // 30 points left: room for "HNSW" at the average width, not as drawn.
+  ["counts its capitals wider", [kafka, 482], ["+HNSW search.", 60]],
+  // 80 points left: room for a word with one capital.
+  ["had room above", [kafka, 432], ["Collaborated on design", 110]],
+  ["follows a short last line", [kafka, 512], ["+and Go", 50], ["Led QA", 30]],
+  ["follows a paragraph gap", [kafka, 512], ["Beta Service", 60, 675]],
+  ["follows a contact detail", [profile, 512], ["Wrote tests.", 60]],
+  ["is a contact detail", [kafka, 512], ["Email: a@example.invalid", 120]],
+  ["follows a date", [`${kafka}, Jun 2028`, 512], ["Advisor: A. Example", 95]],
+]) {
+  test(`a flush capitalized line that ${name}`, () => {
+    const document = decomposeResume([
+      at("EXPERIENCE", 42, 738, 13),
+      at("Engineer | Example Co", 42, 725, 10, 100),
+      at("Jan 2025 - Jun 2025", 476, 725, 10, 94),
+      at("Ran the on-call rotation for the platform.", 58, 714, 10, 512),
+      ...rows.map(([text, width, y], row) =>
+        at(text.replace("+", ""), 58, y ?? 703 - row * 9, 10, width),
+      ),
+    ]);
+    const lines = rows.map(([text]) => text).join("\n");
+    const items = outline(document)[0][1].slice(2).join("\n");
+    assert.equal(items, lines.replaceAll("\n+", " "));
+  });
+}
+
+test("a column's margin is its own, from lines ending near it", () => {
+  const document = decomposeResume([
+    at("SUMMARY", 42, 760, 13),
+    at("Engineer who builds search and billing services.", 42, 748, 10, 510),
+    at("Runs them in production.", 42, 737, 10, 508),
+    at("EXPERIENCE", 42, 710, 13),
+    at("SKILLS", 400, 710, 13),
+    at("Ran the first rollout.", 42, 698, 10, 310),
+    at(kafka, 42, 687, 10, 330),
+    at("Prometheus", 42, 676, 10, 55),
+    at("Rust, C", 400, 698, 10, 40),
+  ]);
+  assert.equal(outline(document)[1][1][1], `${kafka} Prometheus`);
+});
+
+// No line of these resumes wraps: each item is one line of the PDF.
+const cost =
+  "Built the billing pipeline on Kafka and Postgres, cutting cost 40%";
+const header = (org, title, date, y) => [
+  ...(org ? [at(org, 42, y + 12)] : []),
+  at(title, 42, y, 10, 100),
+  at(date, 476, y, 10, 94),
+];
+for (const [name, expected, ...lines] of [
+  [
+    "a sidebar of short labels",
+    "Best Paper Award, ICSE; Google Summer of Code; ACM ICPC Regional Finalist",
+    at("EXPERIENCE", 42, 710, 13),
+    at("AWARDS", 400, 710, 13),
+    at("Best Paper Award, ICSE", 400, 689, 10, 126),
+    at("Google Summer of Code", 400, 676, 10, 125),
+    at("ACM ICPC Regional Finalist", 400, 663, 10, 128),
+  ],
+  [
+    "a page whose widest line is alone at its edge",
+    "Wrote the resume reader.; Led the (key-update) rollback fix for the team; Built a parser",
+    at("Projects", 72, 704, 12, 47),
+    at("Wrote the resume reader.", 72, 696, 12, 160),
+    at("Led the (key-update) rollback fix for the team", 72, 688, 12, 260),
+    at("Built a parser", 72, 672, 12, 75),
+  ],
+  [
+    "a dated header that alone reaches the edge",
+    `# Engineer @ 2024 - 2025; ${cost}; Collaborated with design`,
+    at("EXPERIENCE", 42, 750, 13),
+    at("Engineer | Example Co", 42, 725, 10, 478),
+    at("2024 - 2025", 540, 725, 10, 30),
+    at(cost, 42, 713, 10, 470),
+    at("Collaborated with design", 42, 702, 10, 120),
+  ],
+  ...["- ", ""].map((marker) => [
+    `a project header below a full line, marker "${marker}"`,
+    `# Alpha Service @ Oct 2025 - Nov 2025; ${cost}; # Beta Service 2026; Added a cache.`,
+    at("Projects", 42, 750, 14),
+    ...header("", "Alpha Service", "Oct 2025 - Nov 2025", 725),
+    at(marker + cost, 42, 708, 10, 528),
+    ...header("", "Beta Service", "2026", 696),
+    at("- Added a cache.", 42, 680),
+  ]),
+  ...["- ", ""].map((marker) => [
+    `an organization above its title, marker "${marker}"`,
+    `# Engineer @ Jan 2025 - Jun 2025; ${cost}; # Engineer @ Jan 2023 - Dec 2024; Wrote integration tests.`,
+    at("EXPERIENCE", 42, 750, 13),
+    ...header("Example Corp", "Engineer", "Jan 2025 - Jun 2025", 725),
+    at(marker + cost, 42, 713, 10, 528),
+    ...header("Other Corp", "Engineer", "Jan 2023 - Dec 2024", 690),
+    at(`${marker}Wrote integration tests.`, 42, 678),
+  ]),
+  ...[
+    ["- ", "", 10],
+    ["", "- ", 10],
+    ["", "", 12],
+  ].map(([above, below, size]) => [
+    `an undated ${size}-point role between "${above}" and "${below}" lines`,
+    `# Engineer @ Jan 2025 - Jun 2025; ${cost}; ${below || size > 10 ? "# " : ""}Senior Engineer II, Platform; Led the migration.`,
+    at("EXPERIENCE", 42, 738, 13),
+    ...header("", "Engineer | Example Co", "Jan 2025 - Jun 2025", 725),
+    at(above + cost, 42, 713, 10, 528),
+    at("Senior Engineer II, Platform", 42, 698, size),
+    at(`${below}Led the migration.`, 42, 686),
+  ]),
+  [
+    "labelled skills lists",
+    "Inference: PyTorch, Transformers, vLLM, Ray; Systems: Linux, Kubernetes, Docker, Redis",
+    at("TECHNICAL SKILLS", 42, 738, 13),
+    at("Inference: PyTorch, Transformers, vLLM, Ray", 42, 722, 10, 528),
+    at("Systems: Linux, Kubernetes, Docker, Redis", 42, 710, 10, 520),
+  ],
+]) {
+  test(`${name} keeps its lines apart`, () => {
+    const items = outline(decomposeResume(lines)).at(-1)[1];
+    assert.equal(items.join("; "), expected);
+  });
+}
+
 test("a letter-spaced heading outside the lexicon is still a heading", () => {
   const document = decomposeResume(
     [
