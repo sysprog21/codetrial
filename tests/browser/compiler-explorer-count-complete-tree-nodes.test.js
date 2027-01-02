@@ -72,16 +72,23 @@ const values = (answer) => `
   const values = nodes.map((node) => node.val);
   return ${answer};`;
 
-test("count-complete-tree-nodes cases need a full last level and ignore values", () => {
-  // Seven of the slips fail only the case for their kind, so dropping either
-  // case lets that kind pass again. The half-full guess fails every tree whose
-  // last level is not half full.
+test("count-complete-tree-nodes checks last-level shapes and ignores values", () => {
+  // Eight of the slips fail only the case for their kind, so dropping any of
+  // the three cases lets that kind pass again. The half-full guess fails every
+  // tree of two or more levels whose last level is not half full.
   const full = "full last level";
   const zeros = "every value zero";
+  const leftOnly = "root with only a left child";
   for (const [name, body, labels] of [
     ["Control: visit every node", visit("node"), []],
     ["Control: height shortcut", heights("2 ** h - 1"), []],
     ["Control: binary search", search("width - 1"), []],
+    [
+      "No right child means the root is a leaf",
+      `if (root && !root.right) return 1;
+      ${visit("node")}`,
+      [leftOnly],
+    ],
     ["Search omits the last slot", search("width - 2"), [full]],
     ["No empty slot means 0", firstEmptySlot, [full]],
     ["2 * h - 1 for a full subtree", heights("2 * h - 1"), [full]],

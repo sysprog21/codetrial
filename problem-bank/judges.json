@@ -11308,6 +11308,16 @@
           ]
         ],
         "expected": 5
+      },
+      {
+        "label": "root with only a left child",
+        "input": [
+          [
+            1,
+            2
+          ]
+        ],
+        "expected": 2
       }
     ],
     "paramNames": [
