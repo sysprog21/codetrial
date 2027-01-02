@@ -839,6 +839,7 @@ test("a quantified project prose line stays in the items", () => {
     "Built with Python 3.12 and SQLite",
     "Built with React 18 and TypeScript",
     "Written in Go 1.21 and deployed on AWS",
+    "Built with node 18 and Express",
   ]) {
     const { entries } = decomposeResume([
       at("Projects", 40, 750, 14),

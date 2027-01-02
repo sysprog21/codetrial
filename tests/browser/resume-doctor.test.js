@@ -39,6 +39,7 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with Python 3.12 and SQLite", ["no_result"], false],
     ["Built with React 18 and TypeScript", ["no_result"], false],
     ["Written in Go 1.21 and deployed on AWS", ["no_result"], false],
+    ["Built with node 18 and Express", ["no_result"], false],
     ["Used by 500 users at scale", [], true],
   ]) {
     const result = report([

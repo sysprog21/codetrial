@@ -402,7 +402,9 @@ const projectProse = (text) =>
   text.split(" ").length >= 5 && projectProseCue.test(text);
 const quantifiedProjectProse = (text) =>
   text.split(" ").length >= 4 &&
-  /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*[+%]?\s+\p{Ll}/u.test(text) &&
+  /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*[+%]?\s+(?!(?:and|or)\b)\p{Ll}/u.test(
+    text,
+  ) &&
   projectProseCue.test(text) &&
   !/\s+(?:\||@|[\u2013\u2014-])\s+/u.test(text);
 
