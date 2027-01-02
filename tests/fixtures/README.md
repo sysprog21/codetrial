@@ -24,6 +24,8 @@ only thing in the repo that crosses that boundary.
 
 `close-dates.json` is not wire data either: close-date strings with the verdict both `parse_close` (`tests/unit/tasks/package.rs`) and `valid_close` (`tests/test_task_package.py`) must give, so the server and the packaging tool refuse and accept the same dates.
 
+`replay-event-limits.json` is not wire data either: replay payloads, each string as text, a repeat count and an optional ending, with whether `parse_replay_event` stores them. `tests/browser/replay-feed.test.js` and `browser_replay_event_limits_match_the_server` read it, so the feed never drops a good frame for one the server refuses.
+
 `tests/fixtures/task-mode/` is not wire data: it is the packaged task set, its
 encrypted package and the patches both the server and the packaging tool must
 refuse, shared by the Rust and Python tests.

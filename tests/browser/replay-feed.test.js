@@ -4,11 +4,37 @@
 // retry passes every text check and still asks the server again sixty times
 // inside the window it named.
 
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { failFetchWith, stallFetch } from "./source.js";
 
 const replayFeed = await import("../../web/replay-feed.js");
+// Shared with browser_replay_event_limits_match_the_server, which gives the same
+// payloads to the server's parser.
+const eventLimits = JSON.parse(
+  readFileSync(
+    new URL("../fixtures/replay-event-limits.json", import.meta.url),
+    "utf8",
+  ),
+);
+
+const real = {
+  now: Date.now,
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
+  fetch: globalThis.fetch,
+};
+
+function assertNothingFake() {
+  for (const [name, value] of Object.entries(real)) {
+    const installed = name === "now" ? Date.now : globalThis[name];
+    assert.equal(installed, value, `an earlier test left a fake ${name}`);
+  }
+}
+
+// Not afterEach, which runs before the `t.after` hooks that restore them.
+beforeEach(assertNothingFake);
 
 const startFeed = (feed) =>
   feed.initReplay({
@@ -73,6 +99,7 @@ function fakeClock() {
   globalThis.clearTimeout = (id) => pending.delete(id);
   return {
     waiting: () => pending.size,
+    scheduled: () => nextId - 1,
     tick(ms) {
       now += ms;
       for (const [id, timer] of [...pending]) {
@@ -87,6 +114,48 @@ function fakeClock() {
       globalThis.clearTimeout = real.clearTimeout;
     },
   };
+}
+
+/// Once per test or subtest: `t.after` hooks run in the order they were added,
+/// so a second call would restore the first call's fakes.
+async function heldFeed(t, tag, respond) {
+  const feed = await import(`../../web/replay-feed.js?${tag}`);
+  const clock = fakeClock();
+  const restore = failFetchWith(respond);
+  t.after(() => {
+    feed.closeReplay();
+    restore();
+    clock.restore();
+  });
+  startFeed(feed);
+  return { feed, clock };
+}
+
+/// The frames of `kind` posted after a hold that queued an earlier frame and
+/// then `payload`, which has to be over one post for the queue to compact.
+async function framesAfterHold(t, tag, kind, payload) {
+  const posts = [];
+  const { feed, clock } = await heldFeed(t, tag, async (_url, init) => {
+    posts.push(JSON.parse(init.body).events);
+    return {
+      status: posts.length === 1 ? 429 : 204,
+      headers: { get: () => "30" },
+    };
+  });
+  feed.recordReplay("transcript", {});
+  await feed.flushReplay();
+  feed.recordReplay(kind, { earlier: true });
+  feed.recordReplay(kind, payload);
+  clock.tick(30_000);
+  await new Promise(setImmediate);
+  clock.tick(1_000);
+  await new Promise(setImmediate);
+  assert.equal(clock.waiting(), 0);
+  return posts
+    .slice(1)
+    .flat()
+    .filter((event) => event.kind === kind)
+    .map((event) => event.payload);
 }
 
 test("replay-feed waits out Retry-After", async () => {
@@ -137,9 +206,687 @@ test("replay-feed waits out Retry-After", async () => {
   } finally {
     replayFeed.closeReplay();
     clock.restore();
-    delete globalThis.fetch;
+    globalThis.fetch = real.fetch;
   }
 });
+
+test("replay-feed compacts restates while repeated 429s hold more than one post", async (t) => {
+  const posts = [];
+  const { feed, clock } = await heldFeed(t, "held", async (_url, init) => {
+    posts.push(JSON.parse(init.body).events);
+    return {
+      status: posts.length <= 2 ? 429 : 204,
+      headers: { get: () => "30" },
+    };
+  });
+  // Two buffers fit in characters but exceed the budget in UTF-8 bytes.
+  const buffer = (n) => "é".repeat(17_000) + n;
+  feed.recordReplay("stage", { title: "initial" });
+  feed.recordReplay("editor", { code: buffer(0) });
+  await feed.flushReplay();
+
+  const evidence = [];
+  for (const n of [1, 2]) {
+    const scheduled = clock.scheduled();
+    for (const kind of ["transcript", "tests", "board", "avatar"]) {
+      feed.recordReplay(kind, { n });
+      evidence.push([kind, n]);
+    }
+    feed.recordReplay("stage", { title: String(n) });
+    feed.recordReplay("editor", { code: buffer(n) });
+    assert.equal(
+      clock.scheduled(),
+      scheduled,
+      "the retry timer was not replaced",
+    );
+    clock.tick(29_999);
+    await new Promise(setImmediate);
+    assert.equal(posts.length, n);
+    clock.tick(1);
+    await new Promise(setImmediate);
+    assert.equal(posts.length, n + 1);
+    const events = posts[n];
+    assert.deepEqual(
+      events.slice(0, -2).map(({ kind, payload }) => [kind, payload.n]),
+      evidence,
+    );
+    assert.equal(events.at(-2).kind, "stage");
+    assert.equal(events.at(-2).payload.title, String(n));
+    assert.equal(events.at(-1).kind, "editor");
+    assert.equal(events.at(-1).payload.code, buffer(n));
+  }
+  assert.equal(clock.waiting(), 0);
+});
+
+test("replay-feed compacts a held queue over the count limit, whichever kind crosses it", async (t) => {
+  const posts = [];
+  const { feed, clock } = await heldFeed(
+    t,
+    "held-count",
+    async (_url, init) => {
+      posts.push(JSON.parse(init.body).events.map(({ payload }) => payload));
+      return {
+        status: posts.length <= 2 ? 429 : 204,
+        headers: { get: () => "30" },
+      };
+    },
+  );
+  const lines = Array.from({ length: 40 }, (_, n) => ({ n }));
+  feed.recordReplay("transcript", { n: -1 });
+  await feed.flushReplay();
+  // A transcript line is the 33rd event, so the queue has to compact on it.
+  feed.recordReplay("editor", { code: "1" });
+  feed.recordReplay("editor", { code: "2" });
+  for (const line of lines.slice(0, 30)) feed.recordReplay("transcript", line);
+  clock.tick(30_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(posts[1], [{ n: -1 }, { code: "2" }, ...lines.slice(0, 30)]);
+  // Already over on evidence alone, so only the next restate can shrink it.
+  for (const line of lines.slice(30)) feed.recordReplay("transcript", line);
+  feed.recordReplay("editor", { code: "3" });
+  clock.tick(30_000);
+  await new Promise(setImmediate);
+  clock.tick(1_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(posts.slice(2).flat(), [{ n: -1 }, ...lines, { code: "3" }]);
+  assert.equal(clock.waiting(), 0);
+});
+
+test("replay-feed keeps the last sendable edit when a held edit exceeds the server cap", async (t) => {
+  const limit = 256 * 1024;
+  const bodies = [];
+  const { feed, clock } = await heldFeed(t, "held-size", async (_url, init) => {
+    bodies.push(init.body);
+    return {
+      status: bodies.length === 1 ? 429 : 204,
+      headers: { get: () => "30" },
+    };
+  });
+  feed.recordReplay("editor", { code: "" });
+  await feed.flushReplay();
+  // The empty edit measures the envelope and the single-event body framing.
+  const code = "x".repeat(limit - Buffer.byteLength(bodies[0]));
+  feed.recordReplay("editor", { code });
+  feed.recordReplay("editor", { code: code + "x" });
+  clock.tick(30_000);
+  await new Promise(setImmediate);
+  assert.equal(clock.waiting(), 0);
+  assert.equal(bodies.length, 2);
+  assert.equal(Buffer.byteLength(bodies[1]), limit);
+  assert.deepEqual(
+    JSON.parse(bodies[1]).events.map(({ payload }) => payload),
+    [{ code }],
+  );
+});
+
+test("replay-feed sends the end without a post for any edit the server refuses", async (t) => {
+  const budget = 64 * 1024;
+  const posts = [];
+  const bodies = [];
+  const { feed, clock } = await heldFeed(t, "held-end", async (_url, init) => {
+    bodies.push(init.body);
+    const sent = JSON.parse(init.body).events.map(({ payload }) => payload);
+    posts.push([
+      Date.now(),
+      ...sent.map(
+        ({ code, text, state }) => code?.slice(0, 5) ?? text ?? state,
+      ),
+    ]);
+    return {
+      status: bodies.length === 1 ? 429 : 204,
+      headers: { get: () => "30" },
+    };
+  });
+  const seconds = async (count) => {
+    for (let second = 0; second < count; second += 1) {
+      clock.tick(1_000);
+      await new Promise(setImmediate);
+    }
+  };
+  feed.recordReplay("transcript", { text: "line" });
+  await feed.flushReplay();
+  feed.recordReplay("editor", { code: "small" });
+  for (const n of [1, 2, 3, 4, 5]) {
+    await seconds(1);
+    feed.recordReplay("editor", { code: `big ${n}`.padEnd(300_000, "x") });
+  }
+  feed.recordReplay("lifecycle", { state: "ended" });
+  void feed.flushReplay();
+  await seconds(27);
+  assert.deepEqual(posts.splice(0), [
+    [0, "line"],
+    [30_000, "line", "small", "ended"],
+  ]);
+  assert.equal(clock.waiting(), 0);
+
+  // The queue is empty, so any bytes a dropped edit left counted, or gave back
+  // twice, would move the size that posts at once instead of on the timer.
+  feed.recordReplay("transcript", { text: "" });
+  await seconds(1);
+  const empty = Buffer.byteLength(bodies.at(-1));
+  for (const over of [0, 1]) {
+    posts.length = 0;
+    feed.recordReplay("transcript", {
+      text: "x".repeat(budget - empty + over),
+    });
+    await new Promise(setImmediate);
+    assert.equal(posts.length, over, `${over} over the budget`);
+    await seconds(1);
+    assert.equal(Buffer.byteLength(bodies.at(-1)), budget + over);
+  }
+});
+
+test("replay-feed drops every refused frame and keeps the last good one of its kind", async (t) => {
+  const posts = [];
+  const { feed, clock } = await heldFeed(
+    t,
+    "held-refused-kinds",
+    async (_url, init) => {
+      posts.push(
+        JSON.parse(init.body).events.map(({ kind, payload }) => [
+          kind,
+          payload.n,
+        ]),
+      );
+      return {
+        status: posts.length === 1 ? 429 : 204,
+        headers: { get: () => "30" },
+      };
+    },
+  );
+  feed.recordReplay("transcript", { n: 0 });
+  await feed.flushReplay();
+  const text = "x".repeat(300_000);
+  feed.recordReplay("editor", { n: 1, text });
+  feed.recordReplay("editor", { n: 2 });
+  for (const n of [3, 4]) {
+    feed.recordReplay("editor", { n, text });
+    feed.recordReplay("stage", { n, text });
+  }
+  clock.tick(30_000);
+  await new Promise(setImmediate);
+  assert.equal(clock.waiting(), 0);
+  assert.deepEqual(posts.slice(1), [
+    [
+      ["transcript", 0],
+      ["editor", 2],
+    ],
+  ]);
+});
+
+test("replay-feed posts nothing and arms no timer when every held frame is refused", async (t) => {
+  const big = { code: "x".repeat(300_000) };
+  // Fits one post, but not once each string is replaced.
+  const media = { code: Array(5_000).fill("data:") };
+  for (const { name, inFlight = [], held = [] } of [
+    { name: "the refused post alone" },
+    { name: "one more during the post", inFlight: [media] },
+    { name: "one more during the hold", held: [big] },
+    {
+      name: "two during the hold that fit one post each",
+      held: [media, media],
+    },
+  ]) {
+    await t.test(name, async (t) => {
+      const posts = [];
+      const { feed, clock } = await heldFeed(t, name, async (_url, init) => {
+        posts.push([
+          Date.now(),
+          ...JSON.parse(init.body).events.map(({ kind }) => kind),
+        ]);
+        if (Date.now()) return { status: 204 };
+        for (const payload of inFlight) feed.recordReplay("editor", payload);
+        return { status: 429, headers: { get: () => "30" } };
+      });
+      const seconds = async (count) => {
+        for (let second = 0; second < count; second += 1) {
+          clock.tick(1_000);
+          await new Promise(setImmediate);
+        }
+      };
+      feed.recordReplay("editor", big);
+      await new Promise(setImmediate);
+      for (const payload of held) feed.recordReplay("editor", payload);
+      assert.equal(clock.waiting(), 0);
+
+      await seconds(10);
+      // Not flushed by hand, so it needs a timer of its own.
+      feed.recordReplay("lifecycle", { state: "ended" });
+      await seconds(20);
+      assert.deepEqual(posts.splice(0), [
+        [0, "editor"],
+        [30_000, "lifecycle"],
+      ]);
+      assert.equal(clock.waiting(), 0);
+      await feed.flushReplay();
+      feed.recordReplay("transcript", { text: "later" });
+      await seconds(1);
+      assert.deepEqual(posts, [[31_000, "transcript"]]);
+      assert.equal(clock.waiting(), 0);
+    });
+  }
+});
+
+test("replay-feed stops on a 413 for the quota and on no other", async (t) => {
+  for (const [code, sent] of [
+    ["replay_event_too_large", ["refused", "next"]],
+    ["replay_batch_too_large", ["refused", "next"]],
+    ["replay_quota_exceeded", ["refused"]],
+  ]) {
+    await t.test(code, async (t) => {
+      const posts = [];
+      const { feed } = await heldFeed(t, code, async (_url, init) => {
+        posts.push(...JSON.parse(init.body).events.map((e) => e.payload.text));
+        return { status: 413, json: async () => ({ code }) };
+      });
+      for (const text of ["refused", "next"]) {
+        feed.recordReplay("transcript", { text });
+        await feed.flushReplay();
+      }
+      assert.deepEqual(posts, sent);
+    });
+  }
+});
+
+for (const { name, kind, fields, stored } of eventLimits) {
+  test(`replay-feed ${stored ? "drops" : "keeps"} an earlier ${kind} frame before ${name}`, async (t) => {
+    const payload = Object.fromEntries(
+      Object.entries(fields).map(([key, [text, count, ending = ""]]) => [
+        key,
+        text.repeat(count) + ending,
+      ]),
+    );
+    assert.deepEqual(await framesAfterHold(t, name, kind, payload), [
+      stored ? payload : { earlier: true },
+    ]);
+  });
+}
+
+test("replay-feed decides a held frame from the text it recorded", async (t) => {
+  const posts = [];
+  const { feed, clock } = await heldFeed(t, "recorded", async (_url, init) => {
+    posts.push(JSON.parse(init.body).events.map(({ payload }) => payload));
+    return {
+      status: posts.length === 1 ? 429 : 204,
+      headers: { get: () => "30" },
+    };
+  });
+  feed.recordReplay("transcript", { text: "line" });
+  await feed.flushReplay();
+  feed.recordReplay("editor", { code: "earlier" });
+  const payload = { code: "newest" };
+  feed.recordReplay("editor", payload);
+  // The server would refuse this one, but it was never recorded.
+  payload.code = "\u0001".repeat(11_000);
+  const long = { text: "x".repeat(65_000) };
+  feed.recordReplay("transcript", long);
+  feed.recordReplay("transcript", long);
+  for (const wait of [30_000, 1_000, 1_000]) {
+    clock.tick(wait);
+    await new Promise(setImmediate);
+  }
+  assert.equal(clock.waiting(), 0);
+  assert.deepEqual(posts.slice(1).flat(), [
+    { text: "line" },
+    { code: "newest" },
+    long,
+    long,
+  ]);
+});
+
+test("replay-feed serializes a frame again only when compaction first needs it", async (t) => {
+  await t.test("never without a 429", async (t) => {
+    const { feed } = await heldFeed(t, "serialized-sent", async () => ({
+      status: 204,
+    }));
+    const { mock } = t.mock.method(JSON, "stringify");
+    for (const n of [1, 2, 3]) {
+      feed.recordReplay("editor", { n });
+      feed.recordReplay("stage", { n });
+    }
+    await feed.flushReplay();
+    assert.equal(mock.callCount(), 6);
+  });
+  await t.test("once however often a held queue compacts", async (t) => {
+    const { feed } = await heldFeed(t, "serialized-held", async () => ({
+      status: 429,
+      headers: { get: () => "30" },
+    }));
+    feed.recordReplay("transcript", {});
+    await feed.flushReplay();
+    const { mock } = t.mock.method(JSON, "stringify");
+    feed.recordReplay("editor", { code: "x".repeat(40_000) });
+    assert.equal(mock.callCount(), 1, "one post needs no decision");
+    // Each of these compacts, and the edit stays queued through all of them.
+    for (let n = 0; n < 5; n += 1)
+      feed.recordReplay("stage", { title: "y".repeat(30_000) });
+    assert.equal(mock.callCount(), 12);
+  });
+});
+
+test("replay-feed drops an edit queued before the hold when another kind crosses the limit", async (t) => {
+  const posts = [];
+  const { feed, clock } = await heldFeed(
+    t,
+    "before-hold",
+    async (_url, init) => {
+      posts.push(JSON.parse(init.body).events.map(({ payload }) => payload));
+      return {
+        status: posts.length === 1 ? 429 : 204,
+        headers: { get: () => "30" },
+      };
+    },
+  );
+  feed.recordReplay("editor", { code: "1" });
+  feed.recordReplay("editor", { code: "2" });
+  await feed.flushReplay();
+  const lines = Array.from({ length: 31 }, (_, n) => ({ n }));
+  for (const line of lines) feed.recordReplay("transcript", line);
+  clock.tick(30_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(posts[1], [{ code: "2" }, ...lines]);
+});
+
+test("replay-feed keeps every held line and scans them again only after another restate", async (t) => {
+  const posts = [];
+  const { feed, clock } = await heldFeed(
+    t,
+    "held-scans",
+    async (_url, init) => {
+      posts.push(JSON.parse(init.body).events.map(({ payload }) => payload));
+      return {
+        status: posts.length === 1 ? 429 : 204,
+        headers: { get: () => "30" },
+      };
+    },
+  );
+  feed.recordReplay("editor", { code: "1" });
+  await feed.flushReplay();
+  const lines = Array.from({ length: 200 }, (_, n) => ({ n }));
+  // A scan may look up the kind of every queued event.
+  const { mock } = t.mock.method(Set.prototype, "has");
+  for (const line of lines) feed.recordReplay("transcript", line);
+  const lookups = mock.callCount();
+  mock.restore();
+  assert.ok(lookups < 3 * lines.length, `${lookups} lookups`);
+  feed.recordReplay("editor", { code: "2" });
+  // 201 events, 32 to a post.
+  for (const wait of [30_000, ...Array(6).fill(1_000)]) {
+    clock.tick(wait);
+    await new Promise(setImmediate);
+  }
+  assert.equal(clock.waiting(), 0);
+  assert.deepEqual(posts[1], lines.slice(0, 32), "the first edit is gone");
+  assert.deepEqual(posts.slice(1).flat(), [...lines, { code: "2" }]);
+});
+
+test("replay-feed stores every line and the newest edit when an edit ends in a lone surrogate", async (t) => {
+  const line = (n) => ["transcript", { n }];
+  const edit = (code) => ["editor", { code }];
+  const lines = Array.from({ length: 30 }, (_, n) => line(n));
+  for (const { name, refused, held, stored } of [
+    {
+      name: "compaction makes room for it",
+      refused: line(0),
+      held: [
+        edit("a".repeat(40_000)),
+        line(1),
+        edit("b".repeat(40_000)),
+        edit("new\ud83d"),
+      ],
+      stored: [line(0), line(1), edit("b".repeat(40_000)), edit("new\ufffd")],
+    },
+    {
+      name: "it is the 33rd event",
+      refused: edit("1"),
+      held: [edit("2"), ...lines, edit("new\ud83d")],
+      stored: [...lines, edit("new\ufffd")],
+    },
+  ]) {
+    await t.test(name, async (t) => {
+      const accepted = [];
+      let posts = 0;
+      const { feed, clock } = await heldFeed(t, name, async (_url, init) => {
+        posts += 1;
+        if (posts === 1) return { status: 429, headers: { get: () => "30" } };
+        // JSON.stringify escapes only a surrogate with no partner, and the
+        // server's parser refuses the whole body for one.
+        if (/\\ud[89a-f]/i.test(init.body)) return { status: 400 };
+        accepted.push(...JSON.parse(init.body).events);
+        return { status: 204 };
+      });
+      feed.recordReplay(...refused);
+      await feed.flushReplay();
+      for (const event of held) feed.recordReplay(...event);
+      clock.tick(30_000);
+      await new Promise(setImmediate);
+      assert.equal(clock.waiting(), 0);
+      assert.deepEqual(
+        accepted.map(({ kind, payload }) => [kind, payload]),
+        stored,
+      );
+    });
+  }
+});
+
+test("replay-feed replaces a lone surrogate in any string of any kind and keeps a pair", async (t) => {
+  const events = [];
+  const { feed } = await heldFeed(t, "any-kind", async (_url, init) => {
+    events.push(...JSON.parse(init.body).events);
+    return { status: 204 };
+  });
+  const payload = (high, low) => ({
+    text: `${high}a${low}\ud83d\ude00`,
+    ops: [{ op: "text", text: high, x: 1 }],
+  });
+  const kinds = [
+    "transcript",
+    "tests",
+    "board",
+    "avatar",
+    "lifecycle",
+    "stage",
+    "editor",
+  ];
+  for (const kind of kinds)
+    feed.recordReplay(kind, payload("\ud83d", "\ude00"));
+  await feed.flushReplay();
+  assert.deepEqual(
+    events.map(({ kind, payload }) => [kind, payload]),
+    kinds.map((kind) => [kind, payload("\ufffd", "\ufffd")]),
+  );
+});
+
+test("replay-feed measures a lone surrogate as the character that replaces it", async (t) => {
+  // Six bytes for each control character and three for U+FFFD. The escape of
+  // the lone surrogate would take six.
+  const frame = (tail) => ({ code: "\u0001".repeat(10_917), language: tail });
+  const limit = 64 * 1024;
+  for (const [over, language] of [
+    [0, "x".repeat(6)],
+    [1, "x".repeat(7)],
+  ]) {
+    await t.test(`${over} over the event limit`, async (t) => {
+      const sent = frame(`${language}\ufffd`);
+      assert.equal(Buffer.byteLength(JSON.stringify(sent)), limit + over);
+      assert.deepEqual(
+        await framesAfterHold(
+          t,
+          `surrogate-size-${over}`,
+          "editor",
+          frame(`${language}\ud83d`),
+        ),
+        [over ? { earlier: true } : sent],
+      );
+    });
+  }
+});
+
+test("replay-feed keeps every held frame that still fits one post", async (t) => {
+  const limit = 64 * 1024;
+  for (const over of [0, 1]) {
+    await t.test(`${over} over one post`, async (t) => {
+      const bodies = [];
+      const { feed, clock } = await heldFeed(
+        t,
+        `held-fits-${over}`,
+        async (_url, init) => {
+          bodies.push(init.body);
+          return {
+            status: bodies.length === 1 ? 429 : 204,
+            headers: { get: () => "30" },
+          };
+        },
+      );
+      // The empty edit measures one envelope and the framing around it.
+      feed.recordReplay("editor", { code: "" });
+      await feed.flushReplay();
+      const framing = '{"events":[]}'.length;
+      const envelope = Buffer.byteLength(bodies[0]) - framing;
+      const size = limit - framing - 3 * envelope - 2 - 1 + over;
+      const first = { code: "x".repeat(size) };
+      const second = { code: "y" };
+      feed.recordReplay("editor", first);
+      feed.recordReplay("editor", second);
+      clock.tick(30_000);
+      await new Promise(setImmediate);
+      assert.deepEqual(
+        JSON.parse(bodies[1]).events.map(({ payload }) => payload),
+        over ? [second] : [{ code: "" }, first, second],
+      );
+      if (!over) assert.equal(Buffer.byteLength(bodies[1]), limit);
+    });
+  }
+});
+
+test("replay-feed measures a held queue again after compacting it", async (t) => {
+  const posts = [];
+  const { feed, clock } = await heldFeed(
+    t,
+    "held-recount",
+    async (_url, init) => {
+      posts.push(JSON.parse(init.body).events.map(({ payload }) => payload));
+      return {
+        status: posts.length === 1 ? 429 : 204,
+        headers: { get: () => "30" },
+      };
+    },
+  );
+  feed.recordReplay("transcript", {});
+  await feed.flushReplay();
+  const newest = { code: "y".repeat(40_000) };
+  feed.recordReplay("editor", { code: "x".repeat(40_000) });
+  feed.recordReplay("editor", newest);
+  // The dropped edit gave its bytes back, so both headings fit beside this one.
+  feed.recordReplay("stage", { title: "1" });
+  feed.recordReplay("stage", { title: "2" });
+  clock.tick(30_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(posts[1], [{}, newest, { title: "1" }, { title: "2" }]);
+});
+
+test("replay-feed compacts outside a hold only for an end that needs the room", async (t) => {
+  for (const [tag, size, end] of [
+    ["large-without-end", 40_000, []],
+    ["small-with-end", 1, [{ state: "ended" }]],
+  ]) {
+    await t.test(tag, async (t) => {
+      const posts = [];
+      let answer;
+      const { feed } = await heldFeed(t, tag, async (_url, init) => {
+        posts.push(
+          ...JSON.parse(init.body).events.map(({ payload }) => payload),
+        );
+        if (posts.length === 1) await new Promise((done) => (answer = done));
+        return { status: 204, headers: { get: () => null } };
+      });
+      feed.recordReplay("transcript", {});
+      const sending = feed.flushReplay();
+      await new Promise(setImmediate);
+      // Queued behind the post in flight.
+      const edits = ["x", "y"].map((letter) => ({ code: letter.repeat(size) }));
+      for (const edit of edits) feed.recordReplay("editor", edit);
+      for (const state of end) feed.recordReplay("lifecycle", state);
+      answer();
+      await sending;
+      await feed.flushReplay();
+      await feed.flushReplay();
+      assert.deepEqual(posts, [{}, ...edits, ...end], tag);
+    });
+  }
+});
+
+for (const count of [32, 33]) {
+  test(`replay-feed restores a refused batch to ${count} events`, async (t) => {
+    const posts = [];
+    const lines = Array.from({ length: count - 4 }, (_, n) => ({ n }));
+    const { feed, clock } = await heldFeed(
+      t,
+      `put-back-${count}`,
+      async (_url, init) => {
+        posts.push(JSON.parse(init.body).events);
+        if (posts.length === 1) {
+          // Only put-back can cross the count limit. Nothing arrives after it.
+          for (const line of lines) feed.recordReplay("transcript", line);
+          feed.recordReplay("stage", { title: "new" });
+          feed.recordReplay("editor", { code: "new" });
+          return { status: 429, headers: { get: () => "30" } };
+        }
+        return { status: 204 };
+      },
+    );
+    feed.recordReplay("stage", { title: "old" });
+    feed.recordReplay("editor", { code: "old" });
+    await feed.flushReplay();
+    clock.tick(30_000);
+    await new Promise(setImmediate);
+    assert.deepEqual(
+      posts[1].map(({ payload }) => payload),
+      [
+        ...(count === 32 ? [{ title: "old" }, { code: "old" }] : []),
+        ...lines,
+        { title: "new" },
+        { code: "new" },
+      ],
+    );
+    assert.equal(clock.waiting(), 0);
+  });
+}
+
+for (const over of [0, 1, 4_096]) {
+  test(`replay-feed restores a refused batch, bytes over one post: ${over}`, async (t) => {
+    const limit = 64 * 1024;
+    const bodies = [];
+    const edit = (letter, bytes) => ({ code: letter.repeat(bytes) });
+    const envelope = Buffer.byteLength(
+      JSON.stringify({ v: 1, kind: "editor", at: 0, payload: edit("", 0) }),
+    );
+    const text = limit + over - '{"events":[,]}'.length - 2 * envelope;
+    const older = edit("x", Math.floor(text / 2));
+    const newer = edit("y", Math.ceil(text / 2));
+    const { feed, clock } = await heldFeed(
+      t,
+      `put-back-bytes-${over}`,
+      async (_url, init) => {
+        bodies.push(init.body);
+        if (bodies.length > 1) return { status: 204 };
+        // Only put-back can cross the byte limit. Nothing arrives after it.
+        feed.recordReplay("editor", newer);
+        return { status: 429, headers: { get: () => "30" } };
+      },
+    );
+    feed.recordReplay("editor", older);
+    await feed.flushReplay();
+    clock.tick(30_000);
+    await new Promise(setImmediate);
+    assert.deepEqual(
+      JSON.parse(bodies[1]).events.map(({ payload }) => payload),
+      over ? [newer] : [older, newer],
+    );
+    if (!over) assert.equal(Buffer.byteLength(bodies[1]), limit);
+    assert.equal(clock.waiting(), 0);
+  });
+}
 
 test("replay-feed keeps a batch alive past the page unless it is over the keepalive budget", async () => {
   const feed = await import("../../web/replay-feed.js?keepalive");
@@ -163,7 +910,7 @@ test("replay-feed keeps a batch alive past the page unless it is over the keepal
     ]);
   } finally {
     feed.closeReplay();
-    delete globalThis.fetch;
+    globalThis.fetch = real.fetch;
   }
 });
 
@@ -232,7 +979,7 @@ test("replay-feed compacts superseded restates so the interview's end fits one k
     );
   } finally {
     feed.closeReplay();
-    delete globalThis.fetch;
+    globalThis.fetch = real.fetch;
   }
 });
 
@@ -281,7 +1028,7 @@ test("replay-feed splits an oversized queue rather than compacting past the rest
     );
   } finally {
     feed.closeReplay();
-    delete globalThis.fetch;
+    globalThis.fetch = real.fetch;
   }
 });
 
@@ -315,7 +1062,7 @@ test("replay-feed sends an event larger than the budget on its own rather than s
     );
   } finally {
     feed.closeReplay();
-    delete globalThis.fetch;
+    globalThis.fetch = real.fetch;
   }
 });
 
@@ -363,7 +1110,7 @@ test("replay-feed keeps a batch of exactly the keepalive budget in one post", as
   } finally {
     feed.closeReplay();
     clock.restore();
-    delete globalThis.fetch;
+    globalThis.fetch = real.fetch;
   }
 });
 
@@ -453,4 +1200,8 @@ test("an event is serialized once, however often its batch is sent", async (t) =
     events: [{ v: 1, kind: "transcript", at: 0, payload: { text: "é" } }],
   });
   assert.equal(serialized, 1);
+});
+
+test("no replay-feed test leaves a fake clock, timer or fetch behind", () => {
+  assertNothingFake();
 });

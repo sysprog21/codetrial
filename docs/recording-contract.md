@@ -981,12 +981,24 @@ not support text operations cannot faithfully replay these newer recordings.
 The producers live in `web/interview.js`, one call site per kind, all of them
 through `recordReplay`: one answer to "is this server recording" and one place
 the replay stops when the server says it has heard enough. Events are batched to
-the server's own limit of thirty two and flushed every second, and a batch that
-fails is dropped rather than retried, because a queue that grew through an
-outage would deliver a burst of stale state on top of the newer state that had
-already arrived. A `413` or a `404` stops the producers for the rest of the
-interview: over quota and withdrawn consent both mean everything after this is
-refused.
+the server's own limit of thirty two and flushed every second. A batch refused
+with `429` is kept and sent again once `Retry-After` has passed, or after two
+minutes if it asks for longer. A batch that fails any other way is dropped
+rather than retried, because a queue that grew through an outage would deliver a
+burst of stale state on top of the newer state that had already arrived. A
+`404`, or a `413` whose code is `replay_quota_exceeded`, stops the producers for
+the rest of the interview: withdrawn consent and over quota both mean everything
+after this is refused. Any other `413` is about that batch alone, and the events
+behind it are still sent.
+
+A live reader is not promised every frame. While a `429` holds the queue, the
+producers drop queued `editor` and `stage` frames once it exceeds thirty two
+events or 64 KiB. Without a hold, they do so only when a `lifecycle` event is
+queued and the queue exceeds 64 KiB, whatever its event count. Either way they
+keep only the newest frame of each kind that the server would store, and every
+other kind stays queued, in order.
+The stored text can also differ from the editor's: the server cannot parse a
+lone surrogate, so the producers replace each one with U+FFFD in every event.
 
 The board is the one kind that does not restate itself, and that is what makes
 a whiteboard interview replayable at all. One board exported as an image is
