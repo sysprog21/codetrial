@@ -44,6 +44,9 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with node 18 for a class", ["no_result"], false],
     ["Built with node 18 support for legacy clients", ["no_result"], false],
     ["Built with python 3 scripts", ["no_result"], false],
+    ["Built with Node.js 20 and npm 10 workspaces", ["no_result"], false],
+    ["Built with Python 3 and pandas 2 dataframes", ["no_result"], false],
+    ["Built with Go 1.22, sqlite 3 storage", ["no_result"], false],
     ["Used by 500 users at scale", [], true],
   ]) {
     for (const header of ["Sample Cache", "Sample Cache | Storage"]) {
@@ -156,18 +159,22 @@ test("a separated work label does not alter a dated job or its seniority", () =>
   }
 });
 
-test("a long project subtitle with a numeric technology label is parsed in linear time", () => {
-  const detail = "Built with " + "1".repeat(64000) + " GPU";
-  const started = performance.now();
-  const { entries } = decomposeResume([
-    at("Projects", 40, 750, 14),
-    at("Sample Cache", 40, 725),
-    at("Jan 2023 - Dec 2024", 430, 725),
-    at(detail, 40, 712),
-    at("- Refactored the storage engine.", 52, 697),
-  ]).sections[0];
-  assert.ok(performance.now() - started < 3000);
-  assert.equal(entries[0].organization, detail);
+test("long project subtitles with numeric technology labels are parsed in linear time", () => {
+  for (const detail of [
+    "Built with " + "1".repeat(64000) + " GPU",
+    "Built with " + "a 1 and ".repeat(8000) + "b 2 storage",
+  ]) {
+    const started = performance.now();
+    const { entries } = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Sample Cache", 40, 725),
+      at("Jan 2023 - Dec 2024", 430, 725),
+      at(detail, 40, 712),
+      at("- Refactored the storage engine.", 52, 697),
+    ]).sections[0];
+    assert.ok(performance.now() - started < 3000);
+    assert.equal(entries[0].organization, detail);
+  }
 });
 
 test("a long work location with accented letters is parsed in linear time", () => {
