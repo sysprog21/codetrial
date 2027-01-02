@@ -16,6 +16,7 @@ const inPlace = (rotate) => (nums, k) => {
 const problem = "rotate-array";
 const tailZero = "shift a zero item right by one";
 const fourItems = "shift four items with a zero right by two";
+const twoZeros = "shift five items with two zeros right by two";
 const oneTurn = "shift three elements right by three";
 
 const cycle = (skipZero) => (nums, k) => {
@@ -50,29 +51,50 @@ const reversal = (stopAtZero) => (nums, k) => {
   }
 };
 
-test("rotate-array keeps zero-valued items", () => {
-  const stopAtZero = (nums, k) => {
-    const tail = nums.splice(nums.length - (k % nums.length));
-    let item;
-    while ((item = tail.pop())) nums.unshift(item);
-  };
-  const skipZero = (nums, k) => {
-    const original = nums.slice();
-    for (let i = 0; i < original.length; i++) {
-      if (original[i]) nums[(i + k) % nums.length] = original[i];
-    }
-  };
-  for (const [name, rotate, labels] of [
-    ["a pop loop that stops at zero", stopAtZero, [tailZero]],
-    ["a write loop that skips zero", skipZero, [tailZero, fourItems]],
-  ]) {
-    assert.deepEqual(
-      rejectingLabels(problem, inPlace(rotate)),
-      labels,
-      `the zero-valued item must reject ${name}`,
-    );
+const stopAtZero = (nums, k) => {
+  const tail = nums.splice(nums.length - (k % nums.length));
+  let item;
+  while ((item = tail.pop())) nums.unshift(item);
+};
+const stopAtHeadZero = (nums, k) => {
+  const head = nums.splice(0, nums.length - (k % nums.length));
+  let item;
+  while ((item = head.shift())) nums.push(item);
+};
+const pushThenBreak = (nums, k) => {
+  const head = nums.splice(0, nums.length - (k % nums.length));
+  while (head.length) {
+    const item = head.shift();
+    nums.push(item);
+    if (!item) break;
   }
-});
+};
+const popThenBreak = (nums, k) => {
+  const tail = nums.splice(nums.length - (k % nums.length));
+  while (tail.length) {
+    const item = tail.pop();
+    nums.unshift(item);
+    if (!item) break;
+  }
+};
+const skipZero = (nums, k) => {
+  const original = nums.slice();
+  for (let i = 0; i < original.length; i++) {
+    if (original[i]) nums[(i + k) % nums.length] = original[i];
+  }
+};
+
+for (const [name, rotate, labels] of [
+  ["a pop loop that stops at zero", stopAtZero, [tailZero, twoZeros]],
+  ["a pop loop that stops after moving zero", popThenBreak, [twoZeros]],
+  ["a shift loop that stops at zero", stopAtHeadZero, [fourItems, twoZeros]],
+  ["a shift loop that stops after pushing zero", pushThenBreak, [twoZeros]],
+  ["a write loop that skips zero", skipZero, [tailZero, fourItems, twoZeros]],
+]) {
+  test(`rotate-array rejects ${name}`, () => {
+    assert.deepEqual(rejectingLabels(problem, inPlace(rotate)), labels);
+  });
+}
 
 test("rotate-array handles multiple turns and repeated values", () => {
   assert.equal(judges[problem].outputParam, 0);
@@ -198,13 +220,18 @@ test("rotate-array exposes a stalled block swap when k equals the length", () =>
 
 test("rotate-array moves zero through a second cycle and a reversal", () => {
   const row = pinnedCase(problem, fourItems);
-  for (const [name, rotate, wrong] of [
-    ["skipping a cycle starting at zero", cycle, [2, 0, 1, 3]],
-    ["stopping a reversal at zero", reversal, [2, 3, 0, 1]],
+  for (const [name, rotate, wrong, labels] of [
+    ["skipping a cycle starting at zero", cycle, [2, 0, 1, 3], [fourItems]],
+    [
+      "stopping a reversal at zero",
+      reversal,
+      [2, 3, 0, 1],
+      [fourItems, twoZeros],
+    ],
   ]) {
     const faulty = inPlace(rotate(true));
     assert.deepEqual(faulty(...structuredClone(row.input)), wrong, name);
-    assert.deepEqual(rejectingLabels(problem, faulty), [fourItems], name);
+    assert.deepEqual(rejectingLabels(problem, faulty), labels, name);
     assertSolves(
       problem,
       inPlace(rotate(false)),
