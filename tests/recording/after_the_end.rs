@@ -2,9 +2,9 @@
 //! asked about it.
 
 use codetrial::recording::{
-    Clock, DELIVERY_BACKOFF_SECONDS, Failure, RETENTION_SECONDS, RecordingState, delete_recording,
-    due_for_deletion, enqueue_delivery, mark_stopped, record_egress_id, reopen_delivery,
-    run_delivery_queue, sweep_recordings, unstopped_jobs,
+    Clock, DELIVERY_BACKOFF_SECONDS, Failure, RETENTION_SECONDS, RecordingState, claim_delivery,
+    delete_recording, due_for_deletion, enqueue_delivery, mark_stopped, record_egress_id,
+    reopen_delivery, run_delivery_queue, sweep_recordings, unstopped_jobs,
 };
 
 use std::sync::Arc;
@@ -296,6 +296,33 @@ async fn a_delivery_killed_after_its_upload_is_due_a_retention_window_later() {
     );
 }
 
+#[tokio::test]
+async fn a_superseded_claim_cannot_reopen_a_delivery() {
+    check_claim("reopen-stale", false).await;
+    check_claim("refuse-stale", true).await;
+}
+
+async fn check_claim(label: &str, expired: bool) {
+    let (scratch, accounts, _, clock, recorder) = harness(label);
+    let recording = transferring(&accounts, &recorder).await;
+    scratch.batch("UPDATE recordings SET state = 'failed', error = 'drive_failed'");
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    if expired {
+        scratch.batch("UPDATE recordings SET expires_at = 1000, deleted_by = 'operator'");
+    }
+    let claim = || claim_delivery(&accounts, clock.now()).unwrap().unwrap().1;
+    let stale = claim();
+    clock.advance(codetrial::recording::DELIVERY_CLAIM_SECONDS + 1);
+    let current = claim();
+    let reopen =
+        |token: &str| reopen_delivery(&accounts, clock.as_ref(), &recording.id, token).unwrap();
+    assert!(reopen(&stale).is_none());
+    assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
+    let owner: String = scratch.cell("SELECT claim FROM delivery_queue", []);
+    assert_eq!(owner, current);
+    assert_eq!(reopen(&current).is_none(), expired);
+}
+
 /// A retention pass that read a row as due leaves it alone once a retry has
 /// reopened it.
 ///
@@ -316,7 +343,9 @@ async fn a_delivery_reopened_after_the_due_read_keeps_its_drive_file() {
     let due = due_for_deletion(&accounts, clock.now()).unwrap();
     assert_eq!(due.len(), 1, "the exhausted delivery is due");
 
-    let reopened = reopen_delivery(&accounts, clock.as_ref(), &recording.id).unwrap();
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    let (_, claim) = claim_delivery(&accounts, clock.now()).unwrap().unwrap();
+    let reopened = reopen_delivery(&accounts, clock.as_ref(), &recording.id, &claim).unwrap();
     assert!(reopened.is_some(), "the retry reopens it first");
     let before = delivery.calls().len();
     let outcome = delete_recording(&accounts, &recorder, &delivery, &due[0], "expiry").await;
@@ -384,7 +413,9 @@ async fn a_delivery_being_deleted_is_not_reopened() {
         let (accounts, clock) = (Arc::clone(&accounts), Arc::clone(&clock));
         let (id, reopened) = (recording.id.clone(), Arc::clone(&reopened));
         move || {
-            let row = reopen_delivery(&accounts, clock.as_ref(), &id).unwrap();
+            enqueue_delivery(&accounts, &id, clock.now()).unwrap();
+            let (_, claim) = claim_delivery(&accounts, clock.now()).unwrap().unwrap();
+            let row = reopen_delivery(&accounts, clock.as_ref(), &id, &claim).unwrap();
             *reopened.lock().unwrap() = Some(row.is_some());
         }
     }));

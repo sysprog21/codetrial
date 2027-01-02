@@ -733,6 +733,8 @@ parsed, and these lines belong wherever the provider's own logs belong.
 |---|---|
 | `recording_failed` | `reason`, `recovery` |
 | `recording_delivery_failed` | `step`, `error`, `reason`, `recovery` |
+| `recording_delivery_reopened` | `reason` (`drive_failed`) |
+| `recording_delivery_reopen_refused` | `reason` (`drive_failed`), `by` (`operator`) |
 | `recording_delivery_lost` | `step` |
 | `recording_ready` | |
 | `recording_deleted` | `by` |
@@ -1552,6 +1554,18 @@ delivery failure in `error`. The status route reports `delete_error` first.
 
 A deleted recording keeps the historical failure code, but the interview
 status route returns `null` for recovery. The detail route returns HTTP 410.
+
+For Drive failures after the upgrade, the worker logs a refused retry of
+an operator-expired recording before or after the sweeper tombstones it.
+Withdrawal takes precedence until the tombstone fixes the deletion reason.
+On older `cleanup_failed` or `deleted` rows where cleanup overwrote
+`drive_failed`, `delete_error` is NULL and the original cause is lost.
+The worker drops those retries without an audit line.
+
+The worker consumes a refused retry in the transaction that checks its cause.
+It logs at most one line per retry, only after commit. A failed queue
+deletion leaves the retry for the next worker. A crash between commit and
+logging or a failed write to stderr loses the line.
 
 The tombstone keeps `deleted_at`, `deleted_by`, `error` and `delete_error`.
 The worker reads the original delivery failure from `error`. The row gives up
