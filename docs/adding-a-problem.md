@@ -211,9 +211,12 @@ source file to fix; do not edit generated output to silence them.
   constraint and its clarification. `case ... cannot be held to` means the
   case's value has the wrong shape for that bound. Write a bound as
   `1 <= n <= 8`, on a parameter, its `.length`, `number of nodes` or `list
-  length`: other forms, and a constraint with more text after the bound, are
-  not checked. Nor is a bound on a class problem's constructor parameter,
-  which the judge does not name.
+  length`. Three more forms are checked: a bound on a name that another
+  constraint defines as a length (`m == matrix.length`,
+  `n == matrix[i].length`), a sum (`1 <= m + n`) and an equality in the chain
+  (`1 <= a.length == b.length`). Other forms, and a constraint with more text
+  after the bound, are not checked. Nor is a bound on a class problem's
+  constructor parameter, which the judge does not name.
 - `variant titles must be unique, and unique as page names` and `page names
   must not equal a problem id` protect links and saved history.
 - `plan diverges from problem-bank` means an imported id and the study plan

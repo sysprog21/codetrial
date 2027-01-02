@@ -19,7 +19,11 @@ SPEC.loader.exec_module(GEN)
 
 from problem_bank.bank import validated_problem_data  # noqa: E402
 from problem_bank.references import case_arguments  # noqa: E402
-from problem_bank.rules import has_boundary_case  # noqa: E402
+from problem_bank.rules import (  # noqa: E402
+    bound_placements,
+    has_boundary_case,
+    unread_bounds,
+)
 
 CARDS_SPEC = importlib.util.spec_from_file_location(
     "gen_problem_cards", ROOT / "scripts/gen-problem-cards.py"
@@ -867,6 +871,256 @@ class VariantValidationTests(unittest.TestCase):
             below[index] = {"label": "below", "input": [0]}
             with self.subTest(index), self.assertRaisesRegex(RuntimeError, "'below'"):
                 GEN.check_judge_case_bounds(problem, {**judge, "cases": below})
+
+    def test_a_length_a_name_stands_for_is_held_to_the_bound(self):
+        matrix = {"paramNames": ["matrix"], "paramTypes": ["integer[][]"]}
+        pair = {"paramNames": ["a", "b"], "paramTypes": ["integer[]", "integer[]"]}
+        merge = {
+            "paramNames": ["nums1", "m", "nums2", "n"],
+            "paramTypes": ["integer[]", "integer", "integer[]", "integer"],
+        }
+        # (constraints, judge fields, accepted arguments, refused arguments)
+        for constraints, fields, accepted, refused in (
+            # A name defined as a length: no row, or a row with no value.
+            (
+                ["m == matrix.length", "n == matrix[i].length", "1 <= m, n <= 10"],
+                matrix,
+                [[[[1]]], [[[1, 2], [3, 4]]]],
+                [[[]], [[[]]], [[[1, 2], []]], [None]],
+            ),
+            # One name defined as both, and the definition written the other way.
+            (
+                ["n == matrix.length == matrix[i].length", "1 <= n"],
+                matrix,
+                [[[[1]]]],
+                [[[]], [[[]]]],
+            ),
+            (
+                ["matrix.length == n", "matrix[i].length == n", "2 <= n <= 20"],
+                matrix,
+                [[[[1, 2], [3, 4]]]],
+                [[[[1]]], [[[1, 2]]], [[[1], [2]]]],
+            ),
+            # Both definitions in one constraint.
+            (
+                ["m == matrix.length, n == matrix[i].length", "1 <= m, n"],
+                matrix,
+                [[[[1]]]],
+                [[[]], [[[]]]],
+            ),
+            # Where zero rows are allowed, an empty matrix has no row that is
+            # too short.
+            (
+                ["m == matrix.length", "n == matrix[i].length", "0 <= m", "1 <= n"],
+                matrix,
+                [[[]], [None], [[[1]]]],
+                [[[[]]], [[None]]],
+            ),
+            # A parameter `n` keeps its own value even when `a.length == n`.
+            (
+                ["a.length == n", "2 <= n"],
+                {"paramNames": ["a", "n"], "paramTypes": ["integer[]", "integer"]},
+                [[[1, 2], 2]],
+                [[[1, 2], 1]],
+            ),
+            # A definition with another clause may allow a different value.
+            (["n == a.length, or n == 1", "1 <= n <= 10"], pair, [[[], []]], []),
+            # A strict bound on an alias is one more, as on any length.
+            (
+                ["m == matrix.length", "n == matrix[i].length", "1 <= m < n"],
+                matrix,
+                [[[[1, 2]]]],
+                [[[[1]]], [[]]],
+            ),
+            # A sum of lengths, and a sum of two integers.
+            (["1 <= a.length + b.length"], pair, [[[1], []], [[], [1]]], [[[], []]]),
+            (
+                ["1 <= m + n <= 200"],
+                merge,
+                [[[1], 1, [], 0], [[1], 0, [1], 1]],
+                [[[], 0, [], 0]],
+            ),
+            # A strict bound on a sum: the minimum is 2, which neither part
+            # reaches alone.
+            (
+                ["1 <= k < a.length + b.length"],
+                {
+                    "paramNames": ["k", "a", "b"],
+                    "paramTypes": ["integer", "integer[]", "integer[]"],
+                },
+                [[1, [1], [1]]],
+                [[1, [1], []]],
+            ),
+            # A sum over names defined as lengths, also where there are no rows.
+            (
+                ["m == matrix.length", "n == matrix[i].length", "1 <= m + n"],
+                matrix,
+                [[[[]]]],
+                [[[]]],
+            ),
+            (
+                ["m == a.length", "1 <= m + n"],
+                {"paramNames": ["a", "n"], "paramTypes": ["integer[]", "integer"]},
+                [[[1], 0], [[], 1]],
+                [[[], 0]],
+            ),
+            # An equality in a chain bounds each name in it, even when the
+            # other names no argument.
+            (
+                ["1 <= a.length == b.length <= 9"],
+                pair,
+                [[[1], [2]]],
+                [[[], []], [[], [1]], [[1], []]],
+            ),
+            (["1 <= a.length == missing.length"], pair, [[[1], []]], [[[], []]]),
+        ):
+            problem = {"id": "p", "constraints": constraints}
+            for arguments in accepted:
+                with self.subTest(constraints, accepted=arguments):
+                    judge = {"kind": "function", **fields}
+                    judge["cases"] = [{"label": "given", "input": arguments}]
+                    GEN.check_judge_case_bounds(problem, judge)
+            for arguments in refused:
+                with (
+                    self.subTest(constraints, refused=arguments),
+                    self.assertRaisesRegex(RuntimeError, "p: case 'given' is below"),
+                ):
+                    judge = {"kind": "function", **fields}
+                    judge["cases"] = [{"label": "given", "input": arguments}]
+                    GEN.check_judge_case_bounds(problem, judge)
+        problem = {"id": "p", "constraints": ["n == matrix[i].length", "1 <= n"]}
+        for rows in ([[1], 0], [False], [{}], "abc"):
+            with (
+                self.subTest(rows=rows),
+                self.assertRaisesRegex(RuntimeError, "cannot be held to '1 <= n'"),
+            ):
+                GEN.check_judge_case_bounds(
+                    problem,
+                    {
+                        "kind": "function",
+                        **matrix,
+                        "cases": [{"label": "given", "input": [rows]}],
+                    },
+                )
+
+    def test_the_forms_the_checker_reads_are_placed_on_arguments(self):
+        bank = {
+            problem["id"]: problem
+            for problem in json.loads((ROOT / "problem-bank/problems.json").read_text())
+        }
+        judges = json.loads((ROOT / "problem-bank/judges.json").read_text())
+        # How many bounds each places: two per matrix, one per sum, two per
+        # equality, beside the bounds on plain names. A bound the reader drops
+        # without listing it lowers the count.
+        placed = {
+            "spiral-matrix": 2,
+            "set-matrix-zeroes": 2,
+            "game-of-life": 2,
+            "number-of-islands": 2,
+            "surrounded-regions": 2,
+            "word-search": 3,
+            "word-search-ii": 3,
+            "rotate-image": 2,
+            "construct-quad-tree": 2,
+            "snakes-and-ladders": 2,
+            "median-of-two-sorted-arrays": 3,
+            "merge-sorted-array": 3,
+            "ipo": 4,
+        }
+        for problem_id, count in placed.items():
+            with self.subTest(problem_id):
+                bounds = bound_placements(bank[problem_id], judges[problem_id])
+                self.assertEqual(
+                    sum(positions is not None for *_, positions in bounds), count
+                )
+
+    def test_the_bounds_the_bank_leaves_unread_are_known(self):
+        judges = json.loads((ROOT / "problem-bank/judges.json").read_text())
+        unread = {
+            problem["id"]: unread_bounds(problem, judges[problem["id"]])
+            for problem in json.loads((ROOT / "problem-bank/problems.json").read_text())
+        }
+        # A new entry fails here until the reader learns its form or it is
+        # added on purpose.
+        self.maxDiff = None
+        self.assertEqual(
+            {problem_id: found for problem_id, found in unread.items() if found},
+            {
+                "construct-binary-tree-from-inorder-and-postorder-traversal": [
+                    "-3000 <= value <= 3000"
+                ],
+                "construct-binary-tree-from-preorder-and-inorder-traversal": [
+                    "-3000 <= value <= 3000"
+                ],
+                "course-schedule": ["0 <= course, prerequisite < numCourses"],
+                "course-schedule-ii": ["0 <= course, prerequisite < numCourses"],
+                "design-add-and-search-words-data-structure": [
+                    "1 <= word.length <= 25"
+                ],
+                "find-median-from-data-stream": ["-10^5 <= num <= 10^5"],
+                "fixed-capacity-ring-buffer": [
+                    "-10^9 <= value <= 10^9 and value != -1",
+                    "1 <= capacity <= 10^5",
+                ],
+                "group-anagrams": ["0 <= strs[i].length <= 100"],
+                "implement-trie-prefix-tree": [
+                    "1 <= word.length, prefix.length <= 2000"
+                ],
+                "insert-delete-getrandom-o1": ["-2^31 <= val <= 2^31 - 1"],
+                "insert-interval": ["0 <= start_i <= end_i <= 10^5"],
+                "longest-common-prefix": ["0 <= strs[i].length <= 200"],
+                "lru-cache": [
+                    "0 <= key <= 10^4",
+                    "0 <= value <= 10^5",
+                    "1 <= capacity <= 3000",
+                ],
+                "maximal-square": ["1 <= m, n <= 300"],
+                "merge-intervals": ["0 <= start_i <= end_i <= 10^4"],
+                "merge-k-sorted-lists": ["0 <= total number of nodes <= 10^4"],
+                "min-stack": ["-2^31 <= value <= 2^31 - 1"],
+                "minimum-number-of-arrows-to-burst-balloons": [
+                    "-2^31 <= x_start < x_end <= 2^31 - 1"
+                ],
+                "minimum-path-sum": ["1 <= m, n <= 200"],
+                "powx-n": ["-100.0 < x < 100.0"],
+                "reverse-bits": [
+                    "0 <= n <= 2^31 - 1 for this runner-safe problem bank entry."
+                ],
+                "same-tree": ["0 <= number of nodes <= 100"],
+                "search-a-2d-matrix": ["1 <= m, n <= 100"],
+                "substring-with-concatenation-of-all-words": [
+                    "1 <= words[i].length <= 30"
+                ],
+                "text-justification": ["1 <= words[i].length <= 20"],
+                "unique-paths-ii": ["1 <= m, n <= 100"],
+                "word-break": ["1 <= wordDict[i].length <= 20"],
+                "word-search-ii": ["1 <= words[i].length <= 10"],
+            },
+        )
+
+    def test_a_bound_the_reader_cannot_place_or_read_is_listed(self):
+        constraints = [
+            "m == grid.length",
+            "1 <= rows <= 10",
+            "1 <= grid.length",
+            "1 <= grid.length == missing.length",
+            "1 <= m * 2 <= 100",
+            "0 < m",
+            "-9 <= grid[i][j] <= 9",
+            "-9 <= Node.val <= 9",
+        ]
+        self.assertEqual(
+            unread_bounds(
+                {"id": "p", "constraints": constraints},
+                {"kind": "function", "paramNames": ["grid"], "cases": []},
+            ),
+            [
+                "0 < m",
+                "1 <= grid.length == missing.length",
+                "1 <= m * 2 <= 100",
+                "1 <= rows <= 10",
+            ],
+        )
 
     def test_the_bank_check_refuses_a_case_below_a_bound(self):
         # `--check` refuses such a case, while the variant check alone, which
