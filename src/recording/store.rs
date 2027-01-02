@@ -4,7 +4,7 @@ use rusqlite::OptionalExtension;
 
 use crate::accounts::{Accounts, blocking};
 
-use super::{Clock, RecordingState};
+use super::{Clock, Failure, RecordingState};
 
 /// A recording, as the routes and the sweeper read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,14 +16,15 @@ pub struct Recording {
     pub egress_id: Option<String>,
     pub state: RecordingState,
     pub error: Option<String>,
+    pub delete_error: Option<String>,
     pub retries: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 pub(super) const SELECT_RECORDING: &str = "
-        SELECT id, account_id, interview_id, room_name, egress_id, state, error, retries,
-               created_at, updated_at
+        SELECT id, account_id, interview_id, room_name, egress_id, state,
+               error, retries, created_at, updated_at, delete_error
         FROM recordings
 ";
 
@@ -137,6 +138,7 @@ pub(super) fn row_to_recording(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reco
         retries: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        delete_error: row.get(10)?,
     })
 }
 
@@ -426,22 +428,38 @@ pub(super) fn transition_on(
         return Ok(None);
     };
 
-    // A row already there is allowed the move and nothing moved, which is the
-    // difference a duplicate stop rides on: the second caller has nothing to
-    // tell the provider.
-    if !allowed(current, updated_at) || current == next || !current.may_become(next) {
+    // Once the media is gone, a failed retry on the derived object path cannot
+    // make it need deletion again.
+    let retry = current == next
+        && next == RecordingState::CleanupFailed
+        && error == Some(Failure::Tombstone.as_str());
+    if !allowed(current, updated_at) || (!retry && (current == next || !current.may_become(next))) {
         return Ok(Some((current, false)));
     }
 
     // Guarded on the state it was read in, so two callers racing on one
     // recording cannot both come away believing they moved it.
+    let (error, delete_error) = if next == RecordingState::CleanupFailed {
+        (None, error)
+    } else {
+        (error, None)
+    };
     let changed = connection.execute(
         "
         UPDATE recordings
-        SET state = ?2, error = COALESCE(?3, error), updated_at = ?4
+        SET state = ?2, error = COALESCE(?3, error), updated_at = ?4,
+            delete_error = COALESCE(?6, delete_error)
         WHERE id = ?1 AND state = ?5
+          AND (state <> ?2 OR COALESCE(delete_error, error) IS NOT ?6)
         ",
-        (recording_id, next.as_str(), error, now, current.as_str()),
+        (
+            recording_id,
+            next.as_str(),
+            error,
+            now,
+            current.as_str(),
+            delete_error,
+        ),
     )?;
     if changed > 0 {
         return Ok(Some((next, true)));
@@ -623,7 +641,7 @@ pub(super) fn withdrawn_active(accounts: &Accounts) -> rusqlite::Result<Vec<(Rec
                        WHERE state IN {ACTIVE_STATES}
                          AND NOT {CONSENT_PRESENT}) AS recording"
             ))?
-            .query_map([], |row| Ok((row_to_recording(row)?, row.get(10)?)))?
+            .query_map([], |row| Ok((row_to_recording(row)?, row.get(11)?)))?
             .collect()
     })
 }

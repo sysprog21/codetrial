@@ -44,6 +44,7 @@ pub struct RecordingSummary {
     pub interview_id: String,
     pub state: RecordingState,
     pub error: Option<String>,
+    pub delete_error: Option<String>,
     pub created_at: i64,
     pub ready_at: Option<i64>,
     pub expires_at: Option<i64>,
@@ -61,7 +62,7 @@ pub fn recording_summary(
             .query_row(
                 "
         SELECT id, interview_id, state, error, created_at, ready_at, expires_at,
-               deleted_at, quota_exceeded
+               deleted_at, quota_exceeded, delete_error
         FROM recordings WHERE id = ?1 AND account_id = ?2
         ",
                 (recording_id, account_id),
@@ -72,6 +73,7 @@ pub fn recording_summary(
                         interview_id: row.get(1)?,
                         state: RecordingState::parse(&state).unwrap_or(RecordingState::Failed),
                         error: row.get(3)?,
+                        delete_error: row.get(9)?,
                         created_at: row.get(4)?,
                         ready_at: row.get(5)?,
                         expires_at: row.get(6)?,
@@ -111,9 +113,8 @@ pub fn recording_summary(
 /// row that staged its object is due the same way, because Drive can finish an
 /// upload whose file id the row never learned, and the deletion finds that
 /// file by the recording id.
-/// A deletion of it that fails moves it to `cleanup_failed` and replaces the
-/// error that made it due, so that state is due on its own while it has no
-/// `expires_at`.
+/// A failed deletion is due on its own while it has no `expires_at`, even on
+/// older rows where the cleanup error replaced the original failure.
 ///
 /// A row waiting on a create that may still finish a file it does not name,
 /// with no staged object left to delete, is not due until that create

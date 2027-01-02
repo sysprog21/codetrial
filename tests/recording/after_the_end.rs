@@ -197,9 +197,39 @@ async fn a_delivery_out_of_attempts_is_due_a_retention_window_after_it_failed() 
     );
 }
 
+#[tokio::test]
+async fn retry_a_legacy_tombstone() {
+    let (scratch, accounts, _, _, mut recorder) = harness("legacy-tombstone");
+    recorder.delivery = Some(Arc::new(FakeDelivery::default()));
+    transferring(&accounts, &recorder).await;
+    scratch.batch(
+        "UPDATE recordings SET state = 'cleanup_failed', error = 'tombstone_failed',
+             expires_at = 1000, delete_error = NULL;
+         CREATE TRIGGER refuse_tombstone BEFORE UPDATE OF state ON recordings
+             WHEN NEW.state = 'deleted' BEGIN SELECT RAISE(ABORT, 'unavailable'); END;",
+    );
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    let error: Option<String> = scratch.cell("SELECT delete_error FROM recordings", []);
+    assert_eq!(error, None);
+    scratch.batch("UPDATE recordings SET error = 'cleanup_failed'");
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+    let error: String = scratch.cell("SELECT delete_error FROM recordings", []);
+    assert_eq!(error, "tombstone_failed");
+}
+
+#[test]
+fn only_a_changed_legacy_recovery_is_audited() {
+    let (lines, _) = audit_lines("retry_a_legacy_tombstone");
+    let mut events = lines
+        .iter()
+        .filter(|line| line["event"] == "recording_cleanup_failed");
+    assert_eq!(events.next().unwrap()["reason"], "tombstone_failed");
+    assert!(events.next().is_none());
+}
+
 /// A deletion of an exhausted delivery that fails halfway is tried again.
 ///
-/// The failed attempt moves the row to `cleanup_failed` and replaces its
+/// Older builds moved the row to `cleanup_failed` and replaced its
 /// `drive_failed` error, so a clause that matched only that error stopped
 /// matching the row, and its Drive file and recipient stayed for good.
 #[tokio::test]

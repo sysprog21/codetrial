@@ -1,8 +1,6 @@
 //! Consent, egress, the webhook that moves a row, and reading a replay back.
 //!
-//! Split out of `tests/web.rs`, which is still the test target: cargo
-//! discovers only `tests/*.rs`, so this compiles as a module of that one
-//! binary rather than relinking the crate for a file of its own.
+//! The tests here and in `recording_parts` share the `tests/web.rs` binary.
 
 use super::*;
 
@@ -1943,3 +1941,4 @@ async fn history_events_avatar_history_returns_every_state() {
 }
 
 include!("recording_parts/replay_route.rs");
+include!("recording_parts/cleanup.rs");
