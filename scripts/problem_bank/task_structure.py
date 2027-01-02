@@ -121,6 +121,10 @@ def judge_options(judge):
                 if key == "argTypes" and item is None:
                     continue
                 text(item)
+    # A task for the browser languages may leave its types short.
+    if {"paramNames", "paramTypes"} <= judge.keys():
+        if len(judge["paramNames"]) < len(judge["paramTypes"]):
+            raise ValueError("more parameter types than names")
     for key in ("returnType", "outputType"):
         if key in judge:
             text(judge[key])

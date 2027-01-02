@@ -97,6 +97,7 @@ def run_cases(judge_id: str, judge: dict, solve) -> None:
         # judge reads.
         args = case_arguments(case["input"])
         try:
+            refuse_non_integers(judge, args)
             actual = answer(judge, args, solve(*args))
         except Exception as error:  # any failure is the case's
             raise RuntimeError(
@@ -137,6 +138,49 @@ def compare(judge_id: str, number: int, case: dict, actual) -> None:
             f"{judge_id}: case {number} expects {shown(case['expected'])}, "
             f"the reference returns {shown(actual)}"
         )
+
+
+def element_type(type_name: str) -> tuple[str, int]:
+    """The scalar under a type's array and list wrappers, and how many wrap it."""
+    depth = 0
+    while True:
+        if type_name.endswith("[]"):
+            type_name = type_name[:-2]
+        elif type_name.startswith("list<") and type_name.endswith(">"):
+            type_name = type_name[5:-1]
+        else:
+            return type_name, depth
+        depth += 1
+
+
+def refuse_non_integers(judge: dict, args: list) -> None:
+    """Refuse an integer argument that is not a 32-bit whole number.
+
+    The page checks this for a case the candidate types, not for a judge's own
+    case, so a boolean, a fraction or a value past 32 bits would reach a
+    candidate's code as something its parameter cannot hold. It fails here, before
+    the reference runs, and so does a non-list where the type wants a list.
+    """
+    names, types = judge["paramNames"], judge["paramTypes"]
+    if len(types) != len(args):
+        raise ValueError(f"{len(types)} paramTypes for {len(args)} arguments")
+    if len(names) < len(types):
+        raise ValueError(f"{len(types)} paramTypes for {len(names)} paramNames")
+    for name, type_name, value in zip(names, types, args):
+        base, depth = element_type(type_name)
+        if base == "integer":
+            refuse_non_int32(value, depth, name)
+
+
+def refuse_non_int32(value, depth: int, where: str) -> None:
+    if depth == 0:
+        if type(value) is not int or not -(2**31) <= value < 2**31:
+            raise ValueError(f"{where} is {value!r}, not a 32-bit whole number")
+    elif not isinstance(value, list):
+        raise ValueError(f"{where} is {value!r}, not a list")
+    else:
+        for index, item in enumerate(value):
+            refuse_non_int32(item, depth - 1, f"{where}[{index}]")
 
 
 def answer(judge: dict, args: list, returned):

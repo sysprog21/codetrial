@@ -229,6 +229,8 @@ refuses a case below a lower bound its constraints state, in the form
 already built still opens. Packaging and the reader both refuse
 `approxNumber` on a class judge, and an `approxNumber` case that expects neither
 a finite number nor a flat list of them, because no answer could pass. Both also
+refuse a judge with more `paramTypes` than `paramNames`, since a type with no
+name describes no parameter. These rules hold for a set already built too. Both
 refuse `NaN`, `Infinity` and a number past the largest double, such as `1e400`,
 anywhere in a file. The limit for an integer is just below that double. The
 instructor's

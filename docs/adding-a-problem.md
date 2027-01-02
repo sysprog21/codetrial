@@ -159,9 +159,13 @@ plainest correct solution rather than a fast one: it is read to settle whether
 a case is wrong. It should still finish quickly at the bounds the problem
 states, since a case at those bounds may be added later. A reference also
 raises on an input outside the problem's constraints that a correct candidate
-may rely on, such as an unsorted array under a binary search or a value past
-32 bits that a C or Java candidate cannot hold, since such a case can fail a
-correct candidate. When the problem allows more than one right answer, as
+may rely on, such as an unsorted array under a binary search or a size past
+the stated bound, since such a case can fail a correct candidate. The check
+itself refuses a boolean, a fraction or a value past 32 bits under an `integer`
+parameter, or any array or list of them, before the reference runs, so a
+function reference needs no guard for those. A class judge declares no parameter
+types, so a class reference still checks its own arguments. When the problem
+allows more than one right answer, as
 `find-peak-element` and `gas-station` do, the reference raises when a case has
 several, and otherwise returns what the judge expects: the one answer, or the
 problem's own result for none, such as `-1`. A case with two answers then

@@ -1,5 +1,5 @@
 def intToRoman(num):
-    if type(num) is not int or not 1 <= num <= 3999:
+    if not 1 <= num <= 3999:
         raise ValueError(f"outside 1..3999: {num}")
     numerals = [
         (1000, "M"),

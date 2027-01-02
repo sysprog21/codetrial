@@ -384,6 +384,13 @@ class TaskSidecarTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 judge_options({**judge, key: 2})
 
+    def test_every_parameter_type_needs_a_name(self):
+        from problem_bank.task_structure import judge_options
+
+        judge_options({"paramNames": ["a", "b"], "paramTypes": ["integer"]})
+        with self.assertRaises(ValueError):
+            judge_options({"paramNames": ["a"], "paramTypes": ["integer"] * 2})
+
     def test_approx_number_cases_expect_a_number_or_a_flat_list(self):
         from problem_bank.task_structure import judge_options
 
