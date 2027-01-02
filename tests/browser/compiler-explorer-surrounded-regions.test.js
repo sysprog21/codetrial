@@ -3,15 +3,16 @@ import assert from "node:assert/strict";
 import {
   assertRejects,
   assertSolves,
+  cellKey,
   corners,
+  onEdge,
   orders,
   rejectingLabels,
+  rowCountKey,
   sides,
 } from "./compiler-explorer-fixture.js";
 
 const problem = "surrounded-regions";
-const onEdge = (r, c, rows, cols) =>
-  r === 0 || c === 0 || r === rows - 1 || c === cols - 1;
 const fill = (board, safe) => {
   board.forEach((row, r) =>
     row.forEach((cell, c) => {
@@ -21,7 +22,6 @@ const fill = (board, safe) => {
   return board;
 };
 
-const cellKey = (r, c, rows, cols) => r * cols + c;
 // A search over air from the cells `start` picks, moving by `steps`, at most
 // `reach` moves deep, telling visited cells apart by `key`. The correct answer
 // starts on every edge, moves to the four side neighbours, has no depth limit
@@ -277,7 +277,7 @@ const wrong = [
   ],
   [
     "a visited key of the row times the row count plus the column",
-    search(sides, onEdge, Infinity, (r, c, rows) => r * rows + c),
+    search(sides, onEdge, Infinity, rowCountKey),
     wide,
     true,
   ],
