@@ -12028,6 +12028,254 @@
           []
         ],
         "expected": true
+      },
+      {
+        "label": "left child equals root",
+        "input": [
+          [
+            0,
+            0
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right child equals root",
+        "input": [
+          [
+            0,
+            null,
+            0
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key equals a non-parent ancestor",
+        "input": [
+          [
+            20,
+            10,
+            null,
+            5,
+            null,
+            null,
+            10
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key equals a non-parent ancestor",
+        "input": [
+          [
+            5,
+            null,
+            10,
+            null,
+            20,
+            10
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left great-grandchild above the root",
+        "input": [
+          [
+            10,
+            5,
+            null,
+            null,
+            7,
+            null,
+            12
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right great-grandchild below the root",
+        "input": [
+          [
+            10,
+            null,
+            15,
+            13,
+            null,
+            8
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "valid with four levels",
+        "input": [
+          [
+            10,
+            5,
+            null,
+            null,
+            7,
+            null,
+            9
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "left key above a non-parent ancestor",
+        "input": [
+          [
+            20,
+            10,
+            null,
+            5,
+            null,
+            null,
+            11
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key below a non-parent ancestor",
+        "input": [
+          [
+            5,
+            null,
+            10,
+            null,
+            20,
+            9
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key above a great-grandparent",
+        "input": [
+          [
+            20,
+            10,
+            null,
+            5,
+            null,
+            null,
+            7,
+            null,
+            11
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key below a great-grandparent",
+        "input": [
+          [
+            10,
+            null,
+            20,
+            null,
+            25,
+            23,
+            null,
+            19
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key above the root with only a left child",
+        "input": [
+          [
+            10,
+            5,
+            null,
+            null,
+            12,
+            6
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key below the root with only a right child",
+        "input": [
+          [
+            10,
+            null,
+            15,
+            8,
+            null,
+            null,
+            14
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left subtree breaks below a root with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            6
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right subtree breaks below a root with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            null,
+            null,
+            null,
+            14
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key equals the root below nodes with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            3,
+            7,
+            null,
+            null,
+            null,
+            null,
+            6,
+            10
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key equals the root below nodes with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            null,
+            null,
+            13,
+            20,
+            10,
+            14
+          ]
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
