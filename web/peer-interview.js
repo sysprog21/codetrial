@@ -31,6 +31,7 @@ const nodes = {
 };
 let state;
 let round = -1;
+let guideRound = -1;
 let roundLoaded = false;
 let connectionGeneration = 0;
 let revision = 0;
@@ -376,6 +377,61 @@ async function recoverWriter() {
     updateRecovery();
   }
 }
+// In the order a round uses them, which is not the order of the reply's keys.
+const GUIDE_HEADINGS = {
+  contract: "Contract",
+  constraints: "Constraints",
+  clarifications: "Clarifications",
+  hints: "Hints",
+  followUps: "Follow-ups",
+  optimal: "Optimal approach",
+  pitfalls: "Pitfalls",
+};
+// What the first questions are answered from. The rest starts closed, so the
+// notes under the guide stay within reach.
+const GUIDE_OPEN = ["contract", "constraints", "clarifications"];
+function guideElement(tag, content) {
+  const node = document.createElement(tag);
+  node.textContent =
+    typeof content === "string" ? content : JSON.stringify(content);
+  return node;
+}
+function guideParent(tag, children) {
+  const node = document.createElement(tag);
+  node.append(...children);
+  return node;
+}
+function guideBody(field, value) {
+  if (!Array.isArray(value)) return guideElement("p", value);
+  // Clarifications arrive as [question, answer] pairs.
+  if (field === "clarifications" && value.every(Array.isArray))
+    return guideParent(
+      "dl",
+      value.flatMap(([question, answer]) => [
+        guideElement("dt", question),
+        guideElement("dd", answer),
+      ]),
+    );
+  // Hints are rungs, given in order; the other lists have none.
+  return guideParent(
+    field === "hints" ? "ol" : "ul",
+    value.map((line) => guideElement("li", line)),
+  );
+}
+function guideNodes(guide) {
+  // A field with no heading here still shows, last and under its own name.
+  return Object.keys({ ...GUIDE_HEADINGS, ...guide }).flatMap((field) => {
+    const value = guide[field];
+    if (value == null || value.length === 0) return [];
+    const heading = GUIDE_HEADINGS[field] ?? dimensionLabel(field);
+    const section = guideParent("details", [
+      guideElement("summary", heading),
+      guideBody(field, value),
+    ]);
+    section.open = GUIDE_OPEN.includes(field);
+    return [section];
+  });
+}
 async function loadRound(nextRound) {
   roundLoaded = false;
   round = nextRound;
@@ -397,14 +453,12 @@ async function loadRound(nextRound) {
   byId("peer-problem-title").textContent = info.title;
   byId("peer-problem").innerHTML = problemMarkup(problem, { guidance: false });
   byId("peer-guide-panel").hidden = peerRole(state) !== "interviewer";
-  if (peerRole(state) === "interviewer") {
+  // A load retried after a failed read keeps the guide on screen, and with it
+  // the sections the interviewer opened.
+  if (peerRole(state) === "interviewer" && guideRound !== round) {
     const guide = await peerApi(`${roundPath()}/guide`);
-    byId("peer-guide").textContent = Object.entries(guide)
-      .map(
-        ([name, value]) =>
-          `${name}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`,
-      )
-      .join("\n\n");
+    byId("peer-guide").replaceChildren(...guideNodes(guide));
+    guideRound = round;
   }
   let granted = null;
   if (

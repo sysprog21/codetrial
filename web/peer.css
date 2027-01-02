@@ -125,8 +125,30 @@
   overflow: auto;
 }
 .peer-guide {
-  white-space: pre-wrap;
+  margin-bottom: 1.5rem;
   overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.peer-guide summary {
+  padding-block: 0.5rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.peer-guide :is(p, ul, ol, dl) {
+  margin: 0 0 0.75rem;
+  color: var(--sub);
+}
+.peer-guide :is(ul, ol) {
+  padding-left: 1.25rem;
+}
+.peer-guide :is(li + li, dd + dt) {
+  margin-top: 0.5rem;
+}
+.peer-guide dt {
+  color: var(--ink);
+}
+.peer-guide dd {
+  margin: 0;
 }
 .peer-feedback {
   display: grid;
