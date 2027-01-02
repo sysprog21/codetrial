@@ -15300,6 +15300,50 @@
           ]
         ],
         "expected": []
+      },
+      {
+        "label": "migration outside every dependency",
+        "input": [
+          5,
+          [
+            [
+              2,
+              1
+            ],
+            [
+              0,
+              2
+            ],
+            [
+              3,
+              2
+            ]
+          ]
+        ],
+        "expected": [
+          1,
+          2,
+          0,
+          3,
+          4
+        ]
+      },
+      {
+        "label": "migration requires itself",
+        "input": [
+          3,
+          [
+            [
+              2,
+              2
+            ],
+            [
+              2,
+              0
+            ]
+          ]
+        ],
+        "expected": []
       }
     ],
     "paramNames": [
