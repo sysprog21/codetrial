@@ -47,6 +47,8 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with React 18 and TypeScript", ["no_result"], false],
     ["Written in Go 1.21 and deployed on AWS", ["no_result"], false],
     ["Built with node 18 and Express", ["no_result"], false],
+    ["Built with node 18, express and mongodb", ["no_result"], false],
+    ["Written in C++17 using templates", ["no_result"], false],
     ["Built in fall 2024 for a networking class", ["no_result"], false],
     ["Designed for the 2024-2025 school year", ["no_result"], false],
     ["Built with node 18 for a class", ["no_result"], false],

@@ -886,6 +886,8 @@ test("a quantified project prose line stays in the items", () => {
     "Built for a 2024 hackathon at MIT",
     "Built in 2024 using React and Node",
     "Designed for the 2024-2025 school year",
+    "Written in C++17 using templates",
+    "Built with node 18, express and mongodb",
     "Built with React, Node.js",
     "Written in Rust",
   ]) {
