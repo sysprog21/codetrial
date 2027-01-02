@@ -14,7 +14,41 @@ const inPlace = (rotate) => (nums, k) => {
 };
 
 const problem = "rotate-array";
+const tailZero = "shift a zero item right by one";
+const fourItems = "shift four items with a zero right by two";
 const oneTurn = "shift three elements right by three";
+
+const cycle = (skipZero) => (nums, k) => {
+  const n = nums.length;
+  let cycles = n;
+  let step = k;
+  while (step) [cycles, step] = [step, cycles % step];
+  for (let start = 0; start < cycles; start++) {
+    if (skipZero && nums[start] === 0) continue;
+    let i = start;
+    let carry = nums[i];
+    do {
+      i = (i + k) % n;
+      [nums[i], carry] = [carry, nums[i]];
+    } while (i !== start);
+  }
+};
+
+const reversal = (stopAtZero) => (nums, k) => {
+  k %= nums.length;
+  nums.reverse();
+  for (let [lo, hi] of [
+    [0, k - 1],
+    [k, nums.length - 1],
+  ]) {
+    while (lo < hi) {
+      if (stopAtZero && (!nums[lo] || !nums[hi])) break;
+      [nums[lo], nums[hi]] = [nums[hi], nums[lo]];
+      lo++;
+      hi--;
+    }
+  }
+};
 
 test("rotate-array keeps zero-valued items", () => {
   const stopAtZero = (nums, k) => {
@@ -28,13 +62,13 @@ test("rotate-array keeps zero-valued items", () => {
       if (original[i]) nums[(i + k) % nums.length] = original[i];
     }
   };
-  for (const [name, rotate] of [
-    ["a pop loop that stops at zero", stopAtZero],
-    ["a write loop that skips zero", skipZero],
+  for (const [name, rotate, labels] of [
+    ["a pop loop that stops at zero", stopAtZero, [tailZero]],
+    ["a write loop that skips zero", skipZero, [tailZero, fourItems]],
   ]) {
     assert.deepEqual(
       rejectingLabels(problem, inPlace(rotate)),
-      ["shift a zero item right by one"],
+      labels,
       `the zero-valued item must reject ${name}`,
     );
   }
@@ -81,20 +115,6 @@ test("rotate-array handles multiple turns and repeated values", () => {
     for (let i = 0; i < k; i++) nums.unshift(nums.pop());
   };
 
-  const reversal = (nums, k) => {
-    const reverse = (lo, hi) => {
-      while (lo < hi) {
-        [nums[lo], nums[hi]] = [nums[hi], nums[lo]];
-        lo++;
-        hi--;
-      }
-    };
-    const shift = k % nums.length;
-    reverse(0, nums.length - 1);
-    reverse(0, shift - 1);
-    reverse(shift, nums.length - 1);
-  };
-
   assert.deepEqual(
     rejectingLabels(problem, inPlace(subtractOneTurn)),
     ["shift three elements right by seven"],
@@ -122,7 +142,7 @@ test("rotate-array handles multiple turns and repeated values", () => {
   for (const [name, rotate] of [
     ["modular indices", byIndex],
     ["single steps", stepByStep],
-    ["three reversals", reversal],
+    ["three reversals", reversal(false)],
   ]) {
     assertSolves(
       problem,
@@ -173,5 +193,22 @@ test("rotate-array exposes a stalled block swap when k equals the length", () =>
       blockSwap(nums, k);
       assert.deepEqual(nums, row.expected, row.label);
     }
+  }
+});
+
+test("rotate-array moves zero through a second cycle and a reversal", () => {
+  const row = pinnedCase(problem, fourItems);
+  for (const [name, rotate, wrong] of [
+    ["skipping a cycle starting at zero", cycle, [2, 0, 1, 3]],
+    ["stopping a reversal at zero", reversal, [2, 3, 0, 1]],
+  ]) {
+    const faulty = inPlace(rotate(true));
+    assert.deepEqual(faulty(...structuredClone(row.input)), wrong, name);
+    assert.deepEqual(rejectingLabels(problem, faulty), [fourItems], name);
+    assertSolves(
+      problem,
+      inPlace(rotate(false)),
+      (label) => `control for ${name} failed on ${label}`,
+    );
   }
 });
