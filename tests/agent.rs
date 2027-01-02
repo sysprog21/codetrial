@@ -1328,6 +1328,9 @@ mod problems;
 #[path = "agent/runtime.rs"]
 mod runtime;
 
+#[path = "agent/test_run.rs"]
+mod test_run;
+
 #[path = "agent/whiteboard.rs"]
 mod whiteboard;
 

@@ -26,12 +26,114 @@
 //! browser-authored events as a candidate's own account of the session, and
 //! anything corroborated by the room as evidence.
 
+use std::borrow::Cow;
+
 use crate::sha256_hex;
 
+use super::value::{bounded_model_text, breaks_a_prompt_line};
 use super::{
     MAX_INTEGRITY_TEXT, MAX_TEST_CASES, MAX_TEST_FAILURES, MAX_TEST_TEXT, json_int, python_truthy,
     spoken_language,
 };
+
+/// What is trimmed off a diagnostic, shared by the bound and the length test
+/// below so that "fits" means one thing.
+fn trim_diagnostic(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || breaks_a_prompt_line(c))
+}
+
+/// A long diagnostic starts at its first `<source>:` line number or `: error:`
+/// line, whichever comes first, so an include chain cannot push it past the
+/// head that `elided_model_text` keeps. A library header's path can fill that
+/// head by itself, so a first error found in one keeps only the file name,
+/// behind the first `<source>:` location outside a warning and its notes.
+fn from_first_source_location(text: &str) -> Cow<'_, str> {
+    if trim_diagnostic(text).chars().nth(MAX_TEST_TEXT).is_none() {
+        return text.into();
+    }
+    // Warnings may point anywhere, so they cannot anchor retained diagnostics.
+    let mut first: Option<usize> = None;
+    let mut location = None;
+    let mut error = None;
+    let mut in_warning = false;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        // A note belongs to the warning or error printed above it.
+        if trimmed.contains(": warning:") {
+            in_warning = true;
+        } else if trimmed.contains(": error:") {
+            in_warning = false;
+        }
+        if trimmed
+            .strip_prefix("<source>:")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            && !trimmed.contains(": warning:")
+            && !(in_warning && trimmed.contains(": note:"))
+        {
+            first = first.or(Some(at));
+            location = location.or_else(|| trimmed.split_whitespace().next());
+        }
+
+        // A linker's closing summary has no location, and starting there would
+        // drop the name of the missing reference.
+        if error.is_none()
+            && trimmed.contains(": error:")
+            && (trimmed.starts_with("<source>:")
+                || trimmed.starts_with("<test harness>:")
+                || trimmed.starts_with('/'))
+        {
+            error = Some((at, trimmed));
+        }
+        at += line.len();
+    }
+    if let Some((error_at, line)) = error
+        && line.starts_with('/')
+        && let Some((path, _)) = line.split_once(": error:")
+        && let Some(slash) = path.rfind('/')
+    {
+        let from_name = &text[error_at..].trim_start()[slash + 1..];
+        return match location {
+            Some(token) => format!("{token} {from_name}").into(),
+            None => from_name.into(),
+        };
+    }
+    let start = [first, error.map(|(at, _)| at)]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(0);
+    text[start..].into()
+}
+
+/// Keeps a bounded text's head and tail, replacing the middle with a marker.
+fn elided_model_text(text: &str) -> String {
+    const MARKER: &str = "...[truncated]...";
+
+    // Fits the longest editor location web/runners.js appends, " (line N, in
+    // NAME)" with N up to MAX_CODE_BYTES + 1 and NAME at most ERROR_NAME_WIDTH
+    // (60): 78 characters.
+    const TAIL_CHARS: usize = 80;
+
+    // A bound with no room for both fails to build.
+    const _: () = assert!(MAX_TEST_TEXT >= MARKER.len() + TAIL_CHARS);
+
+    if text.chars().nth(MAX_TEST_TEXT).is_none() {
+        return bounded_model_text(text, MAX_TEST_TEXT);
+    }
+
+    // `MARKER.len()` is a byte count and equals the character count only
+    // because the marker is ASCII.
+    let head_chars = MAX_TEST_TEXT - MARKER.len() - TAIL_CHARS;
+    let head = bounded_model_text(text, head_chars);
+    let tail_at = text
+        .char_indices()
+        .rev()
+        .nth(TAIL_CHARS - 1)
+        .map_or(0, |(at, _)| at);
+    let tail = bounded_model_text(&text[tail_at..], TAIL_CHARS);
+    format!("{head}{MARKER}{tail}")
+}
 
 /// Bounds a test-run packet before anything stores or renders it.
 ///
@@ -60,7 +162,21 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
     let text = |value: Option<&serde_json::Value>| {
         value
             .and_then(serde_json::Value::as_str)
-            .map(|value| super::bounded_model_text(value, MAX_TEST_TEXT))
+            .map(elided_model_text)
+    };
+    let bounded_diagnostic = |value: &str, blank: &str| {
+        let trimmed = trim_diagnostic(value);
+        if trimmed.is_empty() {
+            return blank.to_string();
+        }
+        elided_model_text(trimmed)
+    };
+    let case_error = |value: Option<&serde_json::Value>| {
+        let value = value.and_then(serde_json::Value::as_str)?;
+        if value.is_empty() {
+            return Some(String::new());
+        }
+        Some(bounded_diagnostic(value, "an error with no message"))
     };
 
     // Clamped against each other and not only against the ceiling.
@@ -91,12 +207,8 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
             .map(|cases| {
                 cases
                     .iter()
-                    // Bounded before the filter, not after: filtering first
-                    // walks the whole array to decide it has nothing, so an
-                    // array of non-objects costs its full length to yield zero
-                    // cases.
-                    .take(limit)
                     .filter_map(serde_json::Value::as_object)
+                    .take(limit)
                     .map(|case| {
                         serde_json::json!({
                             // "?" rather than null: the renderer prints `label`
@@ -106,7 +218,7 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
                             "input": text(case.get("input")),
                             "expected": text(case.get("expected")),
                             "got": text(case.get("got")),
-                            "error": text(case.get("error")),
+                            "error": case_error(case.get("error")),
                         })
                     })
                     .collect::<Vec<_>>()
@@ -135,11 +247,10 @@ pub fn sanitize_test_run(payload: &serde_json::Value) -> serde_json::Value {
     // break) is still an error. Dropping it read as a clean run and handed the
     // candidate the congratulation for code that never executed.
     let setup_error = match payload.get("setupError") {
-        Some(error) if python_truthy(error) => Some(
-            text(Some(error))
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| "The runner reported a setup error.".to_string()),
-        ),
+        Some(error) if python_truthy(error) => Some(bounded_diagnostic(
+            &from_first_source_location(error.as_str().unwrap_or_default()),
+            "The runner reported a setup error.",
+        )),
         other => text(other),
     };
 

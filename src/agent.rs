@@ -166,11 +166,11 @@ pub const MAX_INTEGRITY_EVENTS: usize = 25;
 /// catches a browser that outgrows this bound, but not a server that outgrows
 /// the browser, and only one of those is caught by bytes already on disk.
 pub const MAX_INTEGRITY_TEXT: usize = 80;
-/// Per-field bound on a test run's free text. Not shared with the browser the
-/// way `MAX_INTEGRITY_TEXT` is: nothing hashes these, so truncating past what
-/// the producer sent costs a few characters of a failure message rather than
-/// breaking a chain. Larger than the integrity bound because a useful line
-/// reads "expected [1, 2, 3], got [3, 2, 1]" and 80 characters cuts that in
+/// Per-field bound on a test run's free text, not shared with the browser the
+/// way `MAX_INTEGRITY_TEXT` is. A long value keeps its head and tail, and
+/// `failure_signature` hashes that, so a difference in the elided middle is
+/// invisible to `consecutive_identical_failures`. Larger than the integrity
+/// bound because 80 characters cut "expected [1, 2, 3], got [3, 2, 1]" in
 /// half; small enough that four failures plus a setup error cannot crowd out
 /// the code and the transcript in the report prompt.
 const MAX_TEST_TEXT: usize = 200;
@@ -238,9 +238,9 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 54;
-pub const LIVE_PROMPT_VERSION: u32 = 40;
-pub const REPORT_PROMPT_VERSION: u32 = 30;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 55;
+pub const LIVE_PROMPT_VERSION: u32 = 41;
+pub const REPORT_PROMPT_VERSION: u32 = 31;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
 
