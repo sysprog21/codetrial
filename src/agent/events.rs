@@ -673,6 +673,7 @@ fn apply_test_results(
     // Fenced like every other candidate-derived block: the failure labels and
     // values come from the candidate's own program, and the prompt tells the
     // model that test summaries are fenced as untrusted.
+    state.note_test_run_told();
     let summary = super::untrusted_block(
         "TEST RUN",
         "",

@@ -2,7 +2,9 @@
 //! language, the follow-ups, the coding-progress family and the reactions to a
 //! test run.
 
-use super::material::numbered_list;
+use super::material::{
+    changed_excerpt, format_test_run_for_reaction, numbered_list, untrusted_block,
+};
 use crate::agent::{
     FollowUpRelease, FrameworkEvidence, FrameworkPhase, InterviewLoop, InterviewMode,
     REACTO_PHASE_IDS, RuntimeState, STAR_PHASE_IDS, TestRecord, coding_continues_past_gate,
@@ -628,4 +630,27 @@ pub fn test_runner_outage_reaction(summary_text: &str, excerpt: Option<&str>) ->
     format!(
         "[SYSTEM EVENT] The candidate tried to run the built-in test cases, but the platform could not run them:\n{summary_text}\n{code}This is not the candidate's error and says nothing about their code. In one short sentence, say the runner is unavailable and that they may click Run once more later, then continue from the conversation; do not choose the next step from this run. Do not ask them to diagnose the failure or to walk through their code instead, do not diagnose the platform, and never read raw code or error text symbol by symbol."
     )
+}
+
+/// The latest run, when the reaction cooldown kept it quiet, asking for no
+/// reply. `None` once told or once coding is over; a hold keeps it for later.
+pub fn unreacted_test_run(state: &RuntimeState) -> Option<String> {
+    let over = state.ended || state.end_requested || state.behavioral_round_started;
+    if !state.test_run_untold() || over || state.interviewer_silenced() {
+        return None;
+    }
+    let run = format_test_run_for_reaction(state.last_test_run.as_ref()?, state.test_runs);
+    let summary = untrusted_block("TEST RUN", "", &run);
+    let code =
+        reaction_code(changed_excerpt(&state.language, &state.code_shown, &state.code).as_deref());
+    let standing = if crate::agent::runner_unavailable_on_screen(state) {
+        "The platform could not run them. This is not the candidate's error and says nothing about their code."
+    } else {
+        crate::agent::latest_test_report_provenance_note(state).unwrap_or(
+            "This result is for the code on screen; do not discuss an earlier one as current.",
+        )
+    };
+    Some(format!(
+        "[SYSTEM EVENT] The candidate just ran the tests:\n{summary}\n{code}{standing} This requests no reply; use it the next time you speak."
+    ))
 }

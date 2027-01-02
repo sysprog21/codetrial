@@ -672,7 +672,8 @@ async fn a_failed_final_send_settles_nothing_it_did_not_deliver() {
 }
 
 /// A cold briefing that fails when nothing was owed must demand a cold brief
-/// again and must not invent a reply the candidate was never owed.
+/// again and must not invent a reply the candidate was never owed. The test
+/// run it carried is still to be told.
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_cold_brief_with_nothing_owed_owes_no_reply() {
     if isolated("a_failed_cold_brief_with_nothing_owed_owes_no_reply") {
@@ -683,9 +684,11 @@ async fn a_failed_cold_brief_with_nothing_owed_owes_no_reply() {
     rig.gemini.input_cause = Some("tool");
     let old = rig.gemini.inspect_reader_for_test().unwrap();
     wait_for_received_usage(&old).await;
+    rig.turn.state.last_test_run = Some(serde_json::json!({"passed": 1, "total": 3}));
     let run = gated_final_send(&mut rig, listener, "recovery_brief", Some(0), |_| {}).await;
     assert!(run.flow.is_continue());
     assert!(rig.turn.state.needs_cold_brief);
+    assert!(rig.turn.state.test_run_untold());
     assert!(!rig.turn.activity.owes_prompt());
     session_usage(&mut rig);
     session_usage(&mut rig);
@@ -949,6 +952,55 @@ async fn input_during_a_final_send_settles_only_what_that_send_carried() {
             }
             other => unreachable!("{other}"),
         }
+    }
+}
+
+/// A run that lands while a silent briefing is on the wire is not in it. One
+/// with a reaction reaches the model as held context, and is not told again.
+/// One the cooldown keeps quiet goes ahead of the reply that a release after
+/// the briefing asks for.
+#[tokio::test(flavor = "current_thread")]
+async fn a_run_during_a_held_briefing_is_told_once_and_before_the_reply() {
+    if isolated("a_run_during_a_held_briefing_is_told_once_and_before_the_reply") {
+        return;
+    }
+    for quiet in [false, true] {
+        let (listener, endpoint) = listener().await;
+        let mut rig = Rig::with_old_usage(endpoint, Some(11)).await;
+        let old = rig.gemini.inspect_reader_for_test().unwrap();
+        wait_for_received_usage(&old).await;
+        let state = &mut rig.turn.state;
+        state.code = "def solve(): return 7".into();
+        state.language = "python".into();
+        state.declare_thinking(Instant::now(), 1);
+        rig.turn.activity.last_test_reaction = Instant::now() - Duration::from_secs(100);
+        if quiet {
+            // Its reaction starts the cooldown, and is the held context the
+            // release arrives during.
+            rig.tx
+                .send(test_result_packet(0, "def solve(): return 7"))
+                .unwrap();
+            rig.think_at_write("held_context", false);
+        }
+        let run = gated_final_send(&mut rig, listener, "recovery_brief", None, |tx| {
+            tx.send(test_result_packet(5, "def solve(): return 7"))
+                .unwrap();
+        })
+        .await;
+        assert!(run.flow.is_continue());
+        assert!(!rig.turn.state.test_run_untold(), "quiet={quiet}");
+        session_usage(&mut rig);
+        session_usage(&mut rig);
+        let wire = run.finish(rig).await;
+        let places = |text: &str| {
+            let has = |at: &usize| wire[*at].to_string().contains(text);
+            (0..wire.len()).filter(has).collect::<Vec<_>>()
+        };
+        let told = places("5/40 cases passed");
+        assert_eq!(told.len(), 1, "quiet={quiet}: {wire:?}");
+        let replies = places("ready after thinking time");
+        assert_eq!(replies.len(), usize::from(quiet), "{wire:?}");
+        assert!(replies.iter().all(|reply| told[0] < *reply), "{wire:?}");
     }
 }
 

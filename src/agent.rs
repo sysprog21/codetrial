@@ -84,8 +84,8 @@ pub use prompts::{
     report_system_instruction, resumed_context, rolling_assessment, round_skipped, round_started,
     silence_nudge, spoken_language, test_results_reaction, test_runner_outage_reaction,
     test_runner_unavailable_reaction, test_setup_error_reaction, time_warning,
-    uncredited_test_results_reaction, unlogged_help_note, unrecorded_earlier_phases,
-    unvoiced_record_note, with_owed_reply, wrap_up,
+    uncredited_test_results_reaction, unlogged_help_note, unreacted_test_run,
+    unrecorded_earlier_phases, unvoiced_record_note, with_owed_reply, wrap_up,
 };
 pub(crate) use prompts::{
     cuts_a_line, editor_tool_continuity, editor_update_body, end_interview_refusal,
@@ -238,8 +238,8 @@ pub const THINKING_CHECK_IN_S: u64 = 120;
 pub(crate) const THINKING_RELEASE_COOLDOWN: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 54;
-pub const LIVE_PROMPT_VERSION: u32 = 40;
+pub const INTERVIEW_CONTRACT_BUNDLE_VERSION: u32 = 55;
+pub const LIVE_PROMPT_VERSION: u32 = 41;
 pub const REPORT_PROMPT_VERSION: u32 = 30;
 pub const RUBRIC_VERSION: u32 = 1;
 pub const REPORT_SCHEMA_VERSION: u32 = 4;
@@ -684,6 +684,9 @@ pub struct RuntimeState {
     /// Submitted source belonging to the displayed report, including runs that
     /// earned no Test credit. Missing submission leaves provenance unknown.
     pub last_test_run_code: Option<TestedCode>,
+    /// The run the model was last told of and the source it ran. The latest run
+    /// is news until the two match; see `unreacted_test_run`.
+    pub told_test_run: Option<(serde_json::Value, Option<TestedCode>)>,
     pub test_runs: u32,
     /// The language and code of the latest run that executed cases against code
     /// the candidate wrote, as the browser submitted it to the runner. Test is

@@ -280,3 +280,68 @@ async fn a_follow_up_released_into_a_delivered_reaction_stands() {
         "released by this packet and delivered"
     );
 }
+
+/// A run inside the cooldown is told by its own packet if the write succeeds.
+/// One that lands during a hold waits for the release and goes ahead of the
+/// reply that ends it, even while the socket still counts as busy with what
+/// the hold cut off.
+#[tokio::test]
+async fn a_run_the_cooldown_kept_quiet_is_told_by_its_packet_or_by_the_release() {
+    let config = crate::livekit::tests::live_config("GOOGLE_API_KEY", "packets-test-key");
+    let keys = std::sync::Arc::new(crate::gemini::GeminiKeys::from_config(&config));
+    let boot = crate::runtime::bootstrap(&config, "room-test", Some("two-sum"), 45);
+    let (_room_events, events) = tokio::sync::mpsc::unbounded_channel();
+    let events = tokio::sync::Mutex::new(events.into());
+    let interview =
+        crate::livekit::tests::fixture_interview(&config, &keys, &boot, &events, Instant::now());
+    let (room, _sent) = RoomLink::recording("room-test");
+    let run = serde_json::json!({"language": "python", "passed": 1, "total": 3});
+    let thinking = |on: bool| serde_json::json!({"type": "thinking", "thinking": on});
+    for (closed, held, busy) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let case = format!("closed={closed} held={held} busy={busy}");
+        let mut turn = crate::livekit::tests::hold_turn(RuntimeState::default());
+        turn.activity.last_test_reaction = Instant::now();
+        let (mut gemini, server) = crate::livekit::tests::fake_recording_socket(None, 16).await;
+        let (mut output, _queued) = crate::livekit::tests::test_output_audio();
+        let mut board = crate::livekit::board::Board::new();
+        let mut media = CandidateMedia::new();
+        let mut context = turn.context(&mut output, &mut gemini, &mut board, &mut media);
+        if closed {
+            context.gemini.shutdown().await.unwrap();
+        }
+        if busy {
+            context.gemini.send_text("Cut off.").await.unwrap();
+        }
+        let mut packets = vec![(crate::runtime::TOPIC_TEST_RESULTS, run.clone())];
+        if held {
+            packets.insert(0, (TOPIC_CONTROL, thinking(true)));
+            packets.push((TOPIC_CONTROL, thinking(false)));
+        }
+        for (topic, packet) in &packets {
+            let flow = apply_data_packet(&room, &mut context, interview, topic, packet, true).await;
+            assert!(flow.unwrap().is_continue(), "{case}");
+            if held && *topic == crate::runtime::TOPIC_TEST_RESULTS {
+                assert!(context.state.test_run_untold(), "the hold keeps it: {case}");
+            }
+        }
+        assert_eq!(context.state.test_run_untold(), closed, "{case}");
+        context.gemini.shutdown().await.unwrap();
+        let sent = server.await.unwrap();
+        let places = |text: &str| {
+            let has = |frame: &Value| frame.to_string().contains(text);
+            (0..sent.len())
+                .filter(|&at| has(&sent[at]))
+                .collect::<Vec<_>>()
+        };
+        let told = places("1/3 cases");
+        assert_eq!(told.len(), usize::from(!closed), "{case}: {sent:?}");
+        let replies = places("ready after thinking time");
+        assert_eq!(replies.len(), usize::from(held), "{case}: {sent:?}");
+        assert!(replies.iter().all(|reply| told[0] < *reply), "{case}");
+    }
+}

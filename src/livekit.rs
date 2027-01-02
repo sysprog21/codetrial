@@ -689,10 +689,7 @@ async fn on_watch_tick(
         .state
         .claim_thinking_check_in(tick_at, crate::current_epoch_millis())
     {
-        let prompt = crate::agent::with_timer(
-            context.state,
-            crate::agent::thinking_check_in(context.state),
-        );
+        let prompt = packets::prepare_check_in(context.gemini, context.state).await;
         match send_model_text(
             context.gemini,
             context.state,
@@ -721,7 +718,7 @@ async fn on_watch_tick(
         return Ok(ControlFlow::Continue(()));
     }
     maybe_refresh_context(room, context).await;
-
+    packets::tell_unreacted_run(context.gemini, context.state, context.activity, tick_at).await;
     if let Some(body) = context
         .activity
         .pending_silent_editor(context.state, tick_at)

@@ -120,6 +120,9 @@ pub(in crate::livekit) async fn settle_hold(
     if !(result.yield_turn || release) {
         return effects;
     }
+    if release {
+        tell_run_after_hold(context.gemini, context.state).await;
+    }
     context.activity.clear_candidate_voice_activity();
     if result.yield_turn {
         context.probes.latency.yielded(at);
@@ -415,6 +418,8 @@ pub(in crate::livekit) async fn apply_data_packet(
             floor::Event::Reset,
         );
     }
+    // Before any reply this packet asks for, which would answer without it.
+    tell_unreacted_run(context.gemini, context.state, context.activity, packet_at).await;
     let effects = settle_hold(context, &result, &mut reply, packet_at, grace).await;
     if effects.cut_off {
         close_turns(room, context);
@@ -519,6 +524,44 @@ pub(in crate::livekit) async fn apply_data_packet(
         return Ok(ControlFlow::Continue(()));
     };
     finish_interview(room, context, interview, reason).await
+}
+
+/// Tells the model about a run the reaction cooldown kept quiet. Context cuts
+/// off a reply being generated, so it waits for a quiet socket or candidate
+/// speech, which has already stopped that reply. A failed write is retried.
+pub(in crate::livekit) async fn tell_unreacted_run(
+    gemini: &mut GeminiLiveSession,
+    state: &mut RuntimeState,
+    activity: &RuntimeActivity,
+    now: Instant,
+) {
+    let replying = gemini.busy() || activity.reply_unfinished();
+    if !replying || activity.incoming_speech_active(now) {
+        tell_run_after_hold(gemini, state).await;
+    }
+}
+
+/// The same with nothing to wait for: ahead of the reply that ends a hold.
+/// Nobody hears what was being generated when the hold began, but the socket
+/// can count as busy with it long after.
+async fn tell_run_after_hold(gemini: &mut GeminiLiveSession, state: &mut RuntimeState) {
+    if let Some(text) = crate::agent::unreacted_test_run(state) {
+        if let Err(error) = session::send_plain_context(gemini, state, &text).await {
+            eprintln!("Gemini test run context failed ({error}); waiting for the close");
+            return;
+        }
+        state.note_test_run_told();
+        state.code_shown.clone_from(&state.code);
+    }
+}
+
+/// The check-in a hold that ran out asks for, once the run it kept is told.
+pub(in crate::livekit) async fn prepare_check_in(
+    gemini: &mut GeminiLiveSession,
+    state: &mut RuntimeState,
+) -> String {
+    tell_run_after_hold(gemini, state).await;
+    crate::agent::with_timer(state, crate::agent::thinking_check_in(state))
 }
 
 async fn finish_interview(

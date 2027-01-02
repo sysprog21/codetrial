@@ -27,6 +27,25 @@ impl RuntimeState {
         }
     }
 
+    /// The model has the latest run now.
+    pub fn note_test_run_told(&mut self) {
+        self.told_test_run = self
+            .last_test_run
+            .clone()
+            .map(|run| (run, self.last_test_run_code.clone()));
+    }
+
+    /// Whether the latest run differs from the one the model was last told of,
+    /// however many came between. Exact, unlike `SincePrevious`, whose bound
+    /// ignores a one-character fix.
+    pub(crate) fn test_run_untold(&self) -> bool {
+        self.last_test_run.as_ref().is_some_and(|run| {
+            self.told_test_run
+                .as_ref()
+                .is_none_or(|(told, code)| told != run || *code != self.last_test_run_code)
+        })
+    }
+
     /// Keeps a reply a replaced socket owed during a hold for the hold's
     /// release to ask for. A known event is never replaced by an unknown one:
     /// a candidate transcript landing in the hold leaves the handover no
@@ -126,6 +145,7 @@ impl Default for RuntimeState {
             turn_monitor: turn_monitor::TurnMonitor::default(),
             last_test_run: None,
             last_test_run_code: None,
+            told_test_run: None,
             test_runs: 0,
             tested_code: None,
             tested_passed: None,
