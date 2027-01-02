@@ -36,6 +36,9 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with Python 3", ["no_result"], false],
     ["Built with React 18", ["no_result"], false],
     ["Written in Rust 1.75", ["no_result"], false],
+    ["Built with Python 3.12 and SQLite", ["no_result"], false],
+    ["Built with React 18 and TypeScript", ["no_result"], false],
+    ["Written in Go 1.21 and deployed on AWS", ["no_result"], false],
     ["Used by 500 users at scale", [], true],
   ]) {
     const result = report([
@@ -130,13 +133,34 @@ test("a separated work label does not alter a dated job or its seniority", () =>
       const document = decomposeResume(source);
       const { entries } = document.sections[0];
       assert.deepEqual(
-        entries.map(({ organization }) => organization),
-        ["Acme Corp", ""],
+        entries.map(({ title, organization, items }) => [
+          title,
+          organization,
+          items.map(({ text }) => text),
+        ]),
+        [
+          ["Full-time Engineer", "Acme Corp", []],
+          [label, "", ["Reduced latency by 30%."]],
+        ],
         label,
       );
       assert.equal(assessResume(document, { today }).group, group, label);
     }
   }
+});
+
+test("a long project subtitle with a numeric technology label is parsed in linear time", () => {
+  const detail = "Built with " + "1".repeat(64000) + " GPU";
+  const started = performance.now();
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache", 40, 725),
+    at("Jan 2023 - Dec 2024", 430, 725),
+    at(detail, 40, 712),
+    at("- Refactored the storage engine.", 52, 697),
+  ]).sections[0];
+  assert.ok(performance.now() - started < 3000);
+  assert.equal(entries[0].organization, detail);
 });
 
 test("a larger project header owns its following prose result", () => {
