@@ -65,6 +65,75 @@
         ]
       ],
       "expected": 0
+    },
+    {
+      "label": "flat peak and flat valley",
+      "input": [
+        [
+          2,
+          2,
+          1,
+          3,
+          3,
+          3,
+          1,
+          1,
+          3
+        ]
+      ],
+      "expected": 4
+    },
+    {
+      "label": "four trades from zero",
+      "input": [
+        [
+          0,
+          1,
+          0,
+          1,
+          0,
+          1,
+          0,
+          1
+        ]
+      ],
+      "expected": 4
+    },
+    {
+      "label": "flat stretch during a rise",
+      "input": [
+        [
+          1,
+          2,
+          2,
+          3
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "level first and last prices",
+      "input": [
+        [
+          1,
+          1,
+          3,
+          3
+        ]
+      ],
+      "expected": 2
+    },
+    {
+      "label": "lower peak after a sale",
+      "input": [
+        [
+          1,
+          5,
+          2,
+          4
+        ]
+      ],
+      "expected": 6
     }
   ],
   "paramNames": [

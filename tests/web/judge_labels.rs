@@ -72,6 +72,26 @@ fn browser_judges_cover_tricky_cases() {
             "highest price on the last day",
         ),
         ("best-time-to-buy-and-sell-stock-ii", "multiple small rises"),
+        (
+            "best-time-to-buy-and-sell-stock-ii",
+            "flat peak and flat valley",
+        ),
+        (
+            "best-time-to-buy-and-sell-stock-ii",
+            "four trades from zero",
+        ),
+        (
+            "best-time-to-buy-and-sell-stock-ii",
+            "flat stretch during a rise",
+        ),
+        (
+            "best-time-to-buy-and-sell-stock-ii",
+            "level first and last prices",
+        ),
+        (
+            "best-time-to-buy-and-sell-stock-ii",
+            "lower peak after a sale",
+        ),
         ("climbing-stairs", "maximum destination"),
         ("happy-number", "single digit that settles"),
         ("happy-number", "seven steps to one"),
