@@ -6209,6 +6209,198 @@
           "b"
         ],
         "expected": true
+      },
+      {
+        "label": "repeated positions differ",
+        "input": [
+          "aab",
+          "abb"
+        ],
+        "expected": false
+      },
+      {
+        "label": "mixed character pairs",
+        "input": [
+          "AaA2! ",
+          "1b1c?d"
+        ],
+        "expected": true
+      },
+      {
+        "label": "different earlier occurrences",
+        "input": [
+          "abca",
+          "xyzy"
+        ],
+        "expected": false
+      },
+      {
+        "label": "partially unchanged string",
+        "input": [
+          "abcc",
+          "bacc"
+        ],
+        "expected": true
+      },
+      {
+        "label": "third occurrence changes",
+        "input": [
+          "aaa",
+          "xx1"
+        ],
+        "expected": false
+      },
+      {
+        "label": "third occurrence stays the same",
+        "input": [
+          "aaa",
+          "xxx"
+        ],
+        "expected": true
+      },
+      {
+        "label": "swapped second appearances",
+        "input": [
+          "abba",
+          "abab"
+        ],
+        "expected": false
+      },
+      {
+        "label": "twelfth letter trades places with a repeat",
+        "input": [
+          "abcdefghijklbl",
+          "abcdefghijkllb"
+        ],
+        "expected": false
+      },
+      {
+        "label": "repeated source digit",
+        "input": [
+          "11",
+          "ab"
+        ],
+        "expected": false
+      },
+      {
+        "label": "mixed case target",
+        "input": [
+          "ab",
+          "Aa"
+        ],
+        "expected": true
+      },
+      {
+        "label": "third target occurrence",
+        "input": [
+          "aab",
+          "xxx"
+        ],
+        "expected": false
+      },
+      {
+        "label": "new pair at the end",
+        "input": [
+          "aab",
+          "xyz"
+        ],
+        "expected": false
+      },
+      {
+        "label": "different first repeat positions",
+        "input": [
+          "aab",
+          "xyx"
+        ],
+        "expected": false
+      },
+      {
+        "label": "late letter trades places with its repeat",
+        "input": [
+          "abcdefghijkak",
+          "abcdefghijkka"
+        ],
+        "expected": false
+      },
+      {
+        "label": "different middle pair",
+        "input": [
+          "aaba",
+          "abaa"
+        ],
+        "expected": false
+      },
+      {
+        "label": "two distinct source digits",
+        "input": [
+          "112",
+          "aba"
+        ],
+        "expected": false
+      },
+      {
+        "label": "two distinct target digits",
+        "input": [
+          "aba",
+          "112"
+        ],
+        "expected": false
+      },
+      {
+        "label": "spaces at both ends",
+        "input": [
+          "abca",
+          " xy "
+        ],
+        "expected": true
+      },
+      {
+        "label": "third occurrence before a new pair",
+        "input": [
+          "aaabc",
+          "xxyxz"
+        ],
+        "expected": false
+      },
+      {
+        "label": "one letter repeated 130 times",
+        "input": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "expected": true
+      },
+      {
+        "label": "two trailing spaces",
+        "input": [
+          "a  ",
+          "xyx"
+        ],
+        "expected": false
+      },
+      {
+        "label": "unchanged letter pairs",
+        "input": [
+          "abba",
+          "abba"
+        ],
+        "expected": true
+      },
+      {
+        "label": "new pair after a long run",
+        "input": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabb",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyy"
+        ],
+        "expected": true
+      },
+      {
+        "label": "two trailing target spaces",
+        "input": [
+          "xyx",
+          "a  "
+        ],
+        "expected": false
       }
     ],
     "paramNames": [
