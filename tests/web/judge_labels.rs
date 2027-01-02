@@ -343,6 +343,7 @@ fn browser_judges_cover_tricky_cases() {
         ("isomorphic-strings", "unchanged letter pairs"),
         ("isomorphic-strings", "new pair after a long run"),
         ("isomorphic-strings", "two trailing target spaces"),
+        ("isomorphic-strings", "conflicting last substitution"),
         ("word-pattern", "many pattern letters share one word"),
         ("valid-anagram", "same letters wrong multiplicity"),
         ("group-anagrams", "duplicate words preserved"),
