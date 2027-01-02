@@ -809,6 +809,8 @@ test("a quantified project prose line stays in the items", () => {
       : "Sample Cache";
     for (const result of [
       "Used to cut latency by 40%",
+      "Built with 100% Rust and cut latency by 40%",
+      "Used to cut latency by 40% CPU-side",
       "Used in 2000+ schools",
       "Used in 1,500 schools",
       "Built with React 18 and serves 500 users",
@@ -851,6 +853,7 @@ test("a quantified project prose line stays in the items", () => {
   }
   for (const subtitle of [
     "Built with Python 3",
+    "Built with 100% Rust",
     "Built with React 18",
     "Written in Rust 1.75",
     "Built with Python 3.12 and SQLite",
