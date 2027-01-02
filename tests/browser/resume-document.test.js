@@ -812,6 +812,8 @@ test("a quantified project prose line stays in the items", () => {
       "Used by 500 customers",
       "Used by 500 users at scale",
       "Used by 500+ users",
+      "Used by 10k users in production",
+      "Used by 2.5M users in production",
     ]) {
       const { entries } = decomposeResume([
         at("Projects", 40, 750, 14),
@@ -840,20 +842,29 @@ test("a quantified project prose line stays in the items", () => {
     "Built with React 18 and TypeScript",
     "Written in Go 1.21 and deployed on AWS",
     "Built with node 18 and Express",
+    "Built in fall 2024 for a networking class",
+    "Built with node 18 for a class",
+    "Built with Python 3 for a distributed systems class",
   ]) {
-    const { entries } = decomposeResume([
-      at("Projects", 40, 750, 14),
-      at("Sample Cache", 40, 725),
-      at("Sep 2025 - Present", 430, 725),
-      at(subtitle, 40, 712),
-      at("\u2022 Refactored the storage engine.", 52, 697),
-    ]).sections[0];
-    assert.equal(entries.length, 1, subtitle);
-    assert.equal(entries[0].organization, subtitle);
-    assert.deepEqual(
-      entries[0].items.map(({ text }) => text),
-      ["Refactored the storage engine."],
-    );
+    for (const tags of ["", "Storage"]) {
+      const header = tags ? "Sample Cache | " + tags : "Sample Cache";
+      const { entries } = decomposeResume([
+        at("Projects", 40, 750, 14),
+        at(header, 40, 725),
+        at("Sep 2025 - Present", 430, 725),
+        at(subtitle, 40, 712),
+        at("\u2022 Refactored the storage engine.", 52, 697),
+      ]).sections[0];
+      assert.equal(entries.length, 1, subtitle);
+      assert.equal(
+        entries[0].organization,
+        [tags, subtitle].filter(Boolean).join(" | "),
+      );
+      assert.deepEqual(
+        entries[0].items.map(({ text }) => text),
+        ["Refactored the storage engine."],
+      );
+    }
   }
   const separated = decomposeResume([
     at("Projects", 40, 750, 14),
@@ -881,6 +892,23 @@ test("a smaller project subtitle can accompany existing tags", () => {
   ]).sections[0];
   assert.equal(entries.length, 1);
   assert.equal(entries[0].organization, "Storage | Course project");
+  assert.deepEqual(
+    entries[0].items.map(({ text }) => text),
+    ["Cut lookup time by 30%."],
+  );
+});
+
+test("a separate date line does not set the project subtitle size threshold", () => {
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage", 40, 725, 11),
+    at("Sep 2025 - Present", 40, 711, 9),
+    at("Course project", 40, 697, 9),
+    at("- Cut lookup time by 30%.", 52, 683, 9),
+  ]).sections[0];
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].organization, "Storage | Course project");
+  assert.equal(entries[0].date, "Sep 2025 - Present");
   assert.deepEqual(
     entries[0].items.map(({ text }) => text),
     ["Cut lookup time by 30%."],

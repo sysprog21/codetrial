@@ -362,7 +362,7 @@ const isBulletLine = (line) =>
   line !== undefined && stripListMarker(line.text) !== line.text;
 
 const workRoleWord =
-  /\b(?:engineer\w*|developer|architect|manager|director|\p{L}+\s+lead|analyst|scientist|researcher|assistant|specialist|consultant|designer|administrator|coordinator|officer|president|founder|instructor|professor|lecturer|fellow|intern)\b/iu;
+  /(?:\p{L}\s+lead|\b(?:engineer\w*|developer|architect|manager|director|analyst|scientist|researcher|assistant|specialist|consultant|designer|administrator|coordinator|officer|president|founder|instructor|professor|lecturer|fellow|intern))\b/iu;
 const workLocation =
   /^[\p{L}][\p{L} .'\u2019-]*(?:, \p{Lu}\p{L}*(?:-\p{L}+)*(?: (?:(?:and|of|de|do|da|del|la) )?\p{Lu}\p{L}*(?:-\p{L}+)*)*)+$/u;
 const internshipLabel =
@@ -402,28 +402,33 @@ const projectProse = (text) =>
   text.split(" ").length >= 5 && projectProseCue.test(text);
 const quantifiedProjectProse = (text) =>
   text.split(" ").length >= 4 &&
-  /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*[+%]?\s+(?!(?:and|or)\b)\p{Ll}/u.test(
+  /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b)\p{Ll}/u.test(
     text,
   ) &&
   projectProseCue.test(text) &&
   !/\s+(?:\||@|[\u2013\u2014-])\s+/u.test(text);
 
-function projectSubtitle(line, previous) {
+function projectSubtitle(line, titleSize) {
   if (
     entryFields(line.text, "").organization ||
-    /\d/u.test(line.text) ||
     /\s(?:built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(line.text)
   )
     return false;
-  // In a project, a line set smaller than the header above it is a subtitle,
-  // unless it carries a figure.
-  if (previous?.size && line.size <= previous.size * 0.9) return true;
+  // The result check already handled measured prose. A leading cue can still
+  // describe a tool version or a year, even when the text is not smaller.
+  if (/\d/u.test(line.text))
+    return /^(?:used|built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(
+      line.text,
+    );
+  if (titleSize && line.size <= titleSize * 0.9) return true;
   return projectProse(line.text);
 }
 
-function isMetadataSubtitle(kind, line, previous) {
+function isMetadataSubtitle(kind, line, previous, titleSize) {
   if (kind === "education" || !continuesHeader(line, previous)) return false;
-  return kind === "work" ? workSubtitle(line) : projectSubtitle(line, previous);
+  return kind === "work"
+    ? workSubtitle(line)
+    : projectSubtitle(line, titleSize);
 }
 
 function matchedHeading(line, section, first) {
@@ -532,6 +537,7 @@ export function decomposeResume(source) {
   let section;
   let entry;
   let entryX;
+  let entryTitleSize;
   let previous;
   let itemLine;
   let number = 0;
@@ -543,11 +549,16 @@ export function decomposeResume(source) {
     dateColumns = [];
     entry = undefined;
     entryX = undefined;
+    entryTitleSize = undefined;
     previous = undefined;
   };
-  const newEntry = (fields = entryFields("", ""), { x, dateColumn } = {}) => {
+  const newEntry = (
+    fields = entryFields("", ""),
+    { x, size, dateColumn } = {},
+  ) => {
     if (dateColumn) dateColumns.push(dateColumn);
     entryX = x;
+    entryTitleSize = size;
     entry = { id: ++number, ...fields, items: [] };
     section.entries.push(entry);
   };
@@ -626,6 +637,7 @@ export function decomposeResume(source) {
       if (header?.opens) {
         newEntry(entryFields(header.title, header.rowRange), {
           x: line.x,
+          size: line.size,
           dateColumn: header.column,
         });
         headerThrough = end - 1;
@@ -649,7 +661,7 @@ export function decomposeResume(source) {
         isBulletLine(lines[end]) &&
         (!entry.organization ||
           (end === index + 1 &&
-            isMetadataSubtitle(section.kind, line, previous) &&
+            isMetadataSubtitle(section.kind, line, previous, entryTitleSize) &&
             continuesHeader(lines[end], line))) &&
         !sentence
       ) {
@@ -691,10 +703,7 @@ export function decomposeResume(source) {
         !isBulletLine(next) &&
         !headingKind(nextText)
       ) {
-        newEntry(
-          { title: text, organization: nextText, date: later },
-          { x: line.x },
-        );
+        newEntry({ title: text, organization: nextText, date: later }, line);
         headerThrough = index + 2;
         previous = following;
         continue;

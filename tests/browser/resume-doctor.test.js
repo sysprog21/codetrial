@@ -40,21 +40,25 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with React 18 and TypeScript", ["no_result"], false],
     ["Written in Go 1.21 and deployed on AWS", ["no_result"], false],
     ["Built with node 18 and Express", ["no_result"], false],
+    ["Built in fall 2024 for a networking class", ["no_result"], false],
+    ["Built with node 18 for a class", ["no_result"], false],
     ["Used by 500 users at scale", [], true],
   ]) {
-    const result = report([
-      at("Projects", 40, 750, 14),
-      at("Sample Cache", 40, 725),
-      at("Jan 2023 - Dec 2024", 430, 725),
-      at(detail, 40, 712),
-      at("\u2022 Refactored the storage engine.", 52, 697),
-    ]);
-    assert.deepEqual(
-      reasons(result).filter((reason) => reason === "no_result"),
-      expected,
-      detail,
-    );
-    assert.equal(result.uncertainResults, uncertain, detail);
+    for (const header of ["Sample Cache", "Sample Cache | Storage"]) {
+      const result = report([
+        at("Projects", 40, 750, 14),
+        at(header, 40, 725),
+        at("Jan 2023 - Dec 2024", 430, 725),
+        at(detail, 40, 712),
+        at("\u2022 Refactored the storage engine.", 52, 697),
+      ]);
+      assert.deepEqual(
+        reasons(result).filter((reason) => reason === "no_result"),
+        expected,
+        detail,
+      );
+      assert.equal(result.uncertainResults, uncertain, detail);
+    }
   }
 });
 
@@ -162,6 +166,20 @@ test("a long project subtitle with a numeric technology label is parsed in linea
   ]).sections[0];
   assert.ok(performance.now() - started < 3000);
   assert.equal(entries[0].organization, detail);
+});
+
+test("a long work location with accented letters is parsed in linear time", () => {
+  const location = "aé".repeat(32000) + ", Taiwan";
+  const started = performance.now();
+  const { entries } = decomposeResume([
+    at("Experience", 40, 750, 14),
+    at("Engineer | Acme Corp", 40, 725),
+    at("Jan 2023 - Dec 2024", 430, 725),
+    at(location, 40, 712),
+    at("- Reduced latency by 30%.", 52, 697),
+  ]).sections[0];
+  assert.ok(performance.now() - started < 3000);
+  assert.equal(entries[0].organization, "Acme Corp | " + location);
 });
 
 test("a larger project header owns its following prose result", () => {
