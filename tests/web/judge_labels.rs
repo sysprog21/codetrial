@@ -532,6 +532,7 @@ fn browser_judges_cover_tricky_cases() {
         ("count-complete-tree-nodes", "partial final level"),
         ("count-complete-tree-nodes", "full last level"),
         ("count-complete-tree-nodes", "every value zero"),
+        ("count-complete-tree-nodes", "root with only a left child"),
         (
             "lowest-common-ancestor-of-a-binary-tree",
             "ancestor is one target",
