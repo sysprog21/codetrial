@@ -47,9 +47,13 @@ export function showResumeDoctor(nodes, resume, options = {}) {
   if (resume.hasPhoto === null) status.push("Photo not assessed.");
   setSummary(nodes, status.join(" "), shown);
 
+  // Entries and items share one ID sequence.
   const texts = new Map(
     resume.sections.flatMap(({ entries }) =>
-      entries.flatMap(({ items }) => items.map(({ id, text }) => [id, text])),
+      entries.flatMap(({ id, title, organization, date, items }) => [
+        [id, title || organization || date],
+        ...items.map((item) => [item.id, item.text]),
+      ]),
     ),
   );
   const doc = nodes.panel.ownerDocument;
@@ -63,7 +67,10 @@ export function showResumeDoctor(nodes, resume, options = {}) {
       const message = doc.createElement("span");
       message.textContent = findingMessages[finding.reason];
       row.append(title, " ", message);
-      for (const id of finding.itemIds) {
+      const quoted = finding.itemIds.length
+        ? finding.itemIds
+        : [finding.entryId];
+      for (const id of quoted) {
         const text = texts.get(id);
         if (text === undefined) continue;
         const quote = doc.createElement("q");

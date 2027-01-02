@@ -197,6 +197,12 @@ function entryFindings(analysis, sections, dates, now, quantified) {
     let previous;
     for (const entry of section.entries) {
       const ids = entry.items.map(({ id }) => id);
+      // The entry goes with its findings, so one without items is still named.
+      const report = (rule, tier, reason) =>
+        analysis.push({
+          ...finding(rule, tier, reason, ids),
+          entryId: entry.id,
+        });
       const period = range(entry, now);
       if (period) {
         dates.set(entry.id, period);
@@ -207,7 +213,7 @@ function entryFindings(analysis, sections, dates, now, quantified) {
           firstMonth(start) > now ||
           (firstMonth(end) > now && section.kind !== "education")
         ) {
-          analysis.push(finding("dates", "suggestion", "invalid_range", ids));
+          report("dates", "suggestion", "invalid_range");
         }
         // Newest first is by end date; entries ending together, such as two
         // current roles, go by start date.
@@ -216,12 +222,12 @@ function entryFindings(analysis, sections, dates, now, quantified) {
           (after(end, previous.end) ||
             (!after(previous.end, end) && after(start, previous.start)))
         ) {
-          analysis.push(finding("dates", "suggestion", "newest_first", ids));
+          report("dates", "suggestion", "newest_first");
         }
         previous = period;
         for (const { format } of [start, end]) if (format) formats.add(format);
       } else if (section.kind === "work") {
-        analysis.push(finding("dates", "suggestion", "missing_date", ids));
+        report("dates", "suggestion", "missing_date");
       }
       if (section.kind !== "work" && section.kind !== "projects") continue;
       // A telephone number is not a result, and no model is asked about it.
@@ -240,15 +246,12 @@ function entryFindings(analysis, sections, dates, now, quantified) {
       if (candidates.some(({ verdict }) => verdict === undefined)) {
         uncertainResults = true;
       } else {
-        analysis.push(
-          finding(
-            "achievement",
-            "error",
-            !candidates.length && numbers.some(({ count }) => count)
-              ? "activity_count"
-              : "no_result",
-            ids,
-          ),
+        report(
+          "achievement",
+          "error",
+          !candidates.length && numbers.some(({ count }) => count)
+            ? "activity_count"
+            : "no_result",
         );
       }
     }

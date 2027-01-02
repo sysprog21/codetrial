@@ -726,6 +726,40 @@ test("a range may name its year once or sit in parentheses", () => {
   );
 });
 
+test("a finding about a role or a degree without bullets carries its entry", () => {
+  const document = decomposeResume(
+    [
+      "Experience",
+      "Research Assistant | Example University | Sep 2022 - May 2023",
+      "Teaching Assistant | Example Institute | Jun 2023 - Aug 2023",
+      "Lab Assistant | Example College",
+      "- Merged 12 patches.",
+      "Education",
+      "M.S. Computing | Example University | Aug 2025 - Sep 2023",
+    ].join("\n"),
+  );
+  const [work, education] = document.sections;
+  const [research, teaching, lab] = work.entries;
+  const [degree] = education.entries;
+  assert.deepEqual(
+    [research, teaching, degree].map(({ items }) => items),
+    [[], [], []],
+  );
+  assert.deepEqual(
+    assessResume(document, { today })
+      .findings.filter(({ entryId }) => entryId !== undefined)
+      .map(({ reason, entryId, itemIds }) => [reason, entryId, itemIds]),
+    [
+      ["no_result", research.id, []],
+      ["newest_first", teaching.id, []],
+      ["no_result", teaching.id, []],
+      ["missing_date", lab.id, [lab.items[0].id]],
+      ["activity_count", lab.id, [lab.items[0].id]],
+      ["invalid_range", degree.id, []],
+    ],
+  );
+});
+
 test("a duration, a level and a course numeral are not first person", () => {
   const result = report(
     "Experience\nSoftware Engineer I | Example Works | 2020 - 2023\n- Cut p99 latency to 200 us.\n- Completed Algorithms I, II and III.\n- Algorithms I: 40 students, 4 sections.",

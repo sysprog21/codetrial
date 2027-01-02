@@ -5478,6 +5478,54 @@ lobbyTest(
   },
 );
 
+lobbyTest(
+  "resume doctor names the entry when it has no bullet to quote",
+  async (page) => {
+    await lobby(page);
+    await page.locator(".advanced-settings > summary").click();
+    await page.click("details.interview-context summary");
+    await page.setInputFiles("#grounding-resume", {
+      name: "resume.pdf",
+      mimeType: "application/pdf",
+      buffer: pdfOf([
+        [
+          "Summary",
+          "Engineer focused on compilers.",
+          "Experience",
+          "Research Assistant | Example University | Sep 2022 - May 2023",
+          "Teaching Assistant | Example Institute | Jan 2022 - Aug 2022",
+          "- Graded homework.",
+          "Jan 2021 - Jun 2021",
+          "Education",
+          "M.S. Computing | Example University | Aug 2025 - Sep 2023",
+        ],
+      ]),
+    });
+    await page
+      .locator("#resume-doctor-summary")
+      .filter({ hasText: "3 errors, 1 suggestion" })
+      .waitFor({ timeout: 5000 });
+    assert.deepEqual(
+      await page
+        .locator("#resume-doctor-findings li")
+        .evaluateAll((rows) =>
+          rows.map((row) => [
+            row.children[1].textContent,
+            [...row.querySelectorAll("q")].map((quote) => quote.textContent),
+          ]),
+        ),
+      [
+        ["Add a quantified result to this entry.", ["Research Assistant"]],
+        // A bullet still stands for its entry.
+        ["Add a quantified result to this entry.", ["Graded homework."]],
+        // Dates are all this entry has.
+        ["Add a quantified result to this entry.", ["Jan 2021 - Jun 2021"]],
+        ["Check the start and end dates for this entry.", ["M.S. Computing"]],
+      ],
+    );
+  },
+);
+
 async function documentModelLobby(page) {
   await page.route("**/runtime-config.js", (route) =>
     route.fulfill({
