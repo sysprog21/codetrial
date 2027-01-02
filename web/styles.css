@@ -5605,3 +5605,65 @@ html:has(.lobby > .update-notice:not([hidden])) {
   visibility: hidden;
   pointer-events: none;
 }
+
+/* Paper does not scroll. A box that scrolls on screen prints only the part in
+   view, and a fixed one prints that same part on every page, so a report is
+   laid out in the page's own flow. */
+@media print {
+  .report-card {
+    width: 100%;
+    max-height: none;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
+
+  #report-modal {
+    position: static;
+    overflow: visible;
+  }
+
+  /* The interview behind the report, its fixed-height grid that gives the
+     report one narrow column on wide paper, and its dark page. */
+  main:has(#report-modal:not([hidden])) {
+    display: block;
+    height: auto;
+  }
+
+  :root:has(#report-modal:not([hidden])),
+  body:has(#report-modal:not([hidden])),
+  main:has(#report-modal:not([hidden])),
+  #report-modal,
+  #report-modal .report-card {
+    color-scheme: light;
+    border: 0;
+    background: none;
+    padding: 0;
+  }
+
+  main:has(#report-modal:not([hidden])) > :not(#report-modal),
+  #report-modal > :not(.report-card),
+  .report-card button,
+  .lobby .update-notice {
+    display: none;
+  }
+
+  /* Nobody can open a section on paper. A browser without this selector
+     prints each one as the reader left it. */
+  .report-card details::details-content {
+    content-visibility: visible;
+  }
+
+  /* A long answer grows its box where the browser can do that. */
+  .report-card textarea {
+    field-sizing: content;
+  }
+
+  .report-card :is(h2, h3, h4, summary, caption, figcaption) {
+    break-after: avoid;
+  }
+
+  .report-card :is(tr, .score-grid, .board-step, .report-board) {
+    break-inside: avoid;
+  }
+}
