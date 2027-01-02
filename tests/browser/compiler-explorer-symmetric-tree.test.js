@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  booleanInWorker,
-  rejectingLabels,
+  entrySource,
+  rejectingLabelsInWorker,
 } from "./compiler-explorer-fixture.js";
 
 const problem = "symmetric-tree";
-
-// The worker decodes the level-order values, so each check receives the tree a
-// candidate's code would.
-const inWorker = (body) => booleanInWorker(problem, "root", body);
 
 // The usual recursion over two mirrored nodes. Each option leaves out or
 // weakens one of the three comparisons it needs; `top` marks the root's two
@@ -71,6 +67,13 @@ test("symmetric-tree cases need both child pairs and their values", () => {
     ],
     ["Stops at the first empty pair", queueCheck, [deeper]],
   ]) {
-    assert.deepEqual(rejectingLabels(problem, inWorker(body)), labels, name);
+    assert.deepEqual(
+      rejectingLabelsInWorker(
+        problem,
+        entrySource("isMirrorBalanced(root)", body),
+      ),
+      labels,
+      name,
+    );
   }
 });
