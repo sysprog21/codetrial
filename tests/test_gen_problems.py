@@ -2,7 +2,9 @@ import importlib.util
 import io
 import json
 import re
+import signal
 import tempfile
+import threading
 import unittest
 from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
@@ -2215,9 +2217,33 @@ class ReferenceTests(unittest.TestCase):
 
             yield check
 
+    COURSE_PAIRS = [[b, a] for b in range(101) for a in range(b)]
+
+    @staticmethod
+    @contextmanager
+    def _time_limit(seconds):
+        # A guard that lets an endless loop through would stall the suite.
+        # Windows has no SIGALRM, and only the main thread may set a handler.
+        main = threading.current_thread() is threading.main_thread()
+        if not main or not hasattr(signal, "SIGALRM"):
+            yield
+            return
+
+        def expire(signum, frame):
+            raise TimeoutError(f"no answer within {seconds} s")
+
+        previous = signal.signal(signal.SIGALRM, expire)
+        signal.alarm(seconds)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
     def _reference_refusal(self, check, judge_id, args):
         try:
-            check(args, None)
+            with self._time_limit(1):
+                check(args, None)
         except RuntimeError as error:
             prefix = f"{judge_id}: case 1 "
             message = str(error)
@@ -2234,6 +2260,31 @@ class ReferenceTests(unittest.TestCase):
     def test_references_refuse_out_of_contract_inputs(self):
         source = GEN.read_json(GEN.JUDGE_SOURCE)
         refused = [
+            ("best-time-to-buy-and-sell-stock-iv", [-1, [1, 2]]),
+            ("best-time-to-buy-and-sell-stock-iv", [101, [1, 2]]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, []]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, [0] * 1001]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, [-1, 2]]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, [0, 1001]]),
+            ("bitwise-and-of-numbers-range", [-1, 0]),
+            ("bitwise-and-of-numbers-range", [3, 1]),
+            ("climbing-stairs", [0]),
+            ("climbing-stairs", [46]),
+            ("coin-change", [[1], -1]),
+            ("coin-change", [[1], 10**4 + 1]),
+            ("coin-change", [[], 1]),
+            ("coin-change", [[1] * 13, 1]),
+            ("coin-change", [[0], 1]),
+            ("course-schedule", [0, []]),
+            ("course-schedule", [2001, []]),
+            ("course-schedule", [2, [[1, -1]]]),
+            ("course-schedule", [2, [[1, 2]]]),
+            ("course-schedule", [2, [[-1, 0]]]),
+            ("course-schedule", [2, [[2, 0]]]),
+            ("course-schedule", [2, [[1, 0], [1, 0]]]),
+            ("course-schedule", [101, self.COURSE_PAIRS[:5001]]),
+            ("factorial-trailing-zeroes", [-1]),
+            ("factorial-trailing-zeroes", [10**4 + 1]),
             ("h-index", [[]]),
             ("house-robber", [123]),
             ("house-robber", [None]),
@@ -2268,6 +2319,10 @@ class ReferenceTests(unittest.TestCase):
             ("minimum-number-of-arrows-to-burst-balloons", [[[1, 1]]]),
             ("number-of-1-bits", [0]),
             ("summary-ranges", ["7"]),
+            ("zigzag-conversion", ["AB", 0]),
+            ("zigzag-conversion", ["AB", 1001]),
+            ("zigzag-conversion", ["", 2]),
+            ("zigzag-conversion", ["A" * 1001, 2]),
         ]
         for judge_id, args in refused:
             with self.subTest(judge_id=judge_id, args=args):
@@ -2276,6 +2331,24 @@ class ReferenceTests(unittest.TestCase):
                         self._reference_refusal(check, judge_id, args),
                         "ValueError",
                     )
+
+    def test_references_answer_at_their_bounds(self):
+        source = GEN.read_json(GEN.JUDGE_SOURCE)
+        at_bound = [
+            ("climbing-stairs", [45], 1836311903),
+            ("coin-change", [[1], 10**4], 10**4),
+            ("coin-change", [list(range(1, 13)), 10**4], 834),
+            ("best-time-to-buy-and-sell-stock-iv", [100, [0, 1000] * 500], 100000),
+            ("best-time-to-buy-and-sell-stock-iv", [1, [0]], 0),
+            ("course-schedule", [2000, []], True),
+            ("course-schedule", [101, self.COURSE_PAIRS[:5000]], True),
+            ("zigzag-conversion", ["AB", 1000], "AB"),
+            ("zigzag-conversion", ["A" * 1000, 2], "A" * 1000),
+        ]
+        for judge_id, args, expected in at_bound:
+            with self.subTest(judge_id=judge_id, args=args):
+                with self._reference_checker(source, judge_id) as check:
+                    check(args, expected)
 
     def test_every_whole_number_argument_is_declared_an_integer(self):
         # run_cases refuses a bad value only under an integer parameter type,
