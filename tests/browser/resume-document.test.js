@@ -725,6 +725,444 @@ test("a PDF column keeps its lines across gaps, unknown headings and dates", () 
   }
 });
 
+test("dated work and project entries keep their subtitles", () => {
+  for (const [section, title, organization, subtitle] of [
+    [
+      "Projects",
+      "Sample Cache",
+      "Storage, Benchmarking",
+      "Open source cache used in a class",
+    ],
+    [
+      "Projects",
+      "Sample Cache",
+      "Storage",
+      "Built for a distributed systems class",
+    ],
+    [
+      "Projects",
+      "Sample Cache",
+      "Storage",
+      "Built with Rust, designed for embedded systems",
+    ],
+    ["Experience", "Engineer", "Acme Corp", "San Francisco, CA"],
+    ["Experience", "Engineer", "Acme Corp", "Denver, CO"],
+    ["Experience", "Engineer", "Acme Corp", "Taipei, Taiwan"],
+    ["Experience", "Engineer", "Acme Corp", "Xi\u2019an, China"],
+    ["Experience", "Engineer", "Acme Corp", "New York, NY, USA"],
+    ["Experience", "Engineer", "Acme Corp", "New York - NY, USA"],
+    ["Experience", "Engineer", "Acme Corp", "Lead, South Dakota"],
+    ["Experience", "Engineer", "Acme Corp", "Stuttgart, Baden-Württemberg"],
+    ["Experience", "Engineer", "Acme Corp", "Newcastle, Tyne and Wear"],
+    ["Experience", "Engineer", "Acme Corp", "London, United Kingdom"],
+    ["Experience", "Engineer", "Acme Corp", "Engineering Internship"],
+    ["Experience", "Engineer", "Acme Corp", "Software Engineering Internship"],
+    ["Experience", "Engineer", "Acme Corp", "Summer 2025 Internship"],
+    ["Experience", "Engineer", "Acme Corp", "Remote"],
+    ["Experience", "Engineer", "Acme Corp", "Hybrid"],
+    ["Experience", "Engineer", "Acme Corp", "On-site"],
+  ]) {
+    const date = "Sep 2025 - Present";
+    const { entries } = decomposeResume([
+      at(section, 40, 750, 14),
+      at(`${title} | ${organization}`, 40, 725),
+      at(date, 430, 725),
+      at(subtitle, 40, 712),
+      at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+      at("Second entry", 40, 679),
+      at("\u2022 Reduced memory use by 20%.", 52, 665),
+    ]).sections[0];
+    assert.deepEqual(
+      entries.map(({ title: name, organization: org, date: range, items }) => [
+        name,
+        org,
+        range,
+        items.map(({ text }) => text),
+      ]),
+      [
+        [
+          title,
+          `${organization} | ${subtitle}`,
+          date,
+          ["Cut median lookup time from 18 ms to 9 ms."],
+        ],
+        ["Second entry", "", "", ["Reduced memory use by 20%."]],
+      ],
+    );
+  }
+});
+
+test("a sentence under a dated project header stays in the items", () => {
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage", 40, 725),
+    at("Sep 2025 - Present", 430, 725),
+    at("Open source cache used in a class.", 40, 712),
+    at("\u2022 Reduced memory use by 20%.", 52, 697),
+  ]).sections[0];
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].organization, "Storage");
+  assert.deepEqual(
+    entries[0].items.map(({ text }) => text),
+    ["Open source cache used in a class.", "Reduced memory use by 20%."],
+  );
+});
+
+test("a quantified project prose line stays in the items", () => {
+  for (const organization of ["Storage", ""]) {
+    const header = organization
+      ? `Sample Cache | ${organization}`
+      : "Sample Cache";
+    for (const result of [
+      "Used to cut latency by 40%",
+      "Built with 100% Rust and cut latency by 40%",
+      "Built with 100% Rust, serving 500 users",
+      "Built with 50% less RAM than the Java version",
+      "Used to cut latency by 40% CPU-side",
+      "Used in 2000+ schools",
+      "Used in 1,500 schools",
+      "Built with React 18 and serves 500 users",
+      "Built with Python 3, serving 500 users",
+      "Used by 500 daily users in production",
+      "Used by 500 customers",
+      "Used by 500 users at scale",
+      "Used by 500+ users",
+      "Used by 10k users in production",
+      "Used by 2.5M users in production",
+      "Used by 500 in-house users",
+      "Built for 2 clients",
+      "Built with node 18 support for 500 users",
+      "Built with Node.js 20 and npm 10 workspaces for 500 users",
+      "Built for 2000 users",
+      "Built for 2024 users",
+      "Built for 2024 hackathon participants",
+      "Built in 2024 for 500 users",
+      "Used by 300 NTU students",
+      "Used by over 500 Stanford students",
+      "Used by 500 GitHub users",
+    ]) {
+      const { entries } = decomposeResume([
+        at("Projects", 40, 750, 14),
+        at(header, 40, 725),
+        at("Sep 2025 - Present", 430, 725),
+        at(result, 40, 712),
+        at("\u2022 Refactored the storage engine.", 52, 697),
+      ]).sections[0];
+      assert.equal(entries.length, 1, `${header}: ${result}`);
+      assert.equal(
+        entries[0].organization,
+        organization,
+        `${header}: ${result}`,
+      );
+      assert.deepEqual(
+        entries[0].items.map(({ text }) => text),
+        [result, "Refactored the storage engine."],
+      );
+    }
+  }
+  for (const subtitle of [
+    "Built with Python 3",
+    "Built with 100% Rust",
+    "Built with 90% Python and 10% C++",
+    "Built with Python 3 and 100% Rust",
+    "Written in 100% safe Rust",
+    "Built with React 18",
+    "Written in Rust 1.75",
+    "Built with Python 3.12 and SQLite",
+    "Built with React 18 and TypeScript",
+    "Written in Go 1.21 and deployed on AWS",
+    "Built with node 18 and Express",
+    "Built in fall 2024 for a networking class",
+    "Built with node 18 for a class",
+    "Built with Python 3 for a distributed systems class",
+    "Built with node 18 support for legacy clients",
+    "Built with python 3 scripts",
+    "Built with Node.js 20 and npm 10 workspaces",
+    "Built with Python 3 and pandas 2 dataframes",
+    "Built with Go 1.22, sqlite 3 storage",
+    "Built for the 2024 hackathon",
+    "Built for 2024 hackathon",
+    "Built for 2024 hackathon at MIT",
+    "Built for a 2024 hackathon at MIT",
+    "Built in 2024 using React and Node",
+    "Designed for the 2024-2025 school year",
+    "Written in C++17 using templates",
+    "Built with node 18, express and mongodb",
+    "Built with React, Node.js",
+    "Written in Rust",
+  ]) {
+    for (const tags of ["", "Storage"]) {
+      const header = tags ? "Sample Cache | " + tags : "Sample Cache";
+      const { entries } = decomposeResume([
+        at("Projects", 40, 750, 14),
+        at(header, 40, 725),
+        at("Sep 2025 - Present", 430, 725),
+        at(subtitle, 40, 712),
+        at("\u2022 Refactored the storage engine.", 52, 697),
+      ]).sections[0];
+      assert.equal(entries.length, 1, subtitle);
+      assert.equal(
+        entries[0].organization,
+        [tags, subtitle].filter(Boolean).join(" | "),
+      );
+      assert.deepEqual(
+        entries[0].items.map(({ text }) => text),
+        ["Refactored the storage engine."],
+      );
+    }
+  }
+  const separated = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage", 40, 725),
+    at("\u2022 Reduced latency by 30%.", 52, 710),
+    at("Discord bot built with Python 3", 40, 692),
+    at("\u2022 Added keyboard shortcuts.", 52, 677),
+  ]).sections[0].entries;
+  assert.deepEqual(
+    separated.map(({ title, items }) => [title, items.map(({ text }) => text)]),
+    [
+      ["Sample Cache", ["Reduced latency by 30%."]],
+      ["Discord bot built with Python 3", ["Added keyboard shortcuts."]],
+    ],
+  );
+});
+
+test("a smaller project subtitle can accompany existing tags", () => {
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage", 40, 725),
+    at("Sep 2025 - Present", 430, 725),
+    at("Course project", 40, 712, 8),
+    at("- Cut lookup time by 30%.", 52, 697),
+  ]).sections[0];
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].organization, "Storage | Course project");
+  assert.deepEqual(
+    entries[0].items.map(({ text }) => text),
+    ["Cut lookup time by 30%."],
+  );
+});
+
+test("a separate date line does not set the project subtitle size threshold", () => {
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage", 40, 725, 11),
+    at("Sep 2025 - Present", 40, 711, 9),
+    at("Course project", 40, 697, 9),
+    at("- Cut lookup time by 30%.", 52, 683, 9),
+  ]).sections[0];
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].organization, "Storage | Course project");
+  assert.equal(entries[0].date, "Sep 2025 - Present");
+  assert.deepEqual(
+    entries[0].items.map(({ text }) => text),
+    ["Cut lookup time by 30%."],
+  );
+});
+
+test("a smaller project row with its own tags stays separate", () => {
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Warehouse Forecasting | Python", 40, 725, 12),
+    at("Sep 2025 - Present", 430, 725, 12),
+    at("Invoice Reconciler | Go", 40, 712, 10),
+    at("\u2022 Cut reconciliation time by 60%.", 52, 697, 10),
+  ]).sections[0];
+  assert.deepEqual(
+    entries.map(({ title, organization, date, items }) => [
+      title,
+      organization,
+      date,
+      items.map(({ text }) => text),
+    ]),
+    [
+      ["Warehouse Forecasting", "Python", "Sep 2025 - Present", []],
+      ["Invoice Reconciler", "Go", "", ["Cut reconciliation time by 60%."]],
+    ],
+  );
+});
+
+for (const [section, first, organization, cases] of [
+  ["Experience", "Engineer", "Acme Corp", [["Senior Engineer", 10]]],
+  [
+    "Projects",
+    "Sample Cache",
+    "Storage",
+    [
+      ["Local cache benchmark", 10],
+      ["Chat App Built With React Native", 10],
+      ["Chat App Built With React Native", 8],
+      ["Discord bot built with Python 3", 10],
+      ["Discord bot built with Python 3", 8],
+      ["Discord bot built with Rust", 10],
+      ["Discord bot built with Rust", 8],
+      ["Indexer Written In Rust", 8],
+      ["Dashboard Designed For Desktop", 8],
+      ["Cut costs by 40%", 8],
+    ],
+  ],
+]) {
+  test(`an undated ${section} entry keeps its bullet after an empty dated entry`, () => {
+    const date = "Sep 2025 - Present";
+    const result = "Cut lookup time by 30%.";
+    for (const [second, size] of cases) {
+      const { entries } = decomposeResume([
+        at(section, 40, 750, 14),
+        at(`${first} | ${organization}`, 40, 725),
+        at(date, 430, 725),
+        at(second, 40, 712, size),
+        at(`- ${result}`, 52, 697),
+      ]).sections[0];
+      assert.deepEqual(
+        entries.map(({ title, organization: org, date: range, items }) => [
+          title,
+          org,
+          range,
+          items.map(({ text }) => text),
+        ]),
+        [
+          [first, organization, date, []],
+          [second, "", "", [result]],
+        ],
+        `${second} (${size} pt)`,
+      );
+    }
+  });
+}
+
+test("an undated work role title with a cue word stays separate", () => {
+  const date = "Jan 2023 - Dec 2024";
+  const result = "Cut median lookup time from 18 ms to 9 ms.";
+  for (const [title, expectedTitle, expectedOrg, size, y = 712] of [
+    ["Software Engineer Intern", "Software Engineer Intern", "", 10],
+    ["Research Intern", "Research Intern", "", 10],
+    ["Intern, Platform", "Intern, Platform", "", 10],
+    ["Senior Engineer", "Senior Engineer", "", 8],
+    ["Engineering Lead", "Engineering Lead", "", 8],
+    ["Backend Lead", "Backend Lead", "", 8],
+    ["Head of Engineering", "Head of Engineering", "", 8],
+    ["Software Engineer, Platform", "Software Engineer, Platform", "", 10],
+    [
+      "Teaching Assistant, Algorithms",
+      "Teaching Assistant, Algorithms",
+      "",
+      10,
+    ],
+    ["Sales at Acme, Inc", "Sales", "Acme, Inc", 10],
+    ["Sales At Acme, Inc", "Sales", "Acme, Inc", 10],
+    ["Sales Associate - Target, Inc", "Sales Associate", "Target, Inc", 10],
+    ["Barista, Acme Ltd", "Barista, Acme Ltd", "", 10],
+    ["Barista, Acme Ltd", "Barista, Acme Ltd", "", 8],
+    ["Barista, Acme Ltd, London", "Barista, Acme Ltd, London", "", 10],
+    ["Barista, Acme Co", "Barista, Acme Co", "", 10],
+    ["Product Owner", "Product Owner", "", 8],
+    ["Cut costs by 40%", "Cut costs by 40%", "", 8],
+    ["Summer Internship at Beta Labs", "Summer Internship", "Beta Labs", 10],
+    ["Summer Internship, Beta Labs", "Summer Internship, Beta Labs", "", 10],
+    ["Summer Internship", "Summer Internship", "", 10, 685],
+    ["Taipei, Taiwan", "Taipei, Taiwan", "", 13],
+  ]) {
+    const { entries } = decomposeResume([
+      at("Experience", 40, 750, 14),
+      at("Full-time Engineer | Acme Corp", 40, 725),
+      at(date, 430, 725),
+      at(title, 40, y, size),
+      at(`\u2022 ${result}`, 52, y - 15),
+    ]).sections[0];
+    assert.deepEqual(
+      entries.map(({ title: name, organization: org, date: range, items }) => [
+        name,
+        org,
+        range,
+        items.map(({ text }) => text),
+      ]),
+      [
+        ["Full-time Engineer", "Acme Corp", date, []],
+        [expectedTitle, expectedOrg, "", [result]],
+      ],
+      `${title} (${size} pt, y ${y})`,
+    );
+  }
+});
+
+test("a three-column dated internship row stays separate after an empty dated job", () => {
+  const { entries } = decomposeResume([
+    at("Experience", 40, 750, 14),
+    at("Full-time Engineer | Acme Corp", 40, 725),
+    at("Jan 2023 - Dec 2024", 430, 725),
+    at("Summer Internship", 40, 712),
+    at("Beta Labs", 250, 712),
+    at("Jun 2022 - Aug 2022", 430, 712),
+    at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+  ]).sections[0];
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].title, "Full-time Engineer");
+  assert.equal(entries[0].items.length, 0);
+  assert.equal(entries[1].items.length, 1);
+});
+
+test("a short project title with a prose verb stays separate", () => {
+  const { entries } = decomposeResume([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage", 40, 725),
+    at("Jan 2023 - Dec 2024", 430, 725),
+    at("Compiler written in Rust", 40, 712),
+    at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+  ]).sections[0];
+  assert.deepEqual(
+    entries.map(({ title, organization, items }) => [
+      title,
+      organization,
+      items.map(({ text }) => text),
+    ]),
+    [
+      ["Sample Cache", "Storage", []],
+      [
+        "Compiler written in Rust",
+        "",
+        ["Cut median lookup time from 18 ms to 9 ms."],
+      ],
+    ],
+  );
+});
+
+test("education and blank-line guards keep cue lines out of metadata", () => {
+  const education = decomposeResume([
+    at("Education", 40, 750, 14),
+    at("B.S. Computer Science | MIT", 40, 725),
+    at("2018 - 2022", 430, 725),
+    at("Minor in Mathematics", 40, 712, 8),
+    at("\u2022 Teaching assistant", 52, 697),
+  ]).sections[0].entries;
+  assert.equal(education.length, 1);
+  assert.equal(education[0].organization, "MIT");
+  assert.deepEqual(
+    education[0].items.map(({ text }) => text),
+    ["Minor in Mathematics", "Teaching assistant"],
+  );
+
+  const blank = decomposeResume(
+    "Experience\nFull-time Engineer | Acme Corp | Jan 2023 - Dec 2024\n\nTaipei, Taiwan\n- Cut median lookup time from 18 ms to 9 ms.",
+  ).sections[0].entries;
+  assert.deepEqual(
+    blank.map(({ title, organization, date, items }) => [
+      title,
+      organization,
+      date,
+      items.map(({ text }) => text),
+    ]),
+    [
+      ["Full-time Engineer", "Acme Corp", "Jan 2023 - Dec 2024", []],
+      [
+        "Taipei, Taiwan",
+        "",
+        "",
+        ["Cut median lookup time from 18 ms to 9 ms."],
+      ],
+    ],
+  );
+});
+
 test("an entry header leaves a wrapped bullet, a paren and a detail line alone", () => {
   const entries = (text) =>
     decomposeResume(text).sections[0].entries.map(

@@ -20,6 +20,198 @@ const report = (value = sample, options = {}) =>
   assessResume(decomposeResume(value), { today, ...options });
 const reasons = ({ findings }) => findings.map(({ reason }) => reason).sort();
 
+test("a project subtitle does not orphan its quantified result", () => {
+  const result = report([
+    at("Projects", 40, 750, 14),
+    at("Sample Cache | Storage, Benchmarking", 40, 725),
+    at("Sep 2025 - Present", 430, 725),
+    at("Open source key-value cache used in a class", 40, 712),
+    at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+  ]);
+  assert.ok(!reasons(result).includes("no_result"));
+});
+
+test("project versions keep the missing-result finding and prose can be reviewed", () => {
+  for (const [detail, expected, uncertain] of [
+    ["Built with Python 3", ["no_result"], false],
+    ["Built with 100% Rust", ["no_result"], false],
+    ["Built with 90% Python and 10% C++", ["no_result"], false],
+    ["Built with Python 3 and 100% Rust", ["no_result"], false],
+    ["Written in 100% safe Rust", ["no_result"], false],
+    ["Built with 100% test coverage", [], false],
+    ["Built with 50% less RAM than the Java version", [], false],
+    ["Built with 100% Rust and cut latency by 40%", [], false],
+    ["Built with React 18", ["no_result"], false],
+    ["Written in Rust 1.75", ["no_result"], false],
+    ["Built with Python 3.12 and SQLite", ["no_result"], false],
+    ["Built with React 18 and TypeScript", ["no_result"], false],
+    ["Written in Go 1.21 and deployed on AWS", ["no_result"], false],
+    ["Built with node 18 and Express", ["no_result"], false],
+    ["Built with node 18, express and mongodb", ["no_result"], false],
+    ["Written in C++17 using templates", ["no_result"], false],
+    ["Built in fall 2024 for a networking class", ["no_result"], false],
+    ["Designed for the 2024-2025 school year", ["no_result"], false],
+    ["Built with node 18 for a class", ["no_result"], false],
+    ["Built with node 18 support for legacy clients", ["no_result"], false],
+    ["Built with python 3 scripts", ["no_result"], false],
+    ["Built with Node.js 20 and npm 10 workspaces", ["no_result"], false],
+    ["Built with Python 3 and pandas 2 dataframes", ["no_result"], false],
+    ["Built with Go 1.22, sqlite 3 storage", ["no_result"], false],
+    ["Built for the 2024 hackathon", ["no_result"], false],
+    ["Built for 2024 hackathon", ["no_result"], false],
+    ["Built for 2024 hackathon at MIT", ["no_result"], false],
+    ["Built for 2024 users", [], true],
+    ["Built for 2024 hackathon participants", [], true],
+    ["Built for a 2024 hackathon at MIT", ["no_result"], false],
+    ["Built in 2024 using React and Node", ["no_result"], false],
+    ["Written in Rust", ["no_result"], false],
+    ["Used to cut latency by 40%", [], false],
+    ["Used in 2000+ schools", [], true],
+    ["Built with React 18 and serves 500 users", [], true],
+    ["Used by 500 users at scale", [], true],
+  ]) {
+    for (const header of ["Sample Cache", "Sample Cache | Storage"]) {
+      const result = report([
+        at("Projects", 40, 750, 14),
+        at(header, 40, 725),
+        at("Jan 2023 - Dec 2024", 430, 725),
+        at(detail, 40, 712),
+        at("\u2022 Refactored the storage engine.", 52, 697),
+      ]);
+      assert.deepEqual(
+        reasons(result).filter((reason) => reason === "no_result"),
+        expected,
+        detail,
+      );
+      assert.equal(result.uncertainResults, uncertain, detail);
+    }
+  }
+});
+
+test("seniority excludes a work entry labeled as an internship in its subtitle", () => {
+  const assess = (subtitle, size = 10) =>
+    report([
+      at("Experience", 40, 750, 14),
+      at("Full-time Engineer | Acme Corp", 40, 725),
+      at("Jan 2023 - Dec 2024", 430, 725),
+      at(subtitle, 40, 712, size),
+      at("\u2022 Cut median lookup time from 18 ms to 9 ms.", 52, 697),
+    ]);
+  for (const subtitle of [
+    "San Francisco, CA",
+    "Taipei, Taiwan",
+    "New York, NY, USA",
+    "Remote",
+    "Hybrid",
+    "On-site",
+  ]) {
+    const result = assess(subtitle);
+    assert.equal(result.group, "experienced", subtitle);
+    assert.ok(!reasons(result).includes("no_result"), subtitle);
+    assert.ok(!reasons(result).includes("missing_date"), subtitle);
+  }
+  for (const subtitle of [
+    "Internship",
+    "Summer Internship",
+    "Full-time Internship",
+    "Part-time Internship",
+    "internship",
+  ]) {
+    const result = assess(subtitle);
+    assert.equal(result.group, "early", subtitle);
+    assert.ok(!reasons(result).includes("no_result"), subtitle);
+    assert.ok(!reasons(result).includes("missing_date"), subtitle);
+  }
+  for (const size of [10, 8]) {
+    for (const line of [
+      "Ran the internship hiring loop for the platform team",
+      "Led the summer internship",
+      "Led summer internship",
+      "Managed summer internship",
+    ]) {
+      assert.equal(
+        assess(line, size).group,
+        "experienced",
+        `${line} (${size} pt)`,
+      );
+    }
+  }
+  assert.equal(
+    assess("Hired two part-time contractors", 8).group,
+    "experienced",
+  );
+});
+
+test("a separated work label does not alter a dated job or its seniority", () => {
+  const date = "Jan 2023 - Dec 2024";
+  const title = "Full-time Engineer | Acme Corp";
+  const bullet = "- Reduced latency by 30%.";
+  for (const [label, group] of [
+    ["Summer Internship", "experienced"],
+    ["Taipei, Taiwan", null],
+    ["Remote", null],
+  ]) {
+    for (const source of [
+      ["Experience", title + " | " + date, label, "", bullet].join("\n"),
+      [
+        at("Experience", 40, 750, 14),
+        at(title, 40, 725),
+        at(date, 430, 725),
+        at(label, 40, 712),
+        at(bullet, 52, 600),
+      ],
+    ]) {
+      const document = decomposeResume(source);
+      const { entries } = document.sections[0];
+      assert.deepEqual(
+        entries.map(({ title, organization, items }) => [
+          title,
+          organization,
+          items.map(({ text }) => text),
+        ]),
+        [
+          ["Full-time Engineer", "Acme Corp", []],
+          [label, "", ["Reduced latency by 30%."]],
+        ],
+        label,
+      );
+      assert.equal(assessResume(document, { today }).group, group, label);
+    }
+  }
+});
+
+test("long project subtitles with numeric technology labels are parsed in linear time", () => {
+  for (const detail of [
+    "Built with " + "1".repeat(64000) + " GPU",
+    "Built with " + "a 1 and ".repeat(8000) + "b 2 storage",
+  ]) {
+    const started = performance.now();
+    const { entries } = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Sample Cache", 40, 725),
+      at("Jan 2023 - Dec 2024", 430, 725),
+      at(detail, 40, 712),
+      at("- Refactored the storage engine.", 52, 697),
+    ]).sections[0];
+    assert.ok(performance.now() - started < 3000);
+    assert.equal(entries[0].organization, detail);
+  }
+});
+
+test("a long work location with accented letters is parsed in linear time", () => {
+  const location = "aé".repeat(32000) + ", Taiwan";
+  const started = performance.now();
+  const { entries } = decomposeResume([
+    at("Experience", 40, 750, 14),
+    at("Engineer | Acme Corp", 40, 725),
+    at("Jan 2023 - Dec 2024", 430, 725),
+    at(location, 40, 712),
+    at("- Reduced latency by 30%.", 52, 697),
+  ]).sections[0];
+  assert.ok(performance.now() - started < 3000);
+  assert.equal(entries[0].organization, "Acme Corp | " + location);
+});
+
 test("a larger project header owns its following prose result", () => {
   const document = decomposeResume([
     at("Projects", 40, 750, 14),
