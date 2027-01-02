@@ -402,9 +402,9 @@ const projectProse = (text) =>
   text.split(" ").length >= 5 && projectProseCue.test(text);
 const quantifiedProjectProse = (text) =>
   text.split(" ").length >= 4 &&
-  /\d/u.test(text) &&
+  /\d[\d,.]*%?\s+\p{Ll}/u.test(text) &&
   projectProseCue.test(text) &&
-  !entryFields(text, "").organization;
+  !/\s+(?:\||@|[\u2013\u2014-])\s+/u.test(text);
 
 function projectSubtitle(line, previous) {
   if (

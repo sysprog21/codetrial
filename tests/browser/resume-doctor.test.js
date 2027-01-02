@@ -31,6 +31,29 @@ test("a project subtitle does not orphan its quantified result", () => {
   assert.ok(!reasons(result).includes("no_result"));
 });
 
+test("project versions keep the missing-result finding and prose can be reviewed", () => {
+  for (const [detail, expected, uncertain] of [
+    ["Built with Python 3", ["no_result"], false],
+    ["Built with React 18", ["no_result"], false],
+    ["Written in Rust 1.75", ["no_result"], false],
+    ["Used by 500 users at scale", [], true],
+  ]) {
+    const result = report([
+      at("Projects", 40, 750, 14),
+      at("Sample Cache", 40, 725),
+      at("Jan 2023 - Dec 2024", 430, 725),
+      at(detail, 40, 712),
+      at("\u2022 Refactored the storage engine.", 52, 697),
+    ]);
+    assert.deepEqual(
+      reasons(result).filter((reason) => reason === "no_result"),
+      expected,
+      detail,
+    );
+    assert.equal(result.uncertainResults, uncertain, detail);
+  }
+});
+
 test("seniority excludes a work entry labeled as an internship in its subtitle", () => {
   const assess = (subtitle, size = 10) =>
     report([

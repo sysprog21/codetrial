@@ -810,6 +810,7 @@ test("a quantified project prose line stays in the items", () => {
     for (const result of [
       "Used by 500 daily users in production",
       "Used by 500 customers",
+      "Used by 500 users at scale",
     ]) {
       const { entries } = decomposeResume([
         at("Projects", 40, 750, 14),
@@ -829,6 +830,25 @@ test("a quantified project prose line stays in the items", () => {
         [result, "Refactored the storage engine."],
       );
     }
+  }
+  for (const subtitle of [
+    "Built with Python 3",
+    "Built with React 18",
+    "Written in Rust 1.75",
+  ]) {
+    const { entries } = decomposeResume([
+      at("Projects", 40, 750, 14),
+      at("Sample Cache", 40, 725),
+      at("Sep 2025 - Present", 430, 725),
+      at(subtitle, 40, 712),
+      at("\u2022 Refactored the storage engine.", 52, 697),
+    ]).sections[0];
+    assert.equal(entries.length, 1, subtitle);
+    assert.equal(entries[0].organization, subtitle);
+    assert.deepEqual(
+      entries[0].items.map(({ text }) => text),
+      ["Refactored the storage engine."],
+    );
   }
   const separated = decomposeResume([
     at("Projects", 40, 750, 14),
