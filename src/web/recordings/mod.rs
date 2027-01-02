@@ -220,6 +220,22 @@ fn start_refusal_response(refusal: crate::recording::StartRefusal) -> Response {
     }
 }
 
+fn status_failure(
+    state: crate::recording::RecordingState,
+    delete_error: Option<&str>,
+    error: Option<&str>,
+) -> (Option<&'static str>, Option<&'static str>) {
+    let Some(failure) = delete_error
+        .or(error)
+        .and_then(crate::recording::Failure::parse)
+    else {
+        return (None, None);
+    };
+    // The client reserves "none" for a withdrawal. A tombstone has no action.
+    let recovery = (state != crate::recording::RecordingState::Deleted).then(|| failure.recovery());
+    (Some(failure.as_str()), recovery)
+}
+
 /// What happened to this interview's recording.
 ///
 /// Ids and states only. The staged object, the Drive file and the permission
@@ -256,21 +272,22 @@ pub(crate) async fn recording_status_handler(
             // client. The column is written by this crate today, and a status
             // route that echoed whatever was in it is one refactor away from
             // handing back a provider's error body.
-            let failure = recording
-                .error
-                .as_deref()
-                .and_then(crate::recording::Failure::parse);
+            let (error, recovery) = status_failure(
+                recording.state,
+                recording.delete_error.as_deref(),
+                recording.error.as_deref(),
+            );
             json_response(
                 StatusCode::OK,
                 json!({
                     "recordingId": recording.id,
                     "state": recording.state.as_str(),
-                    "error": failure.map(crate::recording::Failure::as_str),
+                    "error": error,
 
                     // What a person does about it. "failed" is not an
                     // instruction, and a candidate whose file exists and could
                     // not be delivered must not be told to record again.
-                    "recovery": failure.map(crate::recording::Failure::recovery),
+                    "recovery": recovery,
                     "retries": recording.retries,
                 }),
             )
@@ -388,11 +405,7 @@ pub(crate) async fn list_recordings_handler(
                     "recordingId": recording.id,
                     "interviewId": recording.interview_id,
                     "state": recording.state.as_str(),
-                    "error": recording
-                        .error
-                        .as_deref()
-                        .and_then(crate::recording::Failure::parse)
-                        .map(crate::recording::Failure::as_str),
+                    "error": status_failure(recording.state, recording.delete_error.as_deref(), recording.error.as_deref()).0,
                     "createdAt": recording.created_at,
                 }))
                 .collect::<Vec<_>>(),
@@ -458,18 +471,19 @@ pub(crate) async fn recording_handler(
         Err(refused) => return refused,
     };
 
-    let failure = summary
-        .error
-        .as_deref()
-        .and_then(crate::recording::Failure::parse);
+    let (error, recovery) = status_failure(
+        summary.state,
+        summary.delete_error.as_deref(),
+        summary.error.as_deref(),
+    );
     json_response(
         StatusCode::OK,
         json!({
             "recordingId": summary.id,
             "interviewId": summary.interview_id,
             "state": summary.state.as_str(),
-            "error": failure.map(crate::recording::Failure::as_str),
-            "recovery": failure.map(crate::recording::Failure::recovery),
+            "error": error,
+            "recovery": recovery,
             "createdAt": summary.created_at,
             "readyAt": summary.ready_at,
             "expiresAt": summary.expires_at,

@@ -21,6 +21,8 @@ use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, deliver_recording,
 };
 
+const DROP_CLAIMED: &str = "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2";
+
 /// Three attempts, at zero, one minute and five. The first is the delivery
 /// itself; a Drive call that failed twice in six minutes is failing for a
 /// reason another minute will not fix, and the bytes are still in the staging
@@ -120,10 +122,7 @@ pub fn finish_delivery_work(
     claim: &str,
 ) -> rusqlite::Result<()> {
     accounts
-        .wrote(
-            "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
-            (recording_id, claim),
-        )
+        .wrote(DROP_CLAIMED, (recording_id, claim))
         .map(drop)
 }
 
@@ -269,9 +268,8 @@ async fn deliver_claimed(
     claim: &str,
     outcome: &mut DeliveryOutcome,
 ) -> ControlFlow<()> {
-    let ControlFlow::Continue(recording) = reopen_if_asked(accounts, recorder, recording).await
-    else {
-        return ControlFlow::Break(());
+    let Some(recording) = reopen_if_asked(accounts, recorder, recording, claim).await? else {
+        return ControlFlow::Continue(());
     };
 
     // A row that left `transferring` while it waited: a withdrawal, a kill
@@ -362,25 +360,31 @@ async fn deliver_claimed(
 /// because "failed for this one reason" is not a state the table has and giving
 /// it one would make every other failure re-openable too.
 ///
-/// A reopening the database fails to write is a `Break`, not a refusal: the
-/// row is still `failed`, and releasing its claim would delete the retry.
+/// A database error breaks the pass. Releasing the claim would delete the
+/// retry before the worker could determine its outcome.
 async fn reopen_if_asked(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording: Recording,
-) -> ControlFlow<(), Recording> {
-    if recording.state != RecordingState::Failed {
-        return ControlFlow::Continue(recording);
+    claim: &str,
+) -> ControlFlow<(), Option<Recording>> {
+    // The operator can retry after a partial deletion or a tombstone.
+    if !matches!(
+        recording.state,
+        RecordingState::Failed | RecordingState::CleanupFailed | RecordingState::Deleted
+    ) {
+        return ControlFlow::Continue(Some(recording));
     }
     let reopened = {
         let clock = Arc::clone(&recorder.clock);
+        let claim = claim.to_owned();
         on_row(accounts, &recording.id, move |accounts, id| {
-            reopen_delivery(accounts, clock.as_ref(), id)
+            reopen_delivery(accounts, clock.as_ref(), id, &claim)
         })
         .await
     };
     match reopened {
-        Ok(reopened) => ControlFlow::Continue(reopened.unwrap_or(recording)),
+        Ok(reopened) => ControlFlow::Continue(reopened),
         Err(error) => {
             eprintln!("WARNING: a delivery retry could not be reopened: {error}");
             ControlFlow::Break(())
@@ -450,10 +454,7 @@ fn fail_claimed(
     claim: &str,
 ) -> rusqlite::Result<bool> {
     accounts.transaction(|transaction| {
-        let ours = transaction.execute(
-            "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
-            (recording_id, claim),
-        )?;
+        let ours = transaction.execute(DROP_CLAIMED, (recording_id, claim))?;
         if ours == 0 {
             return Ok(false);
         }
@@ -495,14 +496,17 @@ pub fn requeue_orphaned_deliveries(accounts: &Accounts, now: i64) -> rusqlite::R
 /// Nor once a deletion has claimed it by writing its `expires_at`: that
 /// deletion is already taking the file this attempt would share.
 ///
-/// Returns the reopened row, or `None` when the guard refused, so the caller
-/// works from what the database says rather than from what it asked for.
+/// Returns the reopened row or consumes the claimed retry on refusal.
+/// A worker whose claim has been replaced leaves both rows alone.
 pub fn reopen_delivery(
     accounts: &Accounts,
     clock: &dyn Clock,
     recording_id: &str,
+    claim: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
+    // Keep the refusal and its cause in one transaction. An operator can
+    // otherwise expire the row between the failed update and the read.
+    let (recording, expired) = accounts.transaction(|connection| {
         let moved = connection.execute(
             &format!(
                 "
@@ -510,20 +514,51 @@ pub fn reopen_delivery(
         SET state = 'transferring', updated_at = ?2
         WHERE id = ?1 AND {REOPENABLE}
           AND {CONSENT_PRESENT}
+          AND EXISTS (SELECT 1 FROM delivery_queue
+                      WHERE recording_id = recordings.id AND claim = ?3)
         "
             ),
-            (recording_id, clock.now()),
+            (recording_id, clock.now(), claim),
         )?;
         if moved == 0 {
-            return Ok(None);
+            // Only the worker that consumed the retry can report its refusal. A
+            // failed delete leaves the claim to expire without an audit.
+            let removed = connection.execute(DROP_CLAIMED, (recording_id, claim))?;
+            if removed == 0 {
+                return Ok((None, false));
+            }
+            let expired: bool = connection.query_row(
+                &format!(
+                    "SELECT EXISTS (
+                    SELECT 1 FROM recordings
+                    WHERE id = ?1 AND deleted_by = 'operator' AND error = ?2
+                      AND (state = 'deleted'
+                           OR ({CONSENT_PRESENT}
+                               AND (state = 'cleanup_failed'
+                                    OR (state = 'failed' AND expires_at IS NOT NULL))))
+                )"
+                ),
+                (recording_id, Failure::Drive.as_str()),
+                |row| row.get(0),
+            )?;
+            return Ok((None, expired));
         }
+        Ok((Some(recording_row(connection, recording_id)?), false))
+    })?;
+    if expired {
+        audit(
+            "recording_delivery_reopen_refused",
+            recording_id,
+            &[("reason", Failure::Drive.as_str()), ("by", "operator")],
+        );
+    } else if recording.is_some() {
         audit(
             "recording_delivery_reopened",
             recording_id,
             &[("reason", Failure::Drive.as_str())],
         );
-        recording_row(connection, recording_id).map(Some)
-    })
+    }
+    Ok(recording)
 }
 
 fn recipient_of(accounts: &Accounts, recording_id: &str) -> rusqlite::Result<Option<String>> {
