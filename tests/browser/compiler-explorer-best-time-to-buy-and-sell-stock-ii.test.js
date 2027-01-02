@@ -148,7 +148,7 @@ for (const [name, solve, labels] of [
       valley: (p, l, r) => p < l && p <= r,
       peak: (p, l, r) => p > l && p >= r,
     }),
-    [flatRise],
+    [flatTurns, flatRise],
   ],
   ["sell on the last day only after a rise", flatEnd, [flatEndLabel]],
   ["keep the previous trade's high", staleMax, [lowerPeak]],
