@@ -173,7 +173,10 @@ export function achievementNumbers(text) {
   const rest = withoutCounts
     .replace(/\b(?:1[89]|20)\d0['\u2019]?s\b/giu, "")
     .replace(/\bfrom\s+(?:19|20)\d{2}\s+to\s+(?:19|20)\d{2}\b/giu, stripDate)
-    .replace(/\b(?:in|since|during)\s+(?:19|20)\d{2}\b(?![,.]\d)/giu, stripDate)
+    .replace(
+      /\b(?:in|since|during)\s+(?:19|20)\d{2}\b(?![,.]\d|[+%])/giu,
+      stripDate,
+    )
     .replace(/\bv(?:ersion\s+)?\d+(?:\.\d+)*\b/giu, "");
   return {
     count: withoutCounts !== text,

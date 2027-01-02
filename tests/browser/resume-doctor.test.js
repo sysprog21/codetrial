@@ -56,6 +56,8 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built in 2024 using React and Node", ["no_result"], false],
     ["Written in Rust", ["no_result"], false],
     ["Used to cut latency by 40%", [], false],
+    ["Used in 2000+ schools", [], true],
+    ["Built with React 18 and serves 500 users", [], true],
     ["Used by 500 users at scale", [], true],
   ]) {
     for (const header of ["Sample Cache", "Sample Cache | Storage"]) {

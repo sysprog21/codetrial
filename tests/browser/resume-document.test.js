@@ -809,6 +809,10 @@ test("a quantified project prose line stays in the items", () => {
       : "Sample Cache";
     for (const result of [
       "Used to cut latency by 40%",
+      "Used in 2000+ schools",
+      "Used in 1,500 schools",
+      "Built with React 18 and serves 500 users",
+      "Built with Python 3, serving 500 users",
       "Used by 500 daily users in production",
       "Used by 500 customers",
       "Used by 500 users at scale",

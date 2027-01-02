@@ -400,9 +400,9 @@ const leadingProjectProse =
   /^(?:used|built|written|designed)\s(?:for|in|with|to|by)\s/iu;
 const midlineProjectProse = /\sused\s(?:for|in|with|to|by)\s/u;
 const projectToolVersions =
-  /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:\S+\s[\d.]+(?:,|\sand)\s)*\S+\s[\d.]+(?=\s|$)/u;
+  /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:\S+\s\d{1,2}(?:\.\d+)*(?:,|\sand)\s)*\S+\s\d{1,2}(?:\.\d+)*(?=\s|$)/u;
 const projectYear =
-  /\b(?:(?:in|the|an?|our|spring|summer|fall|autumn|winter)\s(?:19|20)\d{2}\b(?![,.]\d)|for\s(?:19|20)\d{2}(?=\shackathon(?:[.!?]?$|\s(?:at|in)\b)))/giu;
+  /\b(?:(?:in|the|an?|our|spring|summer|fall|autumn|winter)\s(?:19|20)\d{2}\b(?![,.]\d|[+%])|for\s(?:19|20)\d{2}(?=\shackathon(?:[.!?]?$|\s(?:at|in)\b)))/giu;
 const projectFieldSeparator = /\s+(?:\||@|[\u2013\u2014-])\s+/u;
 const quantifiedProjectProse = (text) =>
   text.split(" ").length >= 4 &&
