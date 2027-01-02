@@ -35,6 +35,8 @@ test("project versions keep the missing-result finding and prose can be reviewed
   for (const [detail, expected, uncertain] of [
     ["Built with Python 3", ["no_result"], false],
     ["Built with 100% Rust", ["no_result"], false],
+    ["Built with 90% Python and 10% C++", ["no_result"], false],
+    ["Built with Python 3 and 100% Rust", ["no_result"], false],
     ["Built with 100% Rust and cut latency by 40%", [], false],
     ["Built with React 18", ["no_result"], false],
     ["Written in Rust 1.75", ["no_result"], false],

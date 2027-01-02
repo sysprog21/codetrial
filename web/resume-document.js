@@ -400,9 +400,7 @@ const leadingProjectProse =
   /^(?:used|built|written|designed)\s(?:for|in|with|to|by)\s/iu;
 const midlineProjectProse = /\sused\s(?:for|in|with|to|by)\s/u;
 const projectToolVersions =
-  /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:\S+\s\d{1,2}(?:\.\d+)*(?:,|\sand)\s)*\S+\s\d{1,2}(?:\.\d+)*(?=\s|$)/u;
-const projectToolShare =
-  /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s\d[\d,.]*%\s+\p{Lu}\S*(?=\s|$)/u;
+  /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:(?:\S+\s\d{1,2}(?:\.\d+)*|\d[\d,.]*%\s+\p{Lu}\S*)(?:,|\sand)\s)*(?:\S+\s\d{1,2}(?:\.\d+)*|\d[\d,.]*%\s+\p{Lu}\S*)(?=\s|$)/u;
 const projectYear =
   /\b(?:(?:in|the|an?|our|spring|summer|fall|autumn|winter)\s(?:19|20)\d{2}\b(?![,.]\d|[+%])|for\s(?:19|20)\d{2}(?=\shackathon(?:[.!?]?$|\s(?:at|in)\b)))/giu;
 const projectFieldSeparator = /\s+(?:\||@|[\u2013\u2014-])\s+/u;
@@ -412,10 +410,7 @@ const quantifiedProjectProse = (text) =>
   !projectFieldSeparator.test(text) &&
   (/^[Uu]sed\sby\s\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+\p{Lu}/u.test(text) ||
     /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*(?:%|(?:[kKmMbB]\b)?\+?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b(?!-))\p{Ll})/u.test(
-      text
-        .replace(projectToolVersions, " ")
-        .replace(projectToolShare, " ")
-        .replace(projectYear, " "),
+      text.replace(projectToolVersions, " ").replace(projectYear, " "),
     ));
 
 function projectSubtitle(line, titleSize) {
