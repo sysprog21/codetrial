@@ -10584,6 +10584,34 @@
           ]
         ],
         "expected": 9
+      },
+      {
+        "label": "full last level",
+        "input": [
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ]
+        ],
+        "expected": 7
+      },
+      {
+        "label": "every value zero",
+        "input": [
+          [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "expected": 5
       }
     ],
     "paramNames": [
