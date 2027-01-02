@@ -886,8 +886,14 @@ every commit. A refusal of a message file says how to reopen it with
 in `scripts/git-commit-msg.awk`, one process per message, which is also what
 `scripts/check-commit-log.sh` and the PR sweep's hygiene check ask, with
 `--stored` for a message a commit already holds and `--subject` for a line
-judged by the subject rules alone. The pre-push hook replays the
-same message rules over commits a rebase or an amend rewrote after
+judged by the subject rules alone. `--author` holds a commit's author to the
+names and addresses a credit in the message is held to, and to no GitHub
+`[bot]` account: pre-commit asks it of the identity git is about to write, and
+`check-commit-log.sh` of each stored commit except Dependabot's. It reads the
+author a commit states, so an agent that commits under a person's name passes,
+and like the message rules it leaves merge commits out.
+The pre-push hook replays the
+same message and author rules over commits a rebase or an amend rewrote after
 the fact, and CI runs them over a pull request's own commits. On a topic branch
 small changes get one advisory line when the head has no `/codetrial-review`
 record. A topic branch with any commit at least 200 added plus deleted text

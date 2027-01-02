@@ -1,6 +1,7 @@
 #!/bin/sh
 
-# Validate the commit messages whose object IDs arrive on standard input.
+# Validate the messages and authors of the commits whose object IDs arrive on
+# standard input.
 #
 # The shared body of the pre-push hook and of the pull-request commit-log step
 # in .github/workflows/check.yml, so the rules live in scripts/git-commit-msg.sh
@@ -31,11 +32,27 @@ nl='
 '
 bots=$(printf '%s\n' "$commits" | python3 "$script_dir/hashchain.py" bots) || exit 1
 
+person=""
 while read -r commit; do
     [ -n "$commit" ] || continue
     case "$nl$bots$nl" in *"$nl$commit$nl"*) continue ;; esac
-    message=$(git show -s --format=%B "$commit")
-    printf '%s\n' "$message" | "$message_hook" --stored - && continue
+    shown=$(git show -s --format='%an <%ae>%n%B' "$commit") || exit 1
+    author=${shown%%"$nl"*}
+    message=${shown#"$author"}
+    message=${message#"$nl"}
+    refused=0
+    printf '%s\n' "$message" | "$message_hook" --stored - || refused=1
+
+    # A branch is mostly one person's, who is judged once.
+    if [ "$author" != "$person" ]; then
+        if printf '%s\n' "$author" | "$message_hook" --author -; then
+            person=$author
+        else
+            echo "Then take the commit over: git commit --amend --reset-author for HEAD; for an older one, mark it edit in git rebase -i and amend it there" >&2
+            refused=1
+        fi
+    fi
+    [ "$refused" -eq 1 ] || continue
 
     # Through cat -v: a subject is text on its way to a terminal or a CI log,
     # and an escape sequence in one can rewrite what the reader sees around it.

@@ -291,6 +291,15 @@ alike. It recognizes a tool by the address agents commit with, or by a trailer
 or footer that names the tool itself; a person who shares a tool's first name,
 such as `Claude Shannon`, or works where one is made, is unaffected.
 
+The author of a commit is a real person: the one who decided on the change, can
+explain every line and answers for it after it merges. An agent that commits
+under its own name, such as Claude, Codex, Grok or Antigravity (`agy`), is
+refused at commit, at push and in CI by the same names and addresses, and so is
+any other GitHub `[bot]` account except Dependabot's. Set `user.name` and
+`user.email` to your own and take the commit over with
+`git commit --amend --reset-author`. An amend only rewrites the last commit, so
+mark an older one `edit` in `git rebase -i` and amend when the rebase stops.
+
 An issue a commit finishes is closed with `Close #N` on the last prose line,
 before the generated Change-Id trailer;
 `Closes #N` is accepted and closes it the same way. A `Refs #N` may appear in

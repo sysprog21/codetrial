@@ -16,6 +16,13 @@ set -u
 ROOT=$(git rev-parse --show-toplevel) || exit 1
 cd "$ROOT" || exit 1
 
+# Before anything slower, and for a commit that stages nothing too, such as an
+# amend. Git hands its hooks the author it will write, --author and the amended
+# commit's own included. With no usable identity git refuses the commit itself.
+if author=$(git var GIT_AUTHOR_IDENT 2> /dev/null); then
+    printf '%s\n' "${author% * *}" | "$ROOT/scripts/git-commit-msg.sh" --author - || exit 1
+fi
+
 if git diff --cached --quiet; then
     python3 "$ROOT/scripts/hashchain.py" precommit
     exit $?
