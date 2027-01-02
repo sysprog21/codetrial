@@ -366,7 +366,7 @@ const workRoleWord =
 const workLocation =
   /^[\p{L}][\p{L} .'\u2019-]*(?:, \p{Lu}\p{L}*(?:-\p{L}+)*(?: (?:(?:and|of|de|do|da|del|la) )?\p{Lu}\p{L}*(?:-\p{L}+)*)*)+$/u;
 const internshipLabel =
-  /^(?!.*\b(?:the|a|an|our|my|their|his|her)\s)(?:[\p{L}\d-]+ ){0,3}internship$/iu;
+  /^(?:(?:spring|summer|fall|autumn|winter|(?:19|20)\d{2}|(?:full|part)[- ]time|(?:software |electrical |mechanical |civil )?engineering|computer science|data science|research) ){0,3}internship$/iu;
 
 export const fullTime = /\bfull[- ]time\b/iu;
 export const partTime = /\bpart[- ]time\b/iu;
@@ -380,33 +380,38 @@ const seniorityProse = (text) =>
   /\binternship\b/iu.test(text) || fullTime.test(text) || partTime.test(text);
 
 function workSubtitle(line) {
+  if (
+    internshipLabel.test(line.text) ||
+    /^(?:remote|hybrid|on-?site)$/iu.test(line.text)
+  ) {
+    return !entryFields(line.text, "").organization;
+  }
   const location =
     !/\sat\s/iu.test(line.text) &&
     !/\b(?:inc|llc|ltd|corp|gmbh|plc)\.?(?:,|$)/iu.test(line.text) &&
     !/\bCo\.?(?:,|$)/u.test(line.text) &&
     workLocation.test(line.text);
-  if (
-    ((workRoleWord.test(line.text) || seniorityProse(line.text)) &&
-      !internshipLabel.test(line.text)) ||
-    (entryFields(line.text, "").organization && !location)
-  ) {
-    return false;
-  }
   return (
-    internshipLabel.test(line.text) || /^remote$/iu.test(line.text) || location
+    location && !workRoleWord.test(line.text) && !seniorityProse(line.text)
   );
 }
 
+const projectProseCue =
+  /(?:^(?:[Uu]sed|[Bb]uilt|[Ww]ritten|[Dd]esigned)|\sused)\s(?:for|in|with|to|by)\s/u;
 const projectProse = (text) =>
-  text.split(" ").length >= 5 &&
-  /(?:^(?:[Uu]sed|[Bb]uilt|[Ww]ritten|[Dd]esigned)|\sused)\s(?:for|in|with|to|by)\s/u.test(
-    text,
-  );
+  text.split(" ").length >= 5 && projectProseCue.test(text);
 const quantifiedProjectProse = (text) =>
-  !entryFields(text, "").organization && projectProse(text) && /\d/u.test(text);
+  text.split(" ").length >= 4 &&
+  /\d/u.test(text) &&
+  projectProseCue.test(text) &&
+  !entryFields(text, "").organization;
 
 function projectSubtitle(line, previous) {
-  if (entryFields(line.text, "").organization || /\d/u.test(line.text))
+  if (
+    entryFields(line.text, "").organization ||
+    /\d/u.test(line.text) ||
+    /\s(?:built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(line.text)
+  )
     return false;
   // In a project, a line set smaller than the header above it is a subtitle,
   // unless it carries a figure.
@@ -571,6 +576,11 @@ export function decomposeResume(source) {
       newSection({ kind: "unknown", heading: "" });
     }
     const range = bullet ? "" : resumeDate(text);
+    const projectResult =
+      section.kind === "projects" &&
+      !bullet &&
+      !range &&
+      quantifiedProjectProse(text);
     const item = entry?.items.at(-1);
     // An indented line, or a flush one going on in lower case from an
     // unfinished bullet, continues the last item.
@@ -632,6 +642,7 @@ export function decomposeResume(source) {
       }
       if (
         entry?.date &&
+        !projectResult &&
         (!entry.organization ||
           (end === index + 1 &&
             isMetadataSubtitle(section.kind, line, previous))) &&
@@ -698,11 +709,10 @@ export function decomposeResume(source) {
       ["work", "projects"].includes(section.kind) &&
       !/[.!?]$/u.test(text) &&
       !(
-        section.kind === "projects" &&
+        projectResult &&
         entry?.date &&
         entry.items.length === 0 &&
-        continuesHeader(line, previous) &&
-        quantifiedProjectProse(text)
+        continuesHeader(line, previous)
       ) &&
       (line.large || (lines[index + 1] && isBulletLine(lines[index + 1])))
     ) {

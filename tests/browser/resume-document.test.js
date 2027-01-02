@@ -753,6 +753,8 @@ test("dated work and project entries keep their subtitles", () => {
     ["Experience", "Engineer", "Acme Corp", "Software Engineering Internship"],
     ["Experience", "Engineer", "Acme Corp", "Summer 2025 Internship"],
     ["Experience", "Engineer", "Acme Corp", "Remote"],
+    ["Experience", "Engineer", "Acme Corp", "Hybrid"],
+    ["Experience", "Engineer", "Acme Corp", "On-site"],
   ]) {
     const date = "Sep 2025 - Present";
     const { entries } = decomposeResume([
@@ -801,19 +803,33 @@ test("a sentence under a dated project header stays in the items", () => {
 });
 
 test("a quantified project prose line stays in the items", () => {
-  const { entries } = decomposeResume([
-    at("Projects", 40, 750, 14),
-    at("Sample Cache | Storage", 40, 725),
-    at("Sep 2025 - Present", 430, 725),
-    at("Used by 500 daily users in production", 40, 712),
-    at("\u2022 Refactored the storage engine.", 52, 697),
-  ]).sections[0];
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].organization, "Storage");
-  assert.deepEqual(
-    entries[0].items.map(({ text }) => text),
-    ["Used by 500 daily users in production", "Refactored the storage engine."],
-  );
+  for (const organization of ["Storage", ""]) {
+    const header = organization
+      ? `Sample Cache | ${organization}`
+      : "Sample Cache";
+    for (const result of [
+      "Used by 500 daily users in production",
+      "Used by 500 customers",
+    ]) {
+      const { entries } = decomposeResume([
+        at("Projects", 40, 750, 14),
+        at(header, 40, 725),
+        at("Sep 2025 - Present", 430, 725),
+        at(result, 40, 712),
+        at("\u2022 Refactored the storage engine.", 52, 697),
+      ]).sections[0];
+      assert.equal(entries.length, 1, `${header}: ${result}`);
+      assert.equal(
+        entries[0].organization,
+        organization,
+        `${header}: ${result}`,
+      );
+      assert.deepEqual(
+        entries[0].items.map(({ text }) => text),
+        [result, "Refactored the storage engine."],
+      );
+    }
+  }
   const separated = decomposeResume([
     at("Projects", 40, 750, 14),
     at("Sample Cache | Storage", 40, 725),
@@ -877,8 +893,13 @@ for (const [section, first, organization, cases] of [
     [
       ["Local cache benchmark", 10],
       ["Chat App Built With React Native", 10],
+      ["Chat App Built With React Native", 8],
       ["Discord bot built with Python 3", 10],
+      ["Discord bot built with Python 3", 8],
       ["Discord bot built with Rust", 10],
+      ["Discord bot built with Rust", 8],
+      ["Indexer Written In Rust", 8],
+      ["Dashboard Designed For Desktop", 8],
       ["Cut costs by 40%", 8],
     ],
   ],

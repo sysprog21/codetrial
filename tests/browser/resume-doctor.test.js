@@ -45,6 +45,8 @@ test("seniority excludes a work entry labeled as an internship in its subtitle",
     "Taipei, Taiwan",
     "New York, NY, USA",
     "Remote",
+    "Hybrid",
+    "On-site",
   ]) {
     const result = assess(subtitle);
     assert.equal(result.group, "experienced", subtitle);
@@ -67,6 +69,8 @@ test("seniority excludes a work entry labeled as an internship in its subtitle",
     for (const line of [
       "Ran the internship hiring loop for the platform team",
       "Led the summer internship",
+      "Led summer internship",
+      "Managed summer internship",
     ]) {
       assert.equal(
         assess(line, size).group,
