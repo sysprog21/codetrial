@@ -73,13 +73,17 @@ const PROVIDER_QUOTA_REFRESH: Duration = Duration::from_secs(PROVIDER_QUOTA_TTL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ProviderVerdict {
     Available,
+
+    /// The probe got no answer, or this status, which settles nothing. Still
+    /// admitted: only the operator's log tells it apart from `Available`.
+    Unconfirmed(Option<StatusCode>),
     OutOfMinutes,
     CredentialRefused(StatusCode),
 }
 
 impl ProviderVerdict {
     pub(crate) fn is_available(self) -> bool {
-        self == Self::Available
+        matches!(self, Self::Available | Self::Unconfirmed(_))
     }
 
     /// The API code a caller reports when this verdict is why an interview
@@ -88,7 +92,9 @@ impl ProviderVerdict {
     /// the caller would have gone on reporting a spent quota for it.
     pub(crate) fn code(self) -> &'static str {
         match self {
-            Self::Available | Self::OutOfMinutes => "livekit_quota_exhausted",
+            Self::Available | Self::Unconfirmed(_) | Self::OutOfMinutes => {
+                "livekit_quota_exhausted"
+            }
             Self::CredentialRefused(_) => "livekit_provider_credential_refused",
         }
     }
@@ -101,6 +107,10 @@ impl ProviderVerdict {
     pub(crate) fn description(self) -> String {
         match self {
             Self::Available => "available".to_string(),
+            Self::Unconfirmed(None) => "no answer".to_string(),
+            Self::Unconfirmed(Some(status)) => {
+                format!("unexpected answer ({})", status.as_u16())
+            }
             Self::OutOfMinutes => "out of connection minutes".to_string(),
             Self::CredentialRefused(status) => {
                 format!("credential refused ({})", status.as_u16())
@@ -189,11 +199,12 @@ impl ProviderQuota {
 /// connections rather than on the Twirp surface.
 ///
 /// A 401 or 403 takes a project out as well: the credential cannot mint a room
-/// token either. Other probe failures say nothing about availability, so a
-/// brief network outage does not refuse an interview that could still work.
+/// token either. Other probe failures say nothing about availability, so they
+/// are `Unconfirmed`: a brief network outage does not refuse an interview that
+/// could still work.
 async fn probe_verdict(provider: &Provider) -> ProviderVerdict {
     let Some(origin) = super::policy::livekit_http_origin(&provider.url) else {
-        return ProviderVerdict::Available;
+        return ProviderVerdict::Unconfirmed(None);
     };
     let Ok(token) = livekit_token(LivekitTokenInput {
         api_key: &provider.api_key,
@@ -205,9 +216,9 @@ async fn probe_verdict(provider: &Provider) -> ProviderVerdict {
         now_seconds: crate::current_epoch_seconds(),
         agent: false,
     }) else {
-        return ProviderVerdict::Available;
+        return ProviderVerdict::Unconfirmed(None);
     };
-    let response = crate::http_client()
+    let response = crate::no_redirect_http_client()
         .get(format!("{origin}/rtc/validate"))
         .bearer_auth(token)
         .timeout(PROVIDER_QUOTA_PROBE_TIMEOUT)
@@ -218,7 +229,8 @@ async fn probe_verdict(provider: &Provider) -> ProviderVerdict {
         Ok(status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)) => {
             ProviderVerdict::CredentialRefused(status)
         }
-        _ => ProviderVerdict::Available,
+        Ok(status) if status.is_success() => ProviderVerdict::Available,
+        other => ProviderVerdict::Unconfirmed(other.ok()),
     }
 }
 
@@ -360,24 +372,55 @@ pub(crate) fn unavailable_projects(verdicts: &[(String, ProviderVerdict)]) -> Ve
         .collect()
 }
 
+/// The projects whose last probe settled nothing, which are still admitted.
+fn unconfirmed_projects(verdicts: &[(String, ProviderVerdict)]) -> Vec<String> {
+    verdicts
+        .iter()
+        .filter(|(_, verdict)| matches!(verdict, ProviderVerdict::Unconfirmed(_)))
+        .map(|(id, verdict)| format!("{id}: {}", verdict.description()))
+        .collect()
+}
+
+/// Names the setting to check, because the next sign of a wrong `LIVEKIT_URL`
+/// is an interview that fails to connect.
+fn unconfirmed_note(unconfirmed: &[String]) -> String {
+    format!(
+        "could not confirm {}; interviews will still be tried, \
+         so check LIVEKIT_URL and the network if they fail",
+        unconfirmed.join(", ")
+    )
+}
+
+fn with_unconfirmed(line: String, unconfirmed: &[String]) -> String {
+    if unconfirmed.is_empty() {
+        return line;
+    }
+    format!("{line}; {}", unconfirmed_note(unconfirmed))
+}
+
 /// What the startup probe says it found.
 ///
-/// A string rather than an `eprintln!` in three arms, because the arms are the
+/// A string rather than an `eprintln!` in each arm, because the arms are the
 /// part worth checking and a branch that only prints is a branch no test can
 /// reach. The caller prints it.
 fn pool_health_line(verdicts: &[(String, ProviderVerdict)], total: usize) -> String {
     let unavailable = unavailable_projects(verdicts);
-    match unavailable.len() {
-        0 => format!("livekit quota: all {total} project(s) can take connections"),
-        count if count == total => format!(
+    let unconfirmed = unconfirmed_projects(verdicts);
+    match (unavailable.len(), unconfirmed.len()) {
+        (0, 0) => format!("livekit quota: all {total} project(s) can take connections"),
+        (0, _) => format!("livekit quota: {}", unconfirmed_note(&unconfirmed)),
+        (count, _) if count == total => format!(
             "livekit quota: every project is unavailable ({}); interviews will be refused until one recovers",
             unavailable.join(", ")
         ),
-        _ => format!(
-            "livekit quota: {} of {total} project(s) available; unavailable: {}",
-            total - unavailable.len(),
-            unavailable.join(", ")
-        ),
+        (count, unanswered) => {
+            let line = format!(
+                "livekit quota: {} of {total} project(s) available; unavailable: {}",
+                total - count - unanswered,
+                unavailable.join(", ")
+            );
+            with_unconfirmed(line, &unconfirmed)
+        }
     }
 }
 
@@ -385,20 +428,26 @@ fn pool_health_line(verdicts: &[(String, ProviderVerdict)], total: usize) -> Str
 ///
 /// Only the change is worth printing. Repeating the same verdict every thirty
 /// seconds is how a log stops being read, and the startup line already said
-/// what the steady state is.
+/// what the steady state is. A project that was admitted and now goes
+/// unconfirmed is no change either: it is still tried, and a line for every
+/// network blip would bury the ones that matter.
 fn quota_change_line(
     previous: &[(String, ProviderVerdict)],
     current: &[(String, ProviderVerdict)],
 ) -> Option<String> {
-    if previous == current {
-        return None;
-    }
     let unavailable = unavailable_projects(current);
-    Some(if unavailable.is_empty() {
-        "livekit quota: every project can take connections again".to_string()
-    } else {
-        format!("livekit quota: now unavailable: {}", unavailable.join(", "))
-    })
+    let unconfirmed = unconfirmed_projects(current);
+    let moved = unavailable != unavailable_projects(previous);
+    if !unavailable.is_empty() {
+        let line = format!("livekit quota: now unavailable: {}", unavailable.join(", "));
+        return moved.then(|| with_unconfirmed(line, &unconfirmed));
+    }
+    if !unconfirmed.is_empty() {
+        let line = "livekit quota: none now unavailable".to_string();
+        return moved.then(|| with_unconfirmed(line, &unconfirmed));
+    }
+    (moved || !unconfirmed_projects(previous).is_empty())
+        .then(|| "livekit quota: every project can take connections now".to_string())
 }
 
 /// Probes the pool once and says what it found.
