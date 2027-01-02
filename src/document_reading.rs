@@ -150,16 +150,19 @@ impl Reading {
         }
         let mut reasons = vec!["no_result"];
         reasons.extend(WORDING_REASONS);
+
+        // Array length bounds live in validate_doctor; Gemini rejects them in
+        // the nested doctor schema as producing too many constraint states.
         object_schema(json!({
-            "findings": {"type":"array","maxItems":MAX_ITEMS,"items":object_schema(json!({
+            "findings": {"type":"array","items":object_schema(json!({
                 "rule": {"type":"string","enum":["achievement","wording"]},
                 "tier": {"type":"string","enum":["error"]},
                 "reason": {"type":"string","enum":reasons},
-                "itemIds": {"type":"array","minItems":1,"maxItems":1,"items":id},
+                "itemIds": {"type":"array","items":id},
                 "wordIndex": {"type":["integer","null"],"minimum":0}
             }))},
-            "quantifiedIds": {"type":"array","maxItems":MAX_ITEMS,"items":id},
-            "classifications": {"type":"array","maxItems":MAX_ITEMS,"items":object_schema(json!({
+            "quantifiedIds": {"type":"array","items":id},
+            "classifications": {"type":"array","items":object_schema(json!({
                 "id":id,
                 "kind":{"type":"string","enum":CLASSIFIED_KINDS}
             }))}
