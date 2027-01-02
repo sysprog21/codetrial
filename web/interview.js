@@ -1113,6 +1113,7 @@ async function init() {
               );
           },
           record: (ops) => {
+            retireUndoHints();
             for (const batch of boardOpBatches(ops))
               recordReplay("board", { ops: batch, surface: "example" });
           },
@@ -1373,6 +1374,18 @@ function quietFormatStatus() {
   if (!nodes.formatStatus.textContent) return;
   nodes.formatStatus.classList.add("held");
   nodes.formatStatus.textContent = "";
+}
+
+// For an edit to the code or the example drawing. A failure still says where
+// to look while the candidate fixes the code. The other results describe the
+// buffer as it was, and after typing or a stroke one undo no longer takes a
+// restore or format back, so they go. The hint changes, not the undo: a format
+// is one step in editorHistory like any other edit, and Ctrl+Z takes back one
+// step, so what came after it is undone first.
+function retireUndoHints() {
+  clearRestoreStatus();
+  if (!nodes.formatStatus.textContent.startsWith("Formatting failed"))
+    quietFormatStatus();
 }
 
 // Written a frame after the clear, as announceRestore is, so the same message
@@ -1779,14 +1792,7 @@ function bindEvents() {
   // so this sees every change to the buffer, an undo among them.
   nodes.editor.addEventListener("input", () => {
     editorEdits += 1;
-    clearRestoreStatus();
-    // A failure still says where to look while the candidate fixes the code.
-    // The other results describe the buffer as it was, and after typing one
-    // undo no longer takes the format back, so they go. The hint changes, not
-    // the undo: a format is one step in editorHistory like any other edit, and
-    // Ctrl+Z takes back one step, so typing after it is undone first.
-    if (!nodes.formatStatus.textContent.startsWith("Formatting failed"))
-      quietFormatStatus();
+    retireUndoHints();
   });
 }
 

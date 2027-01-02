@@ -11,6 +11,7 @@ import {
   createPointerGate,
 } from "./whiteboard.js";
 import { mountBoardText } from "./board-text.js";
+import { shortcutKey } from "./editor.js";
 import { within } from "./request.js";
 
 const TOOL_ICONS = {
@@ -97,6 +98,7 @@ export function mountExampleBoard(
   let stopped = false;
   let edited = false;
   let previewShared = false;
+  let undoesDrawing = false;
   let lastActivity = -Infinity;
 
   function noteActivity() {
@@ -177,6 +179,7 @@ export function mountExampleBoard(
     if (!ops.length) return;
     previewShared = false;
     edited = true;
+    undoesDrawing = true;
     noteActivity();
     record?.(ops);
     dirty = true;
@@ -240,13 +243,62 @@ export function mountExampleBoard(
     root.querySelector("[data-colors]").append(button);
   }
   paintToolState();
+  const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+  function edit(action) {
+    if (!locked() && !drag && model[action]()) changed();
+  }
   for (const action of ["undo", "clear"]) {
     const button = root.querySelector(`[data-action=${action}]`);
     setToolIcon(button, action);
-    button.addEventListener("click", () => {
-      if (!locked() && !drag && model[action]()) changed();
-    });
+    button.addEventListener("click", () => edit(action));
+    if (action === "clear") continue;
+    button.title = mac ? "Undo (Cmd+Z)" : "Undo (Ctrl+Z)";
+    button.setAttribute("aria-keyshortcuts", mac ? "Meta+Z" : "Control+Z");
   }
+  // A stroke leaves focus in the code editor so typing can go on, which makes
+  // focus the wrong guide to what the undo chord means. From a finished edit it
+  // belongs to the drawing until a text field elsewhere takes input, a press or
+  // focus. A press on a button or checkbox edits no text. Focus from nowhere
+  // does not count, since the window coming back reports just that; the price
+  // is a Tab from the page body, which leaves the chord with the drawing.
+  const text = "textarea, input:not([type=checkbox], [type=range])";
+  for (const type of ["input", "pointerdown", "focusin"])
+    document.addEventListener(
+      type,
+      ({ target, relatedTarget }) => {
+        if (!target.matches?.(text) || root.contains(target)) return;
+        if (type !== "focusin" || relatedTarget) undoesDrawing = false;
+      },
+      true,
+    );
+  // Captured, because the editor's own handler would otherwise undo the code
+  // first. The chord is taken even with nothing left to undo, mid-stroke or
+  // held down: falling through would change code the candidate is not looking
+  // at. A text draft and a dialog keep their own undo.
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (
+        !root.open ||
+        !(undoesDrawing || drag) ||
+        locked() ||
+        shortcutKey(event) !== "z" ||
+        event.metaKey !== mac ||
+        event.ctrlKey === mac ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        root.closest("[inert]") ||
+        event.target.closest?.(".board-text-draft, dialog")
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) edit("undo");
+    },
+    true,
+  );
 
   function boundedPoint(event) {
     const point = boardPoint(canvas, event);
