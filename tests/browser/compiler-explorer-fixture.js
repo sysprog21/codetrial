@@ -158,6 +158,14 @@ export const mismatches = (a, b) =>
 /// Whether two equal-length names or gene sequences differ in exactly one place.
 export const oneEditApart = (a, b) => mismatches(a, b) === 1;
 
+/// The row-major key that gives each cell of a grid its own number.
+export const cellKey = (r, c, rows, cols) => r * cols + c;
+/// A wrong row-major key: its stride is the row count, so cells can share it.
+export const rowCountKey = (r, c, rows) => r * rows + c;
+/// Whether a cell lies on the outer edge of a grid.
+export const onEdge = (r, c, rows, cols) =>
+  r === 0 || c === 0 || r === rows - 1 || c === cols - 1;
+
 /// The four moves to a neighbouring tile of a grid, as [row, column] offsets,
 /// and the four diagonal ones, for the grid judges' searches.
 export const sides = [
