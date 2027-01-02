@@ -71,6 +71,213 @@
         -5
       ],
       "expected": true
+    },
+    {
+      "label": "right child only",
+      "input": [
+        [
+          1,
+          null,
+          2
+        ],
+        1
+      ],
+      "expected": false
+    },
+    {
+      "label": "negative after overshoot",
+      "input": [
+        [
+          5,
+          1,
+          -3
+        ],
+        2
+      ],
+      "expected": true
+    },
+    {
+      "label": "zero-valued rooms",
+      "input": [
+        [
+          0,
+          0,
+          2
+        ],
+        0
+      ],
+      "expected": true
+    },
+    {
+      "label": "single room",
+      "input": [
+        [
+          7
+        ],
+        7
+      ],
+      "expected": true
+    },
+    {
+      "label": "single room off target",
+      "input": [
+        [
+          7
+        ],
+        0
+      ],
+      "expected": false
+    },
+    {
+      "label": "two shallow routes after a longer dead end",
+      "input": [
+        [
+          -5,
+          2,
+          2,
+          4,
+          null,
+          1,
+          1,
+          9
+        ],
+        -2
+      ],
+      "expected": true
+    },
+    {
+      "label": "cheaper exit is a dead end",
+      "input": [
+        [
+          1,
+          2,
+          3
+        ],
+        4
+      ],
+      "expected": true
+    },
+    {
+      "label": "route starts at the entrance",
+      "input": [
+        [
+          1,
+          2
+        ],
+        2
+      ],
+      "expected": false
+    },
+    {
+      "label": "target reached before the exit",
+      "input": [
+        [
+          1,
+          2,
+          null,
+          3
+        ],
+        3
+      ],
+      "expected": false
+    },
+    {
+      "label": "overshoot below the entrance",
+      "input": [
+        [
+          1,
+          4,
+          null,
+          -3
+        ],
+        2
+      ],
+      "expected": true
+    },
+    {
+      "label": "target at a fork between route sums",
+      "input": [
+        [
+          1,
+          4,
+          2,
+          1,
+          3
+        ],
+        5
+      ],
+      "expected": false
+    },
+    {
+      "label": "positive entrance with a negative target",
+      "input": [
+        [
+          1,
+          -3
+        ],
+        -2
+      ],
+      "expected": true
+    },
+    {
+      "label": "negative entrance with a positive target",
+      "input": [
+        [
+          -1,
+          3
+        ],
+        2
+      ],
+      "expected": true
+    },
+    {
+      "label": "negative target opposite a route sum",
+      "input": [
+        [
+          0,
+          2,
+          -1
+        ],
+        -2
+      ],
+      "expected": false
+    },
+    {
+      "label": "zero child hides a longer route",
+      "input": [
+        [
+          1,
+          0,
+          null,
+          5
+        ],
+        1
+      ],
+      "expected": false
+    },
+    {
+      "label": "zero room before a nonzero exit",
+      "input": [
+        [
+          1,
+          0,
+          null,
+          2
+        ],
+        3
+      ],
+      "expected": true
+    },
+    {
+      "label": "nonzero rooms cancel at the exit",
+      "input": [
+        [
+          1,
+          -1
+        ],
+        0
+      ],
+      "expected": true
     }
   ],
   "paramNames": [
