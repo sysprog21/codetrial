@@ -217,6 +217,11 @@ pub(super) fn bank(problem: &Value, judge: &Value, variant: &Value) -> Result<()
         .get("paramNames")
         .and_then(Value::as_array)
         .map(Vec::len);
+    if let (Some(names), Some(types)) = (arity, judge["paramTypes"].as_array())
+        && types.len() > names
+    {
+        return Err(invalid("more parameter types than names"));
+    }
 
     // `outputParam` is left to the compiled-language check, which already
     // bounds it where a typed harness needs it.

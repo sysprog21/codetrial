@@ -1,12 +1,6 @@
 def merge(intervals):
-    if type(intervals) is not list:
-        raise ValueError("invalid input type")
     if not 1 <= len(intervals) <= 10**4 or any(
-        type(pair) is not list
-        or len(pair) != 2
-        or any(type(x) is not int for x in pair)
-        or not 0 <= pair[0] <= pair[1] <= 10**4
-        for pair in intervals
+        len(pair) != 2 or not 0 <= pair[0] <= pair[1] <= 10**4 for pair in intervals
     ):
         raise ValueError(f"outside the stated bounds: {intervals}")
     merged = []

@@ -1,8 +1,6 @@
 def maxSubarraySumCircular(nums):
-    if type(nums) is not list:
-        raise ValueError("invalid input type")
     if not 1 <= len(nums) <= 3 * 10**4 or any(
-        type(x) is not int or not -(3 * 10**4) <= x <= 3 * 10**4 for x in nums
+        not -(3 * 10**4) <= x <= 3 * 10**4 for x in nums
     ):
         raise ValueError(f"outside the stated bounds: {nums}")
     max_current = min_current = max_best = min_best = nums[0]

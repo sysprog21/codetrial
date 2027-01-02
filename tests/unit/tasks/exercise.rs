@@ -565,6 +565,10 @@ fn each_bank_rule_refuses_on_its_own() {
         function(&|row| row["judge"]["paramTypes"] = json!([null])),
         text
     );
+    assert_eq!(
+        function(&|row| row["judge"]["paramTypes"] = json!(["string", "integer"])),
+        Some("more parameter types than names".to_owned())
+    );
 
     assert_eq!(
         function(&|row| row["variant"]["className"] = json!("Audit")),

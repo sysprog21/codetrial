@@ -2,7 +2,9 @@ import importlib.util
 import io
 import json
 import re
+import signal
 import tempfile
+import threading
 import unittest
 from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
@@ -18,7 +20,7 @@ assert SPEC.loader
 SPEC.loader.exec_module(GEN)
 
 from problem_bank.bank import validated_problem_data  # noqa: E402
-from problem_bank.references import case_arguments  # noqa: E402
+from problem_bank.references import case_arguments, element_type  # noqa: E402
 from problem_bank.rules import has_boundary_case  # noqa: E402
 
 CARDS_SPEC = importlib.util.spec_from_file_location(
@@ -2047,6 +2049,32 @@ class ReferenceTests(unittest.TestCase):
         judges = {"sum": self.judge([[[[1, 2]], 3], [[[]], 0]])}
         self.check(judges, {"sum": "def solve(nums):\n    return sum(nums)\n"})
 
+    def test_a_non_integer_value_fails_before_the_reference_runs(self):
+        refuses = {"sum": "def solve(*args):\n    raise AssertionError('called')\n"}
+        edges = self.judge([[[[-(2**31), 2**31 - 1]], -1]], paramTypes=["integer[]"])
+        self.check({"sum": edges}, {"sum": "def solve(nums):\n    return sum(nums)\n"})
+        whole = "not a 32-bit whole number"
+        for names, types, args, message in [
+            (["n"], ["integer[]"], [[1, True]], f"n[1] is True, {whole}"),
+            (["n"], ["integer[]"], [[1.5]], f"n[0] is 1.5, {whole}"),
+            (["n"], ["integer[]"], [[2**31]], f"n[0] is 2147483648, {whole}"),
+            (["n"], ["integer[]"], [[-(2**31) - 1]], f"n[0] is -2147483649, {whole}"),
+            (["n"], ["integer[][]"], [[[1], [2, False]]], f"n[1][1] is False, {whole}"),
+            (["n"], ["list<list<integer>>"], [[[0.5]]], f"n[0][0] is 0.5, {whole}"),
+            (["n"], ["list<integer>"], [[1, False]], f"n[1] is False, {whole}"),
+            (["n"], ["integer[][][]"], [[[[True]]]], f"n[0][0][0] is True, {whole}"),
+            (["n"], ["list<integer[]>"], [[[1, True]]], f"n[0][1] is True, {whole}"),
+            (["n"], ["integer[][]"], [[[1], 2]], "n[1] is 2, not a list"),
+            (["n"], ["integer"], [1, True], "1 paramTypes for 2 arguments"),
+            (["n"], ["integer"] * 2, [1, True], "2 paramTypes for 1 paramNames"),
+            (["s", "n"], ["string", "integer"], ["", True], f"n is True, {whole}"),
+        ]:
+            with self.subTest(types=types, args=args):
+                judge = self.judge([[args, 0]], paramNames=names, paramTypes=types)
+                refusal = f"^sum: case 1 raises ValueError: {re.escape(message)}$"
+                with self.assertRaisesRegex(RuntimeError, refusal):
+                    self.check({"sum": judge}, refuses)
+
     def test_a_wrong_expected_value_names_the_judge_and_case(self):
         judges = {"sum": self.judge([[[[1, 2]], 3], [[[2, 2]], 5]])}
         with self.assertRaisesRegex(
@@ -2189,9 +2217,33 @@ class ReferenceTests(unittest.TestCase):
 
             yield check
 
+    COURSE_PAIRS = [[b, a] for b in range(101) for a in range(b)]
+
+    @staticmethod
+    @contextmanager
+    def _time_limit(seconds):
+        # A guard that lets an endless loop through would stall the suite.
+        # Windows has no SIGALRM, and only the main thread may set a handler.
+        main = threading.current_thread() is threading.main_thread()
+        if not main or not hasattr(signal, "SIGALRM"):
+            yield
+            return
+
+        def expire(signum, frame):
+            raise TimeoutError(f"no answer within {seconds} s")
+
+        previous = signal.signal(signal.SIGALRM, expire)
+        signal.alarm(seconds)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
     def _reference_refusal(self, check, judge_id, args):
         try:
-            check(args, None)
+            with self._time_limit(1):
+                check(args, None)
         except RuntimeError as error:
             prefix = f"{judge_id}: case 1 "
             message = str(error)
@@ -2208,6 +2260,31 @@ class ReferenceTests(unittest.TestCase):
     def test_references_refuse_out_of_contract_inputs(self):
         source = GEN.read_json(GEN.JUDGE_SOURCE)
         refused = [
+            ("best-time-to-buy-and-sell-stock-iv", [-1, [1, 2]]),
+            ("best-time-to-buy-and-sell-stock-iv", [101, [1, 2]]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, []]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, [0] * 1001]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, [-1, 2]]),
+            ("best-time-to-buy-and-sell-stock-iv", [2, [0, 1001]]),
+            ("bitwise-and-of-numbers-range", [-1, 0]),
+            ("bitwise-and-of-numbers-range", [3, 1]),
+            ("climbing-stairs", [0]),
+            ("climbing-stairs", [46]),
+            ("coin-change", [[1], -1]),
+            ("coin-change", [[1], 10**4 + 1]),
+            ("coin-change", [[], 1]),
+            ("coin-change", [[1] * 13, 1]),
+            ("coin-change", [[0], 1]),
+            ("course-schedule", [0, []]),
+            ("course-schedule", [2001, []]),
+            ("course-schedule", [2, [[1, -1]]]),
+            ("course-schedule", [2, [[1, 2]]]),
+            ("course-schedule", [2, [[-1, 0]]]),
+            ("course-schedule", [2, [[2, 0]]]),
+            ("course-schedule", [2, [[1, 0], [1, 0]]]),
+            ("course-schedule", [101, self.COURSE_PAIRS[:5001]]),
+            ("factorial-trailing-zeroes", [-1]),
+            ("factorial-trailing-zeroes", [10**4 + 1]),
             ("h-index", [[]]),
             ("house-robber", [123]),
             ("house-robber", [None]),
@@ -2239,6 +2316,13 @@ class ReferenceTests(unittest.TestCase):
             ("maximal-square", [[["1", "1"], ["1"]]]),
             ("merge-intervals", [[[1]]]),
             ("merge-intervals", [[[3, 1]]]),
+            ("minimum-number-of-arrows-to-burst-balloons", [[[1, 1]]]),
+            ("number-of-1-bits", [0]),
+            ("summary-ranges", ["7"]),
+            ("zigzag-conversion", ["AB", 0]),
+            ("zigzag-conversion", ["AB", 1001]),
+            ("zigzag-conversion", ["", 2]),
+            ("zigzag-conversion", ["A" * 1001, 2]),
         ]
         for judge_id, args in refused:
             with self.subTest(judge_id=judge_id, args=args):
@@ -2248,143 +2332,56 @@ class ReferenceTests(unittest.TestCase):
                         "ValueError",
                     )
 
-    @staticmethod
-    def _integer_variants(args):
-        def variants(value):
-            if type(value) is int:
-                yield (), "boolean", bool(value)
-                yield (), "fractional", value + 0.5
-                yield (), "above 32 bits", 2**31
-                yield (), "below 32 bits", -(2**31) - 1
-            elif type(value) is list:
-                for index, item in enumerate(value):
-                    for position, kind, replacement in variants(item):
-                        mutated = value.copy()
-                        mutated[index] = replacement
-                        yield (index, *position), kind, mutated
-
-        yield from variants(case_arguments(args))
-
-    def test_integer_mutations_use_runner_conversion(self):
-        expected = [
-            ((0,), "boolean", [True]),
-            ((0,), "fractional", [5.5]),
-            ((0,), "above 32 bits", [2**31]),
-            ((0,), "below 32 bits", [-(2**31) - 1]),
-        ]
-
-        for value in (5, 5.0):
-            with self.subTest(value=value):
-                self.assertEqual(
-                    json.dumps(list(self._integer_variants([value]))),
-                    json.dumps(expected),
-                )
-
-        nested = list(self._integer_variants([[5, 5]]))
-        self.assertEqual(len(nested), 8)
-
-        self.assertEqual(
-            json.dumps(list(self._integer_variants([[5.0, 5.0]]))),
-            json.dumps(nested),
-        )
-
-    def test_references_refuse_non_integer_and_out_of_range_values(self):
+    def test_references_answer_at_their_bounds(self):
         source = GEN.read_json(GEN.JUDGE_SOURCE)
-
-        # Older references awaiting stricter validation in #1020.
-        legacy_integer_judges = {
-            "best-time-to-buy-and-sell-stock",
-            "best-time-to-buy-and-sell-stock-ii",
-            "best-time-to-buy-and-sell-stock-iv",
-            "bitwise-and-of-numbers-range",
-            "candy",
-            "climbing-stairs",
-            "coin-change",
-            "container-with-most-water",
-            "contains-duplicate-ii",
-            "course-schedule",
-            "factorial-trailing-zeroes",
-            "find-first-and-last-position-of-element-in-sorted-array",
-            "find-minimum-in-rotated-sorted-array",
-            "find-peak-element",
-            "game-of-life",
-            "gas-station",
-            "happy-number",
-            "merge-sorted-array",
-            "minimum-number-of-arrows-to-burst-balloons",
-            "minimum-path-sum",
-            "minimum-size-subarray-sum",
-            "n-queens-ii",
-            "number-of-1-bits",
-            "palindrome-number",
-            "product-of-array-except-self",
-            "remove-duplicates-from-sorted-array",
-            "remove-duplicates-from-sorted-array-ii",
-            "reverse-bits",
-            "rotate-array",
-            "rotate-image",
-            "search-a-2d-matrix",
-            "search-in-rotated-sorted-array",
-            "search-insert-position",
-            "set-matrix-zeroes",
-            "single-number",
-            "single-number-ii",
-            "snakes-and-ladders",
-            "sqrtx",
-            "summary-ranges",
-            "text-justification",
-            "trapping-rain-water",
-            "triangle",
-            "two-sum-ii-input-array-is-sorted",
-            "unique-paths-ii",
-            "zigzag-conversion",
-        }
-
-        directory = GEN.ROOT / "problem-bank" / "references"
-        integer_judges = {
-            path.stem
-            for path in directory.glob("*.py")
-            if any(
-                "integer" in param_type
-                for param_type in source[path.stem].get("paramTypes", [])
-            )
-        }
-        self.assertLessEqual(
-            legacy_integer_judges,
-            integer_judges,
-            "legacy exemptions must name existing integer references",
-        )
-
-        def mutations(judge_id):
-            for number, case in enumerate(source[judge_id]["cases"], start=1):
-                for position, kind, args in self._integer_variants(case["input"]):
-                    yield number, position, kind, args
-
-        for judge_id in sorted(integer_judges - legacy_integer_judges):
-            with self._reference_checker(source, judge_id) as check:
-                for number, position, kind, args in mutations(judge_id):
-                    with self.subTest(
-                        judge_id=judge_id,
-                        case=number,
-                        position=position,
-                        variant=kind,
-                    ):
-                        self.assertEqual(
-                            self._reference_refusal(check, judge_id, args),
-                            "ValueError",
-                        )
-
-        for judge_id in sorted(legacy_integer_judges):
-            with self.subTest(judge_id=judge_id):
+        at_bound = [
+            ("climbing-stairs", [45], 1836311903),
+            ("coin-change", [[1], 10**4], 10**4),
+            ("coin-change", [list(range(1, 13)), 10**4], 834),
+            ("best-time-to-buy-and-sell-stock-iv", [100, [0, 1000] * 500], 100000),
+            ("best-time-to-buy-and-sell-stock-iv", [1, [0]], 0),
+            ("course-schedule", [2000, []], True),
+            ("course-schedule", [101, self.COURSE_PAIRS[:5000]], True),
+            ("zigzag-conversion", ["AB", 1000], "AB"),
+            ("zigzag-conversion", ["A" * 1000, 2], "A" * 1000),
+        ]
+        for judge_id, args, expected in at_bound:
+            with self.subTest(judge_id=judge_id, args=args):
                 with self._reference_checker(source, judge_id) as check:
-                    self.assertFalse(
-                        all(
-                            self._reference_refusal(check, judge_id, args)
-                            == "ValueError"
-                            for _, _, _, args in mutations(judge_id)
-                        ),
-                        f"{judge_id}: remove the unnecessary legacy exemption",
-                    )
+                    check(args, expected)
+
+    def test_every_whole_number_argument_is_declared_an_integer(self):
+        # run_cases refuses a bad value only under an integer parameter type,
+        # so a whole number passed under any other type would reach the
+        # reference unchecked. Doubles are left out: whole numbers are valid there.
+        # Node types are left out on purpose: no reference takes one yet, and a
+        # tree's null entries need a check of their own (#1291).
+        exempt = {"double", "ListNode", "TreeNode", "Node"}
+        source = GEN.read_json(GEN.JUDGE_SOURCE)
+        directory = GEN.ROOT / "problem-bank" / "references"
+
+        def whole_numbers(value):
+            if type(value) is list:
+                return sum(map(whole_numbers, value))
+            return int(type(value) is int)
+
+        checked = 0
+        for path in sorted(directory.glob("*.py")):
+            judge = source[path.stem]
+            if judge["kind"] == "class":
+                continue
+            names, types = judge["paramNames"], judge["paramTypes"]
+            for number, case in enumerate(judge["cases"], start=1):
+                args = case_arguments(case["input"])
+                for name, type_name, value in zip(names, types, args):
+                    count = whole_numbers(value)
+                    base, _ = element_type(type_name)
+                    if base == "integer":
+                        checked += count
+                    elif base not in exempt:
+                        with self.subTest(judge_id=path.stem, case=number, name=name):
+                            self.assertEqual(count, 0, type_name)
+        self.assertTrue(checked)
 
     def counter(self, cases, **extra):
         return {

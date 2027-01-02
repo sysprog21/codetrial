@@ -121,6 +121,12 @@ class TaskPackageTests(unittest.TestCase):
             # Renamed as the variant poses it, never the published name.
             self.assertIn("delimitersNestCleanly", starter)
 
+    def test_a_browser_only_task_may_leave_its_parameter_types_short(self):
+        value = package()
+        value["judges"]["delimiter-closer"]["paramTypes"] = []
+        value["sidecars"]["delimiter-closer"]["languages"] = ["python", "javascript"]
+        validate_package(value)
+
     def test_a_task_names_its_languages_and_each_attempt_sees_its_own(self):
         value = package()
         problem = value["problems"][0]

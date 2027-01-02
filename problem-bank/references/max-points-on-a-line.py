@@ -3,16 +3,9 @@ from math import gcd
 
 
 def maxPoints(points):
-    if type(points) is not list:
-        raise ValueError("invalid input type")
-    if not 1 <= len(points) <= 300 or any(
-        type(point) is not list or len(point) != 2 for point in points
-    ):
+    if not 1 <= len(points) <= 300 or any(len(point) != 2 for point in points):
         raise ValueError(f"outside 1 to 300 points of [x, y]: {points}")
-    if any(
-        type(v) is not int or not -(10**4) <= v <= 10**4
-        for point in points for v in point
-    ):
+    if any(not -(10**4) <= v <= 10**4 for point in points for v in point):
         raise ValueError(f"invalid coordinate: {points}")
     if len({tuple(point) for point in points}) != len(points):
         raise ValueError(f"duplicate point, outside the stated contract: {points}")

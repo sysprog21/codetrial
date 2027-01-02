@@ -2,14 +2,12 @@ import heapq
 
 
 def findMaximizedCapital(k, w, profits, capital):
-    if type(profits) is not list or type(capital) is not list:
-        raise ValueError("invalid input type")
     if (
-        type(k) is not int or not 1 <= k <= 10**5
-        or type(w) is not int or not 0 <= w <= 10**9
+        not 1 <= k <= 10**5
+        or not 0 <= w <= 10**9
         or not 1 <= len(profits) == len(capital) <= 10**5
-        or any(type(p) is not int or not 0 <= p <= 10**4 for p in profits)
-        or any(type(c) is not int or not 0 <= c <= 10**9 for c in capital)
+        or any(not 0 <= p <= 10**4 for p in profits)
+        or any(not 0 <= c <= 10**9 for c in capital)
     ):
         raise ValueError(f"outside the stated bounds: {k}, {w}, {profits}, {capital}")
     projects = sorted(zip(capital, profits))
