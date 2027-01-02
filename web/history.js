@@ -17,9 +17,8 @@ const REVIEW_HISTORY_BYTES = 164 * 1024;
 // REQUEST_TIMEOUT_MS turns both into the failure they already know how to report.
 
 /// The store a caller passed, or this device's, and a throw where neither can be
-/// reached. `storageArea` answers null there, and `storedList` reads a null store
-/// as "no list stored", so carrying it on would let `deleteReport` claim a removal
-/// it never ran. The throw reaches each caller's catch, as the bare global's did.
+/// reached. A caller such as `deleteReport` must report that failure even
+/// when the account copy was removed.
 function deviceStorage(storage) {
   const store = storage || storageArea("localStorage");
   if (!store) throw new Error("local storage is unavailable");
@@ -32,21 +31,19 @@ function deviceStorage(storage) {
 /// already answered with an empty list, but parseable JSON that is not one went
 /// straight through to callers that all treat it as an array.
 export function readLocalHistory(storage) {
-  return storedList(historyKey, storage) ?? [];
+  try {
+    return storedList(historyKey, storage) ?? [];
+  } catch {
+    return [];
+  }
 }
 
-/// The list a store holds, or null when it holds anything else.
-///
-/// Null rather than an empty list because two callers have to tell "no list
-/// stored yet" from "a list that is empty": one rebuilds the review store in
-/// that case and one declines to rewrite a store that is not there. The rest
-/// fold both into an empty list at the call.
-///
-/// No fallback for a missing key: `JSON.parse(null)` answers null, which is
-/// not a list, and the shape check already turns that into one.
+/// A refused read throws. Null lets the review store rebuild a missing or
+/// malformed list while preserving a deliberately empty one.
 function storedList(key, storage) {
+  const raw = deviceStorage(storage).getItem(key);
   try {
-    const stored = JSON.parse(deviceStorage(storage).getItem(key));
+    const stored = JSON.parse(raw);
     return Array.isArray(stored) ? stored : null;
   } catch {
     return null;
@@ -54,11 +51,21 @@ function storedList(key, storage) {
 }
 
 export function readReviewHistory(storage) {
+  return (
+    loadReviews(storage) ?? boundedReviews(readLocalHistory(storage)).retained
+  );
+}
+
+// A refused read leaves the contents unknown. Only rebuild when both
+// the missing or malformed value and its replacement could be read.
+function loadReviews(storage, history) {
   try {
     storage = deviceStorage(storage);
     const stored = storedList(reviewHistoryKey, storage);
     if (stored) return stored;
-    const { retained, json } = boundedReviews(readLocalHistory(storage));
+    const { retained, json } = boundedReviews(
+      history ?? storedList(historyKey, storage) ?? [],
+    );
     try {
       storage.setItem(reviewHistoryKey, json);
     } catch {
@@ -66,7 +73,7 @@ export function readReviewHistory(storage) {
     }
     return retained;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -87,10 +94,26 @@ export function readReviewHistory(storage) {
 /// `rolled` is attempts a save has just dropped from the end of the history,
 /// newest first, which the review store may not hold yet.
 export function readDeviceHistory(storage, rolled = []) {
+  let history;
+  try {
+    history = storedList(historyKey, storage) ?? [];
+  } catch {
+    // Pairing against an unreadable list can give a legacy review a
+    // second id. Show the readable copies without migrating either list.
+    try {
+      return storedList(reviewHistoryKey, storage) ?? readLocalHistory(storage);
+    } catch {
+      return readLocalHistory(storage);
+    }
+  }
+  return mergedHistory(storage, rolled, history) ?? history;
+}
+
+function mergedHistory(storage, rolled, history) {
   try {
     storage = deviceStorage(storage);
-    const history = readLocalHistory(storage);
-    const reviews = readReviewHistory(storage);
+    const reviews = loadReviews(storage, history);
+    if (!reviews) return null;
     // Mutates both arrays, and writes both stores when it has anything to say.
     migrateLegacyIds(history, reviews, storage, rolled);
     const newest = [...history, ...rolled.filter(pairable)];
@@ -100,7 +123,7 @@ export function readDeviceHistory(storage, rolled = []) {
     // `shown` never holds a nullish id, so a row without one is kept by the miss.
     return [...newest, ...reviews.filter((entry) => !shown.has(entry?.id))];
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -277,7 +300,11 @@ export async function saveReportHistory(
 
 /// At least one copy the Past attempts flow can read was written successfully.
 export function reportIsPersisted(result) {
-  return result?.local === "saved" || result?.account === "saved";
+  return (
+    result?.local === "saved" ||
+    result?.local === "partial" ||
+    result?.account === "saved"
+  );
 }
 
 // Account saves of one report id, in the order they were asked for. A report
@@ -370,10 +397,13 @@ export async function deleteReport(
     let removed = fromAccount;
     try {
       storage = deviceStorage(storage);
-      // A missing review store is left missing: it is rebuilt from the short
-      // history on its first read, and that no longer holds the report.
-      for (const key of [historyKey, reviewHistoryKey]) {
-        const stored = storedList(key, storage);
+      // A deferred report may live only in the short history. Read both
+      // lists before removing it from either one.
+      const lists = [historyKey, reviewHistoryKey].map((key) => [
+        key,
+        storedList(key, storage),
+      ]);
+      for (const [key, stored] of lists) {
         if (!stored) continue;
         // Compared as `normalizeProgressEntry` spells the id, which is where
         // the one the candidate clicked came from.
@@ -396,7 +426,7 @@ export async function deleteReport(
 function saveLocalReport(entry, storage) {
   try {
     storage = deviceStorage(storage);
-    const previous = readLocalHistory(storage);
+    const previous = storedList(historyKey, storage) ?? [];
     // The short history first, and before the review store is even read.
     // Reading it can rebuild it, and that write is the 164 KB one: spending the
     // remaining quota on it here refused the save of a report the device had
@@ -422,8 +452,9 @@ function saveLocalReport(entry, storage) {
         ].map((step) => JSON.stringify(step)),
       ),
     ];
-    // Dropped from the short history by this save. The review store holds it
-    // unless every write there was refused so far, and then nothing would.
+    // A successful merge on save 21 can still archive the first attempt.
+    // If review reads or writes fail on all 21 saves, that attempt rolls
+    // out of the short history before either store can keep it long term.
     const rolled = others.slice(rows.length - 1);
     const write = (key, json) => {
       try {
@@ -457,16 +488,25 @@ function saveLocalReport(entry, storage) {
     //
     // Then once more without the rolled attempts, whose weight may be all that
     // was in the way, unless the archive held them already.
+    //
+    // Rebuilding missing reviews can spend the space the original code
+    // occupied. The report survives even if restoring that code fails.
+    const original = steps[landed];
     let json;
     for (const extra of rolled.length ? [rolled, []] : [[]]) {
       const refused = json;
       for (const step of steps.slice(landed)) {
-        if (step !== steps[landed] && !keep(step)) break;
-        ({ json } = boundedReviews(readDeviceHistory(storage, extra)));
+        if (step !== original && !keep(step)) break;
+        const merged = mergedHistory(storage, extra, JSON.parse(step));
+        if (!merged) {
+          if (step !== original && !keep(original)) return "partial";
+          return "saved";
+        }
+        ({ json } = boundedReviews(merged));
         if (json === refused) return "saved";
         if (write(reviewHistoryKey, json)) return "saved";
       }
-      keep(steps[landed]);
+      if (!keep(original)) return "partial";
     }
     return "saved";
   } catch {

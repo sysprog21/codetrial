@@ -21,7 +21,11 @@ import {
 } from "../../web/history.js";
 import { compareCategoryAttempt } from "../../web/practice-insights.js";
 import { needsPageMap, normalizeProgressEntries } from "../../web/progress.js";
-import { categoryComparisonMarkup, reportMarkdown } from "../../web/render.js";
+import {
+  categoryComparisonMarkup,
+  reportMarkdown,
+  reportSaveStatus,
+} from "../../web/render.js";
 import {
   assertIncludesCompact,
   functionBody,
@@ -594,6 +598,234 @@ test("device history is empty when local storage access is forbidden", () => {
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
     else delete globalThis.localStorage;
   }
+});
+
+function refusedOnce(memory, refusedKey) {
+  let failed = false;
+  return {
+    getItem(key) {
+      if (key === refusedKey && !failed) {
+        failed = true;
+        throw new Error("temporary read failure");
+      }
+      return memory.getItem(key);
+    },
+    setItem: (key, value) => memory.setItem(key, value),
+  };
+}
+
+test("a failed review read still omits code and oversized reports", () => {
+  const memory = memoryStorage();
+  const rows = [
+    { id: "large", report: { summary: "x".repeat(200_000) } },
+    { id: "recent", code: "return 1;" },
+  ];
+  memory.setItem(historyKey, JSON.stringify(rows));
+  const storage = refusedOnce(memory, reviewHistoryKey);
+  assert.deepEqual(readReviewHistory(storage), [{ id: "recent" }]);
+  assert.equal(memory.getItem(reviewHistoryKey), null);
+  assert.deepEqual(readLocalHistory(memory), rows);
+});
+
+test("a failed review read leaves older attempts available on retry", () => {
+  for (const length of [21, 100]) {
+    const entries = Array.from({ length }, (_, id) => ({ id }));
+    const memory = memoryStorage();
+    memory.setItem(historyKey, JSON.stringify(entries.slice(0, 20)));
+    memory.setItem(reviewHistoryKey, JSON.stringify(entries));
+    const storage = refusedOnce(memory, reviewHistoryKey);
+    assert.deepEqual(readDeviceHistory(storage), entries.slice(0, 20));
+    assert.deepEqual(readDeviceHistory(storage), entries);
+  }
+});
+
+test("a failed review read during a save defers the merge", async () => {
+  const entries = Array.from({ length: 21 }, (_, id) => ({ id }));
+  const memory = memoryStorage();
+  memory.setItem(historyKey, JSON.stringify(entries.slice(0, 20)));
+  memory.setItem(reviewHistoryKey, JSON.stringify(entries));
+  const storage = refusedOnce(memory, reviewHistoryKey);
+  const options = {
+    storage,
+    fetcher: async () => response({ signedIn: false }),
+  };
+  const saved = await saveReportHistory({ id: 21 }, options);
+  assert.equal(saved.local, "saved");
+  assert.deepEqual(readReviewHistory(storage), entries);
+  assert.deepEqual(readDeviceHistory(storage), [{ id: 21 }, ...entries]);
+  await saveReportHistory({ id: 22 }, options);
+  assert.deepEqual(readReviewHistory(storage), [
+    { id: 22 },
+    { id: 21 },
+    ...entries,
+  ]);
+});
+
+test("a failed review read on a quota retry restores saved code", async () => {
+  const memory = memoryStorage();
+  const earlier = { id: "earlier", code: "return 1;" };
+  const latest = { id: "latest", code: "return 2;" };
+  memory.setItem(historyKey, JSON.stringify([earlier]));
+  memory.setItem(reviewHistoryKey, JSON.stringify([earlier]));
+  const retry = refusedOnce(memory, reviewHistoryKey);
+  let writes = 0;
+  const storage = {
+    getItem: (key) => (writes ? retry : memory).getItem(key),
+    setItem(key, value) {
+      if (key === reviewHistoryKey) {
+        writes += 1;
+        if (writes === 1) throw new Error("quota");
+      }
+      memory.setItem(key, value);
+    },
+  };
+  const saved = await saveReportHistory(latest, {
+    storage,
+    fetcher: async () => response({ signedIn: false }),
+  });
+  assert.equal(saved.local, "saved");
+  assert.equal(writes, 1);
+  assert.deepEqual(readLocalHistory(memory), [latest, earlier]);
+  assert.deepEqual(readReviewHistory(memory), [earlier]);
+});
+
+test("rebuilt reviews can take the space needed to restore code", async () => {
+  const latest = { id: "latest", code: "x" };
+  const previous = Array.from({ length: 20 }, (_, id) => ({ id }));
+  previous[0].code = "y";
+  const report = [
+    { id: latest.id },
+    ...previous.slice(0, 19).map(({ id }) => ({ id })),
+  ];
+  // Dropping older code lets the rebuilt list fit, but adding the rolled
+  // attempt still exceeds the quota. The next read fails without any code.
+  const quota = JSON.stringify([latest, ...report.slice(1)]).length;
+  const { memory, storage } = quotaStorage(
+    quota + JSON.stringify(report).length,
+  );
+  memory.setItem(historyKey, JSON.stringify(previous));
+  const retry = refusedOnce(storage, reviewHistoryKey);
+  const saved = await saveReportHistory(latest, {
+    storage: {
+      ...storage,
+      getItem(key) {
+        const rebuilt = memory.getItem(reviewHistoryKey);
+        return (rebuilt ? retry : storage).getItem(key);
+      },
+    },
+    fetcher: async () => response({ signedIn: false }),
+  });
+  assert.deepEqual(readLocalHistory(memory), report);
+  assert.deepEqual(JSON.parse(memory.getItem(reviewHistoryKey)), report);
+  assert.equal(saved.local, "partial");
+  assert.ok(reportIsPersisted(saved));
+  assert.match(reportSaveStatus(saved).message, /code could not be restored/);
+  assert.match(
+    reportSaveStatus({ ...saved, account: "saved" }).message,
+    /your account.*code could not be restored/,
+  );
+});
+
+test("the lobby still shows reviews when the short history read fails", () => {
+  const memory = memoryStorage();
+  const entries = [{ id: "review" }];
+  memory.setItem(reviewHistoryKey, JSON.stringify(entries));
+  assert.deepEqual(readDeviceHistory(refusedOnce(memory, historyKey)), entries);
+});
+
+test("a refused short read leaves the legacy review id for its twin", () => {
+  const memory = memoryStorage();
+  const review = { problemId: "old", score: 7, at: 123 };
+  const attempt = { ...review, id: "X" };
+  memory.setItem(historyKey, JSON.stringify([attempt]));
+  memory.setItem(reviewHistoryKey, JSON.stringify([review]));
+  const storage = refusedOnce(memory, historyKey);
+  assert.deepEqual(readDeviceHistory(storage), [review]);
+  assert.deepEqual(readReviewHistory(memory), [review]);
+  assert.deepEqual(readDeviceHistory(storage), [attempt]);
+  assert.deepEqual(readReviewHistory(memory), [attempt]);
+});
+
+test("a save merges the short list it wrote when reviews are missing", async () => {
+  const memory = memoryStorage();
+  const rows = Array.from({ length: 20 }, (_, id) => ({ id }));
+  memory.setItem(historyKey, JSON.stringify(rows));
+  const storage = {
+    ...memory,
+    getItem(key) {
+      if (key === historyKey && memory.getItem(reviewHistoryKey) != null)
+        throw new Error("read refused after rebuilding reviews");
+      return memory.getItem(key);
+    },
+  };
+  await saveReportHistory(
+    { id: 20 },
+    { storage, fetcher: async () => response({ signedIn: false }) },
+  );
+  assert.deepEqual(readReviewHistory(memory), [{ id: 20 }, ...rows]);
+});
+
+test("a refused short history read defers rebuilding missing reviews", () => {
+  const memory = memoryStorage();
+  const entries = [{ id: "old" }];
+  memory.setItem(historyKey, JSON.stringify(entries));
+  const storage = refusedOnce(memory, historyKey);
+  assert.deepEqual(readDeviceHistory(storage), entries);
+  assert.equal(memory.getItem(reviewHistoryKey), null);
+  assert.deepEqual(readReviewHistory(storage), entries);
+});
+
+test("a refused short history read preserves the previous deferred save", async () => {
+  const memory = memoryStorage();
+  const fetcher = async () => response({ signedIn: false });
+  const earlier = { id: "earlier", code: "return 1;" };
+  const deferred = { id: "deferred", code: "return 2;" };
+  memory.setItem(historyKey, JSON.stringify([earlier]));
+  const first = await saveReportHistory(deferred, {
+    storage: refusedOnce(memory, reviewHistoryKey),
+    fetcher,
+  });
+  assert.equal(first.local, "saved");
+  const next = await saveReportHistory(
+    { id: "next" },
+    {
+      storage: refusedOnce(memory, historyKey),
+      fetcher,
+    },
+  );
+  assert.equal(next.local, "failed");
+  assert.deepEqual(readLocalHistory(memory), [deferred, earlier]);
+});
+
+test("a deferred review merge keeps the attempt displaced at rollover", async () => {
+  const memory = memoryStorage();
+  memory.setItem(reviewHistoryKey, "[]");
+  const storage = {
+    getItem(key) {
+      if (key === reviewHistoryKey) throw new Error("read failed");
+      return memory.getItem(key);
+    },
+    setItem: (key, value) => memory.setItem(key, value),
+  };
+  const fetcher = async () => response({ signedIn: false });
+  for (let id = 1; id <= 20; id++) {
+    await saveReportHistory({ id }, { storage, fetcher });
+  }
+  assert.deepEqual(readReviewHistory(memory), []);
+  await saveReportHistory({ id: 21 }, { storage: memory, fetcher });
+  assert.deepEqual(
+    readReviewHistory(memory),
+    Array.from({ length: 21 }, (_, index) => ({ id: 21 - index })),
+  );
+});
+
+test("malformed review JSON is rebuilt from the short history", () => {
+  const storage = memoryStorage();
+  const entries = [{ id: "recent" }];
+  storage.setItem(historyKey, JSON.stringify(entries));
+  storage.setItem(reviewHistoryKey, "{");
+  assert.deepEqual(readDeviceHistory(storage), entries);
+  assert.deepEqual(JSON.parse(storage.getItem(reviewHistoryKey)), entries);
 });
 
 test("the device history keeps what the review budget dropped, once", () => {
@@ -1460,9 +1692,18 @@ test("a report the account kept stays on this device too", async () => {
   );
 });
 
+test("a refused review read leaves a deferred report on the device", async () => {
+  const memory = memoryStorage();
+  memory.setItem(historyKey, JSON.stringify([{ id: "keep" }]));
+  memory.setItem(reviewHistoryKey, "[]");
+  const storage = refusedOnce(memory, reviewHistoryKey);
+  const fetcher = async () => response({ signedIn: false });
+  assert.equal(await deleteReport("keep", { storage, fetcher }), "failed");
+  assert.deepEqual(readLocalHistory(memory), [{ id: "keep" }]);
+  assert.deepEqual(readReviewHistory(memory), []);
+});
+
 // A device copy that cannot be reached is a failed delete, not a missing report.
-// Guards the null `storageArea` answers: passed through, `storedList` reads it
-// as an empty store and the delete answers "missing".
 test("deleting a report says so when local storage cannot be reached", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {
