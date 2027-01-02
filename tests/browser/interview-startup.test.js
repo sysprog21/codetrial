@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { SDK_WAIT_MS } from "../../scripts/livekit-sdk-timeout.cjs";
-import { formatTime, topics } from "../../web/lib.js";
+import { formatTime, providerUiState, topics } from "../../web/lib.js";
 import { routeModelStub } from "./interview-fixture.js";
 import {
   DEFAULT_RUNTIME_CONFIG,
@@ -3399,6 +3399,179 @@ it(
     assert.deepEqual(await controls(), ["end_interview", "skip_report"]);
     await leave.click();
     await page.waitForURL(`${base}/index.html`);
+  },
+);
+
+it(
+  "an interviewer lost mid-interview is not said to owe a report",
+  { timeout: 20_000 },
+  async (t) => {
+    const page = await joinedPage(t, { clock: true });
+    await agentStartup(page, { startup: "ready" });
+    await page.waitForFunction(() => window.testInterviewClocks === 1);
+    await page.evaluate(() => window.testRoom.depart());
+    const banner = await page.locator("#presence-banner").textContent();
+    assert.match(banner, /cannot evaluate this .* get an offline summary/);
+    await page.locator("#end").click();
+    await page.clock.fastForward(1000);
+    await page.waitForFunction(
+      () => !document.querySelector("#report-modal").hidden,
+    );
+    assert.match(
+      await page.locator("#report-modal").textContent(),
+      /did not produce an evaluation/,
+    );
+  },
+);
+
+/// The report wait as a candidate meets it, on a paused clock, with the focus
+/// on Skip.
+async function reportWait(t) {
+  const page = await joinedPage(t, { clock: true });
+  await agentStartup(page, { startup: "ready" });
+  await page.waitForFunction(() => window.testInterviewClocks === 1);
+  await page.clock.pauseAt(new Date("2030-01-01T00:01:00Z"));
+  await page.locator("#end").click();
+  await page.locator("#skip-report").focus();
+  await page.evaluate(() => {
+    const agent = window.testRoom.remoteParticipants.get("agent-startup");
+    window.testAgent = agent;
+    window.testReturn = () => {
+      window.testRoom.remoteParticipants.set(agent.identity, agent);
+      return window.testRoom.emit("ParticipantConnected", agent);
+    };
+  });
+  const overlay = () =>
+    page.evaluate(() => ({
+      title: document.querySelector("#ending-title").textContent.trim(),
+      detail: document.querySelector("#ending-detail").textContent.trim(),
+      focus: document.activeElement.id,
+      shown: [
+        ...document.querySelectorAll(
+          "#ending-overlay :is(.spinner, #ending-elapsed, button)",
+        ),
+      ]
+        .filter((node) => node.checkVisibility())
+        .map((node) => node.id || node.className),
+    }));
+  return {
+    page,
+    overlay,
+    depart: () => page.evaluate(() => window.testRoom.depart()),
+    comeBack: () => page.evaluate(() => window.testReturn()),
+  };
+}
+
+const REPORT_OVERDUE = {
+  title: "Your evaluation has not arrived",
+  detail: providerUiState("retry_ready").message,
+  focus: "ending-title",
+  shown: ["leave-room", "force-report"],
+};
+const REPORT_EXPECTED = {
+  title: "Jim is writing up your evaluation...",
+  detail: providerUiState("report_generating").message,
+  shown: [
+    "spinner",
+    "ending-elapsed",
+    "leave-room",
+    "force-report",
+    "skip-report",
+  ],
+};
+
+it(
+  "the report wait stops promising a report while the interviewer is gone",
+  { timeout: 20_000 },
+  async (t) => {
+    const { page, overlay, depart, comeBack } = await reportWait(t);
+    const waiting = await overlay();
+    assert.equal(waiting.title, REPORT_EXPECTED.title);
+    assert.equal(waiting.focus, "skip-report");
+    await depart();
+    await page.clock.runFor(2900);
+    assert.deepEqual(await overlay(), waiting, "a report may be in transit");
+    await page.clock.runFor(200);
+    assert.deepEqual(await overlay(), REPORT_OVERDUE);
+    // Someone else leaving must not start another grace before the return.
+    await page.evaluate(() => window.testRoom.depart("agent-other"));
+    await comeBack();
+    assert.deepEqual(await overlay(), {
+      ...REPORT_EXPECTED,
+      focus: "ending-title",
+    });
+    assert.equal(
+      await page.locator("#ending-elapsed").textContent(),
+      "Waiting 00:03",
+      "the wait is counted from its start",
+    );
+  },
+);
+
+it(
+  "an interviewer back within the grace is waited for until the next departure",
+  { timeout: 20_000 },
+  async (t) => {
+    const { page, overlay, depart, comeBack } = await reportWait(t);
+    await depart();
+    await page.clock.runFor(1000);
+    await comeBack();
+    await page.clock.runFor(3000);
+    assert.deepEqual(await overlay(), {
+      ...REPORT_EXPECTED,
+      focus: "skip-report",
+    });
+    await page.locator("#leave-room").focus();
+    await depart();
+    await page.clock.runFor(3100);
+    assert.deepEqual(await overlay(), {
+      ...REPORT_OVERDUE,
+      focus: "leave-room",
+    });
+  },
+);
+
+it(
+  "a retry offered before the return is announced shows its clock",
+  { timeout: 20_000 },
+  async (t) => {
+    const { page, overlay, depart, comeBack } = await reportWait(t);
+    await depart();
+    await page.clock.runFor(3100);
+    // After a full reconnect the SDK fills the roster and delivers data before
+    // it emits ParticipantConnected.
+    await page.evaluate((topic) => {
+      const room = window.testRoom;
+      room.remoteParticipants.set("agent-startup", window.testAgent);
+      const reportRecovery = { expiresInSeconds: 300, retryAfterSeconds: 30 };
+      // Its receipt waits on the paused clock, so this is not awaited.
+      void room.startup({ incomplete: true, reportRecovery }, topic);
+    }, topics.report);
+    await comeBack();
+    const { title, shown } = await overlay();
+    assert.equal(title, "Evaluation temporarily unavailable");
+    assert.deepEqual(shown, ["ending-elapsed", "leave-room", "retry-report"]);
+  },
+);
+
+it(
+  "a Skip still leaving keeps its own title when the interviewer goes",
+  { timeout: 20_000 },
+  async (t) => {
+    const { page, depart } = await reportWait(t);
+    // A 204 cancels the way to the lobby, so the page is here past the grace.
+    await page.route(`${base}/`, (route) => route.fulfill({ status: 204 }));
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.locator("#skip-report").click();
+    await page.evaluate(() =>
+      window.testRoom.emit("ParticipantAttributesChanged"),
+    );
+    await depart();
+    await page.clock.runFor(4000);
+    assert.equal(
+      await page.locator("#ending-title").textContent(),
+      "Skipping report...",
+    );
   },
 );
 
