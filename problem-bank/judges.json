@@ -12028,6 +12028,465 @@
           []
         ],
         "expected": true
+      },
+      {
+        "label": "left child equals root",
+        "input": [
+          [
+            0,
+            0
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right child equals root",
+        "input": [
+          [
+            0,
+            null,
+            0
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "32-bit extreme keys",
+        "input": [
+          [
+            -2147483648,
+            null,
+            2147483647
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "left key equals a non-parent ancestor",
+        "input": [
+          [
+            20,
+            10,
+            null,
+            5,
+            null,
+            null,
+            10
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key equals a non-parent ancestor",
+        "input": [
+          [
+            5,
+            null,
+            10,
+            null,
+            20,
+            10
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left child above a minimum root",
+        "input": [
+          [
+            -2147483648,
+            0
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right child below a maximum root",
+        "input": [
+          [
+            2147483647,
+            null,
+            0
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left child equals a maximum root",
+        "input": [
+          [
+            2147483647,
+            2147483647
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right child equals a minimum root",
+        "input": [
+          [
+            -2147483648,
+            null,
+            -2147483648
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left great-grandchild above the root",
+        "input": [
+          [
+            10,
+            5,
+            null,
+            null,
+            7,
+            null,
+            12
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right great-grandchild below the root",
+        "input": [
+          [
+            10,
+            null,
+            15,
+            13,
+            null,
+            8
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left grandchild above a zero root",
+        "input": [
+          [
+            0,
+            -2,
+            null,
+            null,
+            1
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right grandchild below a zero root",
+        "input": [
+          [
+            0,
+            null,
+            2,
+            -1
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "valid with four levels",
+        "input": [
+          [
+            10,
+            5,
+            null,
+            null,
+            7,
+            null,
+            9
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "left key above a non-parent ancestor",
+        "input": [
+          [
+            20,
+            10,
+            null,
+            5,
+            null,
+            null,
+            11
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key below a non-parent ancestor",
+        "input": [
+          [
+            5,
+            null,
+            10,
+            null,
+            20,
+            9
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key above a great-grandparent",
+        "input": [
+          [
+            20,
+            10,
+            null,
+            5,
+            null,
+            null,
+            7,
+            null,
+            11
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key below a great-grandparent",
+        "input": [
+          [
+            10,
+            null,
+            20,
+            null,
+            25,
+            23,
+            null,
+            19
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left grandchild equals a maximum root",
+        "input": [
+          [
+            2147483647,
+            0,
+            null,
+            null,
+            2147483647
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right grandchild equals a minimum root",
+        "input": [
+          [
+            -2147483648,
+            null,
+            0,
+            -2147483648
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key above the root with only a left child",
+        "input": [
+          [
+            10,
+            5,
+            null,
+            null,
+            12,
+            6
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key below the root with only a right child",
+        "input": [
+          [
+            10,
+            null,
+            15,
+            8,
+            null,
+            null,
+            14
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "32-bit extremes below the root",
+        "input": [
+          [
+            -2147483647,
+            -2147483648,
+            2147483646,
+            null,
+            null,
+            null,
+            2147483647
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "adjacent large keys",
+        "input": [
+          [
+            16777217,
+            16777216
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "left child equals a minimum root",
+        "input": [
+          [
+            -2147483648,
+            -2147483648
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right child equals a maximum root",
+        "input": [
+          [
+            2147483647,
+            null,
+            2147483647
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key above a root of -1",
+        "input": [
+          [
+            -1,
+            -2,
+            null,
+            null,
+            0
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key below a root of -1",
+        "input": [
+          [
+            -1,
+            null,
+            2,
+            -2
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left subtree breaks below a root with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            6
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right subtree breaks below a root with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            null,
+            null,
+            null,
+            14
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "left key equals the root below nodes with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            3,
+            7,
+            null,
+            null,
+            null,
+            null,
+            6,
+            10
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "right key equals the root below nodes with two children",
+        "input": [
+          [
+            10,
+            5,
+            15,
+            null,
+            null,
+            13,
+            20,
+            10,
+            14
+          ]
+        ],
+        "expected": false
+      },
+      {
+        "label": "valid with six levels",
+        "input": [
+          [
+            -10,
+            -20,
+            5,
+            -40,
+            null,
+            null,
+            30,
+            -60,
+            -30,
+            10,
+            null,
+            null,
+            -55,
+            null,
+            null,
+            8,
+            null,
+            null,
+            -50
+          ]
+        ],
+        "expected": true
+      },
+      {
+        "label": "a maximum key with only a left child",
+        "input": [
+          [
+            2147483647,
+            2147483646
+          ]
+        ],
+        "expected": true
       }
     ],
     "paramNames": [

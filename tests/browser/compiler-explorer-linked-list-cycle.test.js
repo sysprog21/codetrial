@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  booleanInWorker,
-  rejectingLabels,
+  entrySource,
+  rejectingLabelsInWorker,
 } from "./compiler-explorer-fixture.js";
 
 const problem = "linked-list-cycle";
-
-// Only the worker sees pos. The candidate receives the head of the list it built.
-const inWorker = (body) => booleanInWorker(problem, "head", body);
 
 const visited = (key) => `
   const seen = new Set();
@@ -118,6 +115,13 @@ test("linked-list-cycle distinguishes revisiting a task from seeing its value ag
       [selfLoop],
     ],
   ]) {
-    assert.deepEqual(rejectingLabels(problem, inWorker(body)), labels, name);
+    assert.deepEqual(
+      rejectingLabelsInWorker(
+        problem,
+        entrySource("hasHandoffLoop(head)", body),
+      ),
+      labels,
+      name,
+    );
   }
 });

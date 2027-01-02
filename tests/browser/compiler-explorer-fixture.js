@@ -34,6 +34,11 @@ export const judges = Object.fromEntries(
 export const runJsWorkerCase = (problem, source, input) =>
   runJsWorker(source, { ...judges[problem], cases: [{ input }] })[0];
 
+/// Source that installs `body` as the candidate entry `signature`, such as
+/// `isMirrorBalanced(root)`, for `typedInWorker` and `rejectingLabelsInWorker`.
+export const entrySource = (signature, body) =>
+  `self.__codetrialEntry = function ${signature} { ${body} };`;
+
 /// Run a solver that returns a `type` on the worker's decoded arguments. A
 /// worker error or a result of another type must fail the test, not count as a
 /// rejected case.
@@ -42,7 +47,7 @@ export const typedInWorker =
   (...input) => {
     const { actual, error } = runJsWorkerCase(
       problem,
-      `self.__codetrialEntry = function (${params}) { ${body} };`,
+      entrySource(`(${params})`, body),
       input,
     );
     assert.equal(error, undefined);
@@ -98,6 +103,41 @@ export const rejectingLabels = (problem, solve) => {
   return judge.cases
     .filter((row) => rejects(judge, row, solve))
     .map((row) => row.label);
+};
+
+// `typeof` with null and arrays told apart from other objects.
+const shape = (value) =>
+  value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+
+/// `rejectingLabels` for a solution that must run in the JavaScript worker,
+/// where each case's input is built into the structure a candidate receives
+/// (a tree, a list) and the worker checks what it returns. `source` defines
+/// the solution and sets `self.__codetrialEntry`; one worker call runs every
+/// case. A case whose run raises an error in `errors` counts as rejecting
+/// it, and any other error, or a result of another shape than the expected
+/// one (null, an array, or another `typeof`), fails the test, since it
+/// means the solution is broken rather than that the case catches it.
+export const rejectingLabelsInWorker = (
+  problem,
+  source,
+  { errors = [] } = {},
+) => {
+  const judge = judges[problem];
+  const results = runJsWorker(source, judge);
+  assert.equal(results?.length, judge.cases.length);
+  return judge.cases.flatMap((row, index) => {
+    const { actual, error } = results[index];
+    if (error === undefined) {
+      assert.equal(
+        shape(actual),
+        shape(row.expected),
+        `"${row.label}" returned ${JSON.stringify(actual)}`,
+      );
+      return checkAnswer(judge, row, actual) ? [] : [row.label];
+    }
+    assert.ok(errors.includes(error), `"${row.label}" raised ${error}`);
+    return [row.label];
+  });
 };
 
 /// Asserts that the judge accepts `solve` on every built-in case of `problem`.
