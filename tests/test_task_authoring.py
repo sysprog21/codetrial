@@ -197,6 +197,17 @@ class TaskAuthoringTests(unittest.TestCase):
             self.assertEqual(notes, [])
             self.assertEqual(len(load_bank(bank, "course", 1)["problems"]), 3)
 
+    def test_unreadable_rules_are_named_where_the_instructor_keeps_them(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            rules = Path(temporary) / "task-set.json"
+            rules.write_text('{"lookAwaySeconds": NaN}')
+            with self.assertRaises(ValueError) as refused:
+                new_task(temporary, "two-sum")
+            self.assertEqual(
+                str(refused.exception), f"{rules}: NaN is not a finite number"
+            )
+            self.assertEqual(list(Path(temporary).iterdir()), [rules])
+
     def test_files_new_does_not_change_are_left_as_they_were(self):
         with tempfile.TemporaryDirectory() as temporary:
             bank = Path(temporary) / "bank"

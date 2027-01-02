@@ -395,9 +395,7 @@ class TaskSidecarTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 judge_options(judge(expected))
         nested = [[1, 2.5], [2, 0.5]]
-        nan, inf = float("nan"), float("inf")
-        refused = (nested, [1, [2]], [1, None], None, True, "2.5")
-        for expected in (*refused, nan, [1, inf], [-inf], 10**400):
+        for expected in (nested, [1, [2]], [1, None], None, True, "2.5"):
             with (
                 self.subTest(expected=expected),
                 self.assertRaisesRegex(ValueError, "'row' expects neither"),

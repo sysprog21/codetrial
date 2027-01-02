@@ -326,6 +326,30 @@ fn decoded(value: &Value) -> Result<LoadedSet, TaskError> {
     decode("classroom", 7, &serde_json::to_vec(value).unwrap())
 }
 
+/// The largest integer and float `parse_json` in scripts/problem_bank/bank.py
+/// allows, so the packager builds no set this side cannot open.
+#[test]
+fn the_largest_numbers_the_packager_allows_open_and_larger_ones_do_not() {
+    let open = |number: &str| {
+        let mut value = plaintext();
+        let id = value["problems"][0]["id"].as_str().unwrap().to_owned();
+        value["judges"][&id]["cases"][0]["expected"] = json!("@number@");
+        let text = value.to_string();
+        assert_eq!(text.matches("\"@number@\"").count(), 1);
+        let text = text.replace("\"@number@\"", number);
+        decode("classroom", 7, text.as_bytes())
+    };
+    let largest = format!("17976931348623156224{}", "9".repeat(289));
+    let past = format!("17976931348623156225{}", "0".repeat(289));
+    for sign in ["", "-"] {
+        let opens = |number: &str| open(&format!("{sign}{number}")).is_ok();
+        assert!(opens(&largest), "{sign}largest");
+        assert!(opens("1.7976931348623157e+308"), "{sign}largest float");
+        assert!(!opens(&past), "{sign}past");
+        assert!(!opens("1e400"), "{sign}1e400");
+    }
+}
+
 #[test]
 fn a_decoded_package_must_name_the_set_it_was_opened_for() {
     let set = decoded(&plaintext()).unwrap();

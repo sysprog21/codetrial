@@ -5,7 +5,6 @@ packaging tool reads them to keep the source out of what the learner reads,
 and CodeTrial never does."""
 
 import re
-import sys
 
 from .bank import DEFAULT_ORIGIN, STARTER_LANGS, origin_of
 
@@ -95,12 +94,7 @@ def approx_expected(judge):
             continue
         expected = case["expected"]
         items = expected if isinstance(expected, list) else [expected]
-        # NaN fails the comparison too, and past the largest float the page
-        # reads an integer as Infinity.
-        if not all(
-            type(item) in (int, float) and abs(item) <= sys.float_info.max
-            for item in items
-        ):
+        if not all(type(item) in (int, float) for item in items):
             raise ValueError(
                 f"case {case.get('label')!r} expects neither a finite number nor a "
                 "flat list of them, which approxNumber never accepts"

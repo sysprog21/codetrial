@@ -229,6 +229,8 @@ def new_task(bank, reference_id, task_id=None, languages=None):
         rules = bank / "task-set.json"
         existing_rules = rules.exists()
         if existing_rules:
+            # An error names this file, not the staged copy removed below.
+            read_json(rules)
             shutil.copyfile(rules, staged / "task-set.json")
         else:
             write_json(staged / "task-set.json", _default_rules())

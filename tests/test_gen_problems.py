@@ -4,7 +4,7 @@ import json
 import re
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -341,6 +341,25 @@ class ProblemMetadataGeneratorTests(unittest.TestCase):
                 CARDS.main(["--check"], category_map=stale, stderr=stderr), 1
             )
             self.assertIn("web/problem-categories.json", stderr.getvalue())
+
+    def test_only_an_unreadable_file_is_reported_without_a_traceback(self):
+        judges = json.loads(GEN.JUDGE_SOURCE.read_text())
+        judges["linked-list-cycle"]["cyclePosParam"] = 9
+        argv = patch("sys.argv", ["gen-problems.py", "--check"])
+        with tempfile.TemporaryDirectory() as temporary, argv:
+            bank = Path(temporary) / "bank.json"
+            bank.write_text('{"expected": NaN}')
+            for source in ("emit.JUDGE_SOURCE", "fetch.MANIFEST"):
+                stderr = io.StringIO()
+                with patch(f"problem_bank.{source}", bank), redirect_stderr(stderr):
+                    self.assertEqual(GEN.main(), 1)
+                line = f"{bank}: NaN is not a finite number\n"
+                self.assertEqual(stderr.getvalue(), line)
+            # A rule's own ValueError names no file.
+            bank.write_text(json.dumps(judges))
+            with patch("problem_bank.emit.JUDGE_SOURCE", bank):
+                with self.assertRaisesRegex(ValueError, "^invalid judge parameter"):
+                    GEN.main()
 
     def test_scaffold_preserves_problem_number(self):
         detail = {

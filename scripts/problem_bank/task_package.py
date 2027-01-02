@@ -12,7 +12,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .bank import ROOT, read_json, validated_problem_data, write_json
+from .bank import ROOT, parse_json, read_json, validated_problem_data, write_json
 from .rules import check_judge_case_bounds, task_variant, validated_variant
 from .task_structure import structural
 from .tasks import (
@@ -132,6 +132,8 @@ def check_pin(directory, set_id, version, pin):
         return decrypt(ciphertext, manifest, pin)
     except InvalidTag:
         return None
+    except ValueError as error:
+        raise ValueError(f"{base / 'tasks.enc'}: {error}") from None
 
 
 def derive_key(pin, set_id, version, salt):
@@ -295,8 +297,11 @@ def validate_package(package):
     stored = {"fullscreenGraceSeconds": 0, **package["rules"]}
     if validated_rules(stored) != stored:
         raise ValueError("package rules are not resolved")
-    if len(compact(package)) > set_bytes:
+    body = compact(package)
+    if len(body) > set_bytes:
         raise ValueError("task set exceeds size limit")
+    # A package changed in memory never went through `read_json`.
+    parse_json(body)
     if defense:
         validated_defense(package["defense"])
         return {}, {}
@@ -568,7 +573,7 @@ def decrypt(ciphertext, manifest, pin):
         ciphertext[12:],
         associated_data(manifest["setId"], manifest["setVersion"]),
     )
-    package = json.loads(plaintext)
+    package = parse_json(plaintext)
     validate_package(package)
     if (
         package["setId"] != manifest["setId"]
