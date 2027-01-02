@@ -59,12 +59,12 @@
       "input": [
         [
           -2,
-          -3,
           -1,
-          5
+          -7,
+          3
         ]
       ],
-      "expected": 3
+      "expected": 2
     },
     {
       "label": "run out of order",
@@ -79,6 +79,127 @@
         ]
       ],
       "expected": 4
+    },
+    {
+      "label": "two runs one apart",
+      "input": [
+        [
+          5,
+          1,
+          6,
+          2,
+          4
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "single value",
+      "input": [
+        [
+          7
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "joining and last values repeated",
+      "input": [
+        [
+          1,
+          9,
+          11,
+          10,
+          11,
+          10,
+          9,
+          11
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "one value repeated",
+      "input": [
+        [
+          7,
+          7
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "no two values consecutive",
+      "input": [
+        [
+          9,
+          5
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "longest run between two shorter runs",
+      "input": [
+        [
+          8,
+          4,
+          1,
+          9,
+          6,
+          5,
+          9,
+          8
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "negative to positive run",
+      "input": [
+        [
+          -1,
+          1,
+          0,
+          3
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "one value three times inside a run",
+      "input": [
+        [
+          6,
+          5,
+          6,
+          7,
+          6,
+          1
+        ]
+      ],
+      "expected": 3
+    },
+    {
+      "label": "three values none consecutive",
+      "input": [
+        [
+          5,
+          1,
+          9
+        ]
+      ],
+      "expected": 1
+    },
+    {
+      "label": "two consecutive values",
+      "input": [
+        [
+          2,
+          1
+        ]
+      ],
+      "expected": 2
     }
   ],
   "paramNames": [
