@@ -818,6 +818,10 @@ test("a quantified project prose line stays in the items", () => {
       "Built for 2 clients",
       "Built with node 18 support for 500 users",
       "Built with Node.js 20 and npm 10 workspaces for 500 users",
+      "Built for 2000 users",
+      "Built in 2024 for 500 users",
+      "Used by 300 NTU students",
+      "Used by 500 GitHub users",
     ]) {
       const { entries } = decomposeResume([
         at("Projects", 40, 750, 14),
@@ -854,6 +858,11 @@ test("a quantified project prose line stays in the items", () => {
     "Built with Node.js 20 and npm 10 workspaces",
     "Built with Python 3 and pandas 2 dataframes",
     "Built with Go 1.22, sqlite 3 storage",
+    "Built for the 2024 hackathon",
+    "Built for a 2024 hackathon at MIT",
+    "Built in 2024 using React and Node",
+    "Built with React, Node.js",
+    "Written in Rust",
   ]) {
     for (const tags of ["", "Storage"]) {
       const header = tags ? "Sample Cache | " + tags : "Sample Cache";

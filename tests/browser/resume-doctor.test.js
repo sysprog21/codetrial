@@ -47,6 +47,10 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with Node.js 20 and npm 10 workspaces", ["no_result"], false],
     ["Built with Python 3 and pandas 2 dataframes", ["no_result"], false],
     ["Built with Go 1.22, sqlite 3 storage", ["no_result"], false],
+    ["Built for the 2024 hackathon", ["no_result"], false],
+    ["Built for a 2024 hackathon at MIT", ["no_result"], false],
+    ["Built in 2024 using React and Node", ["no_result"], false],
+    ["Written in Rust", ["no_result"], false],
     ["Used by 500 users at scale", [], true],
   ]) {
     for (const header of ["Sample Cache", "Sample Cache | Storage"]) {

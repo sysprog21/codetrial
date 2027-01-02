@@ -396,34 +396,35 @@ function workSubtitle(line) {
   );
 }
 
-const projectProseCue =
-  /(?:^(?:[Uu]sed|[Bb]uilt|[Ww]ritten|[Dd]esigned)|\sused)\s(?:for|in|with|to|by)\s/u;
-const projectProse = (text) =>
-  text.split(" ").length >= 5 && projectProseCue.test(text);
+const leadingProjectProse =
+  /^(?:used|built|written|designed)\s(?:for|in|with|to|by)\s/iu;
+const midlineProjectProse = /\sused\s(?:for|in|with|to|by)\s/u;
 const projectToolVersions =
   /^(?:[Bb]uilt|[Ww]ritten|[Dd]esigned)\s(?:with|in)\s(?:\S+\s[\d.]+(?:,|\sand)\s)*\S+\s[\d.]+(?=\s|$)/u;
+const projectYear =
+  /\b(?:in|the|an?|our|spring|summer|fall|autumn|winter)\s(?:19|20)\d{2}\b(?![,.]\d)/giu;
+const projectFieldSeparator = /\s+(?:\||@|[\u2013\u2014-])\s+/u;
 const quantifiedProjectProse = (text) =>
   text.split(" ").length >= 4 &&
-  projectProseCue.test(text) &&
-  !/\s+(?:\||@|[\u2013\u2014-])\s+/u.test(text) &&
-  /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b(?!-))\p{Ll}/u.test(
-    text.replace(projectToolVersions, ""),
-  );
+  (leadingProjectProse.test(text) || midlineProjectProse.test(text)) &&
+  !projectFieldSeparator.test(text) &&
+  (/^[Uu]sed\sby\s\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+\p{Lu}/u.test(text) ||
+    /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b(?!-))\p{Ll}/u.test(
+      text.replace(projectToolVersions, " ").replace(projectYear, " "),
+    ));
 
 function projectSubtitle(line, titleSize) {
-  if (
-    entryFields(line.text, "").organization ||
-    /\s(?:built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(line.text)
-  )
+  if (/\s(?:built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(line.text))
     return false;
-  // The result check already handled measured prose. A leading cue can still
-  // describe a tool version or a year, even when the text is not smaller.
-  if (/\d/u.test(line.text))
-    return /^(?:used|built|written|designed)\s(?:for|in|with|to|by)\s/iu.test(
-      line.text,
-    );
+  // A leading cue can describe a project in just a few words.
+  if (leadingProjectProse.test(line.text))
+    return !projectFieldSeparator.test(line.text);
+  if (entryFields(line.text, "").organization || /\d/u.test(line.text))
+    return false;
   if (titleSize && line.size <= titleSize * 0.9) return true;
-  return projectProse(line.text);
+  return (
+    line.text.split(" ").length >= 5 && midlineProjectProse.test(line.text)
+  );
 }
 
 function isMetadataSubtitle(kind, line, previous, titleSize) {
