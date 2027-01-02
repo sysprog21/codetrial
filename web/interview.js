@@ -2422,40 +2422,38 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // `hideExamples` goes only when ticked, so Jim is not told the examples are
     // on a screen that does not show them. The preflight holding the box is
     // closed for good by now, so this is the choice the page renders.
-    const { response, body: connection } = await postStartJson("/api/token", {
-      ...(strict
-        ? {
-            selectionMode: "strict",
-            ...(params.has("difficulty")
-              ? { difficulties: params.getAll("difficulty") }
-              : {}),
-            ...(previous ? { previousAssignment: previous } : {}),
-          }
-        : { problemId: problem.page }),
-      ...(namedDuration ? { durationMin } : {}),
-      interviewId,
-      interviewLoop,
-      interviewMode: mode,
-      ...(!whiteboard ? { language: state.language } : {}),
-      interviewProfile,
-      ...(interviewGrounding ? { interviewGrounding } : {}),
-      ...(nodes.interviewerAccent.value
-        ? { interviewerAccent: nodes.interviewerAccent.value }
-        : {}),
-      ...(nodes.interviewerVoice.value
-        ? { interviewerVoice: nodes.interviewerVoice.value }
-        : {}),
-      ...(nodes.hideExamples.checked ? { hideExamples: true } : {}),
-      ...(exampleDrawingEnabled ? { exampleDrawing: true } : {}),
-      ...(candidateLedEnabled ? { candidateLed: true } : {}),
-      ...(!editorOptions.execution ? { codeExecution: false } : {}),
-    });
-    if (!response.ok) {
-      throw Object.assign(
-        new Error(connection?.error || "Failed to create a session."),
-        { code: connection?.code, status: response.status },
-      );
-    }
+    const connection = await postStartJson(
+      "/api/token",
+      {
+        ...(strict
+          ? {
+              selectionMode: "strict",
+              ...(params.has("difficulty")
+                ? { difficulties: params.getAll("difficulty") }
+                : {}),
+              ...(previous ? { previousAssignment: previous } : {}),
+            }
+          : { problemId: problem.page }),
+        ...(namedDuration ? { durationMin } : {}),
+        interviewId,
+        interviewLoop,
+        interviewMode: mode,
+        ...(!whiteboard ? { language: state.language } : {}),
+        interviewProfile,
+        ...(interviewGrounding ? { interviewGrounding } : {}),
+        ...(nodes.interviewerAccent.value
+          ? { interviewerAccent: nodes.interviewerAccent.value }
+          : {}),
+        ...(nodes.interviewerVoice.value
+          ? { interviewerVoice: nodes.interviewerVoice.value }
+          : {}),
+        ...(nodes.hideExamples.checked ? { hideExamples: true } : {}),
+        ...(exampleDrawingEnabled ? { exampleDrawing: true } : {}),
+        ...(candidateLedEnabled ? { candidateLed: true } : {}),
+        ...(!editorOptions.execution ? { codeExecution: false } : {}),
+      },
+      "Failed to create a session.",
+    );
     // First, before anything below can throw: from here the server holds an
     // interviewer for this start, and only this token can let it go early.
     grantedStart = { roomName: connection.roomName, token: connection.token };
@@ -2570,17 +2568,11 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       return false;
     }
     error = startupFailure || error;
-    const practiceTimeout = !strict && error?.name === "TimeoutError";
-    const failure = practiceTimeout
-      ? new Error(
-          "The interview connection timed out. Offline practice is ready.",
-        )
-      : error;
     // Swallowed for the candidate, logged for everyone else. Offline practice
     // mode is a reasonable fallback but a terrible diagnosis: it looks the same
     // whether the server has no LiveKit credentials, the token was refused, or
     // the microphone failed to publish after a successful connect.
-    console.warn("codetrial connect_failed", failure);
+    console.warn("codetrial connect_failed", error);
     // Whatever threw may have thrown after `connectLiveKit` already joined and
     // published, and dropping the reference does not leave the room. That is
     // how a page ran "offline practice" with a live LiveKit room underneath it,
@@ -2598,7 +2590,9 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     // interview is over, so no fallback is offered under its ending.
     if (state.phase !== "live") return false;
     if (!preserveMicrophone) localRecording.stop({ discard: true });
-    let reason = failure?.message;
+    const timedOut =
+      error?.name === "TimeoutError" || [408, 504].includes(error?.status);
+    let reason = error?.message;
     if (error?.startup) {
       reason = interviewerReconnectMessage(error.startup, { strict });
     } else if (
@@ -2609,10 +2603,7 @@ async function connect(preflight, presenting, liveKitSdkReady) {
       // The SDK's own words are for the console, not the candidate.
       reason =
         "The interview connection could not start. Return to the lobby or retry media preflight.";
-    } else if (
-      strict &&
-      (error?.name === "TimeoutError" || [408, 504].includes(error?.status))
-    ) {
+    } else if (strict && timedOut) {
       reason =
         "Strict Interview connection timed out. Return to the lobby or retry media preflight.";
     }
@@ -2662,7 +2653,9 @@ async function connect(preflight, presenting, liveKitSdkReady) {
     const degraded = providerUiState(
       "degraded",
       reason,
-      practiceTimeout ? failure.message : undefined,
+      timedOut
+        ? "The interview connection timed out. Offline practice is ready."
+        : undefined,
     );
     if (error?.startup) {
       degraded.message = interviewerReconnectMessage(error.startup);

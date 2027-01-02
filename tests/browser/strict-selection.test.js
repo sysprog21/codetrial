@@ -14,6 +14,7 @@ import {
   strictFailure,
   granting,
   storedReceipt,
+  timeoutFailure,
 } from "./interview-fixture.js";
 import {
   DEFAULT_RUNTIME_CONFIG,
@@ -1394,27 +1395,8 @@ for (const failure of ["headers", "body", 408, 504]) {
           STRICT_ASSIGNMENT_KEY,
         );
       await preflight(page);
-      if (strict) {
-        const message =
-          "Strict Interview connection timed out. Return to the lobby or retry media preflight.";
-        await strictFailure(page, message);
-        assert.equal(
-          await page.locator("#audio-check-join").textContent(),
-          "Retry media preflight",
-        );
-        assert.equal(await page.locator("#audio-check-join").isVisible(), true);
-        assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
-        assert.doesNotMatch(
-          await page.locator("#presence-banner").textContent(),
-          /Offline (?:mode|practice)/,
-        );
-        assert.equal(await storedReceipt(page), "previous");
-      } else {
-        await waitForWords(page, "#transcript-panel", "Offline mode is ready");
-        assert.equal(await page.locator("#editor").isEnabled(), true);
-        assert.equal(await page.locator("#audio-check").isHidden(), true);
-        assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
-      }
+      await timeoutFailure(page, strict ? "strict" : "practice");
+      if (strict) assert.equal(await storedReceipt(page), "previous");
       assert.equal(consents.length, 1);
       if (typeof failure === "string") {
         assert.equal(await page.evaluate(() => window.tokenFetches), 1);
@@ -1483,29 +1465,7 @@ for (const strict of [true, false]) {
       [20_000],
     );
     await page.evaluate(() => window.expireToken());
-    if (strict) {
-      const message =
-        "Strict Interview connection timed out. Return to the lobby or retry media preflight.";
-      await strictFailure(page, message);
-      assert.equal(
-        await page.locator("#presence-banner").textContent(),
-        message,
-      );
-      assert.equal(
-        await page.locator("#audio-check-join").textContent(),
-        "Retry media preflight",
-      );
-      assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
-    } else {
-      await waitForWords(page, "#transcript-panel", "Offline mode is ready");
-      assert.equal(await page.locator("#agent-state").textContent(), "Offline");
-      assert.equal(
-        await page.locator("#presence-banner").textContent(),
-        "The interview connection timed out. Offline practice is ready. You can still work the problem, but it will not create a personalized evaluation.",
-      );
-      assert.equal(await page.locator("#editor").isEnabled(), true);
-      assert.equal(await page.locator("#audio-check").isHidden(), true);
-    }
+    await timeoutFailure(page, strict ? "strict" : "practice");
     assert.equal(navigations, 0);
     assert.equal(consents.length, 1);
     assert.equal(requests, 0);
@@ -1514,40 +1474,29 @@ for (const strict of [true, false]) {
   });
 }
 
-it("a Strict HTTP 504 with a non-JSON body retains its timeout status", async (t) => {
-  const { context, consents } = await consentContext(t);
-  let calls = 0;
-  const page = await interview(
-    t,
-    "selection=strict",
-    (route) => {
-      calls++;
-      return route.fulfill({
-        status: 504,
-        contentType: "text/html",
-        body: "<h1>Gateway Timeout</h1>",
-      });
-    },
-    context,
-  );
-  await preflight(page);
-  await strictFailure(
-    page,
-    "Strict Interview connection timed out. Return to the lobby or retry media preflight.",
-  );
-  assert.equal(
-    await page.locator("#audio-check-join").textContent(),
-    "Retry media preflight",
-  );
-  assert.equal(await page.locator("#audio-check-join").isVisible(), true);
-  assert.equal(await page.locator("#audio-check-join").isEnabled(), true);
-  assert.doesNotMatch(
-    await page.locator("#presence-banner").textContent(),
-    /Offline (?:mode|practice)/,
-  );
-  assert.equal(calls, 1);
-  assert.equal(consents.length, 1);
-});
+for (const strict of [true, false]) {
+  it(`a ${strict ? "Strict" : "Practice"} HTTP 504 with a non-JSON body retains its timeout status`, async (t) => {
+    const { context, consents } = await consentContext(t);
+    let calls = 0;
+    const page = await interview(
+      t,
+      strict ? "selection=strict" : "problem=chargeback-pair-match",
+      (route) => {
+        calls++;
+        return route.fulfill({
+          status: 504,
+          contentType: "text/html",
+          body: "<h1>Gateway Timeout</h1>",
+        });
+      },
+      context,
+    );
+    await preflight(page);
+    await timeoutFailure(page, strict ? "strict" : "practice");
+    assert.equal(calls, 1);
+    assert.equal(consents.length, 1);
+  });
+}
 
 it("a missing Strict problem retains its receipt without loading the fallback into an interview", async (t) => {
   const page = await interview(t, "selection=strict", (route) =>

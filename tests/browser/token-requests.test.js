@@ -5,6 +5,7 @@ import {
   openInterview,
   strictFailure,
   storedReceipt,
+  timeoutFailure,
 } from "./interview-fixture.js";
 import { DEFAULT_RUNTIME_CONFIG, read, runtimeConfig } from "./source.js";
 import {
@@ -234,13 +235,7 @@ async function pendingResponses(t) {
 // These routes model the measured server outcomes, not OAuth or Egress. The
 // real face-check lifecycle sees an explicitly unavailable detector; the
 // camera and room are synthetic, while consent and token fetches run normally.
-async function recordedPage(
-  t,
-  selection,
-  identity,
-  consentRefused = false,
-  options = {},
-) {
+async function recordedPage(t, selection, identity, options = {}) {
   // Registered before context cleanup, so held handlers settle while their
   // page still exists. Only the explicitly superseded document request may be canceled.
   const pending = options.pendingReload ? await pendingResponses(t) : null;
@@ -308,16 +303,13 @@ async function recordedPage(
       return route.continue({
         url: `${base}/held-consent?${options.stallConsent}`,
       });
-    if (!consentRefused) acceptedConsents.add(id);
-    return consentRefused
-      ? route.fulfill({
-          status: 409,
-          json: {
-            code: "consent_version_mismatch",
-            error: "Fixture consent refused",
-          },
-        })
-      : route.fulfill({ status: 201, json: { interviewId: id } });
+    if (options.consentStatus)
+      return route.fulfill({
+        status: options.consentStatus,
+        json: options.consentBody ?? { error: "Request body timed out." },
+      });
+    acceptedConsents.add(id);
+    return route.fulfill({ status: 201, json: { interviewId: id } });
   });
   await context.route("**/api/interviews/*/recording", (route) => {
     const id = new URL(route.request().url()).pathname.split("/")[3];
@@ -400,7 +392,6 @@ for (const recording of [false, true]) {
             t,
             selection,
             identity,
-            false,
             { pendingReload: true },
           ));
         } else {
@@ -665,7 +656,7 @@ for (const selection of ["practice", "strict"]) {
 for (const selection of ["practice", "strict"]) {
   for (const stage of ["headers", "body"]) {
     it(`${selection} recovers from a recording consent timeout at ${stage}`, async (t) => {
-      const { page, seen } = await recordedPage(t, selection, "oauth", false, {
+      const { page, seen } = await recordedPage(t, selection, "oauth", {
         stallConsent: stage,
       });
       await recordedReady(page);
@@ -709,6 +700,12 @@ for (const selection of ["practice", "strict"]) {
         await page.evaluate(() => window.consentDeadline?.ms),
         20_000,
       );
+      const warning = page.waitForEvent(
+        "console",
+        (message) =>
+          message.type() === "warning" &&
+          message.text().startsWith("codetrial connect_failed"),
+      );
       const aborted = page.waitForEvent(
         "requestfailed",
         (request) => request === consent,
@@ -724,23 +721,19 @@ for (const selection of ["practice", "strict"]) {
         stage,
       );
       await within(aborted, "consent abort");
-      if (selection === "strict") {
-        await strictFailure(
-          page,
-          "Strict Interview connection timed out. Return to the lobby or retry media preflight.",
-        );
-        const retry = page.locator("#audio-check-join");
-        assert.equal(await retry.textContent(), "Retry media preflight");
-        assert.equal(await retry.isEnabled(), true);
-        assert.equal(await retry.isVisible(), true);
-      } else {
-        await waitForText(page, "#agent-state", "Offline");
-        assert.equal(
-          await page.locator("#presence-banner").textContent(),
-          "The interview connection timed out. Offline practice is ready. You can still work the problem, but it will not create a personalized evaluation.",
-        );
-        assert.equal(await page.locator("#editor").isEnabled(), true);
-      }
+      const logged = await within(warning, "connection warning");
+      // A copy made by the fallback could match the name and message.
+      assert.deepEqual(
+        await logged
+          .args()[1]
+          .evaluate((e) => [
+            e.name,
+            e.message,
+            /\bpostStartJson\b/.test(e.stack),
+          ]),
+        ["TimeoutError", "Interview start timed out", true],
+      );
+      await timeoutFailure(page, selection);
       assert.deepEqual(
         await page.evaluate(() =>
           window.acquiredTracks
@@ -754,13 +747,31 @@ for (const selection of ["practice", "strict"]) {
       );
       assert.deepEqual(seen.order, ["consent:recorded-1"]);
       assert.equal(seen.recordingRequests, 0);
-      assert.equal(await page.evaluate(() => window.roomJoins.length), 0);
+      assert.deepEqual(seen.unexpected, []);
+    });
+  }
+
+  for (const status of [408, 504]) {
+    it(`${selection} reports a JSON consent ${status} as a timeout`, async (t) => {
+      const { page, seen } = await recordedPage(t, selection, "oauth", {
+        consentStatus: status,
+      });
+      await recordedReady(page);
+      await page.locator("#audio-check-join").click();
+      await timeoutFailure(page, selection);
+      assert.deepEqual(seen.order, ["consent:recorded-1"]);
       assert.deepEqual(seen.unexpected, []);
     });
   }
 
   it(`recording-enabled ${selection} consent refusal never asks for a token`, async (t) => {
-    const ctx = await recordedPage(t, selection, "oauth", true);
+    const ctx = await recordedPage(t, selection, "oauth", {
+      consentStatus: 409,
+      consentBody: {
+        code: "consent_version_mismatch",
+        error: "Fixture consent refused",
+      },
+    });
     await recordedReady(ctx.page);
     await ctx.page.locator("#audio-check-join").click();
     if (selection === "strict") {
@@ -783,6 +794,33 @@ for (const selection of ["practice", "strict"]) {
     );
     assert.deepEqual(ctx.seen.unexpected, []);
   });
+}
+
+for (const [endpoint, message] of [
+  ["interviews", "Could not record your recording consent."],
+  ["token", "Failed to create a session."],
+]) {
+  for (const reply of [
+    { status: 502, contentType: "text/html", body: "<h1>Bad Gateway</h1>" },
+    { status: 413, body: "" },
+    { status: 503, json: {} },
+  ]) {
+    it(`Strict shows the default /api/${endpoint} message for a ${reply.status} without error text`, async (t) => {
+      const { page, seen } = await recordedPage(t, "strict", "oauth");
+      await page.route(`**/api/${endpoint}`, (route) => route.fulfill(reply));
+      await recordedReady(page);
+      await page.locator("#audio-check-join").click();
+      await waitForText(page, "#audio-check-join", "Retry media preflight");
+      assert.equal(
+        await page.locator("#presence-banner").textContent(),
+        message,
+      );
+      await strictFailure(page, message);
+      if (endpoint === "interviews") assert.equal(seen.tokens.length, 0);
+      assert.equal(seen.recordingRequests, 0);
+      assert.deepEqual(seen.unexpected, []);
+    });
+  }
 }
 
 // These session fixtures exercise page routing, not server authorization.
