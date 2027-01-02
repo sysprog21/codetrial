@@ -409,7 +409,7 @@ const quantifiedProjectProse = (text) =>
   (leadingProjectProse.test(text) || midlineProjectProse.test(text)) &&
   !projectFieldSeparator.test(text) &&
   (/^[Uu]sed\sby\s\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+\p{Lu}/u.test(text) ||
-    /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*(?:[kKmMbB]\b)?[+%]?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b(?!-))\p{Ll}/u.test(
+    /(?<![\d,.]|\p{Lu}\S*\s)\d[\d,.]*(?:%|(?:[kKmMbB]\b)?\+?\s+(?!(?:and|or|for|in|with|on|at|to|by)\b(?!-))\p{Ll})/u.test(
       text.replace(projectToolVersions, " ").replace(projectYear, " "),
     ));
 

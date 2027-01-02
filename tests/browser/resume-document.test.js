@@ -808,6 +808,7 @@ test("a quantified project prose line stays in the items", () => {
       ? `Sample Cache | ${organization}`
       : "Sample Cache";
     for (const result of [
+      "Used to cut latency by 40%",
       "Used by 500 daily users in production",
       "Used by 500 customers",
       "Used by 500 users at scale",
