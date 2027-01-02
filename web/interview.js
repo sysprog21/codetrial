@@ -335,6 +335,8 @@ const FORMAT_BUTTONS = {
 // The agent reads the editor once per 2s watch tick, so publishing every
 // keystroke sends ~10x more full-buffer packets than anyone consumes.
 const CODE_PUBLISH_DEBOUNCE_MS = 300;
+// Past the five seconds the agent may hold the behavioral round for a judgment.
+const ROUND_ANSWER_MS = 10000;
 const LIVEKIT_SDK_LOAD_TIMEOUT_MS = 20_000;
 // How long Start waits for a pending judge, which only C needs, before the
 // token names the language. A slow judge must not hold the interview back.
@@ -596,6 +598,8 @@ const state = {
   language: "python",
   // Thresholds already announced, so tickTimer publishes each one once.
   roundTransitionSent: false,
+  // When to stop expecting the answer to that request, zero once it came.
+  roundAnswerBy: 0,
   timeWarningSent: false,
   // Wall-clock deadline, set when the interview starts. The countdown is
   // derived from it rather than accumulated, so throttling and suspend cannot
@@ -1820,6 +1824,9 @@ function workspaceEdited() {
     flushPendingEditorPublish,
     CODE_PUBLISH_DEBOUNCE_MS,
   );
+  // The answer locks the editor whenever it lands, and an edit still waiting
+  // then would be in the report without having been graded.
+  if (roundAnswerOwed()) flushPendingEditorPublish();
 }
 
 /// True when nobody is signed in, in which case the candidate is sent back to
@@ -3700,8 +3707,13 @@ function startingLanguage() {
 /// buffer to switch, only the language the token will name.
 function chooseLanguage(language) {
   languageChoiceCommitted = true;
-  if (problem) setLanguage(language);
-  else if (languages.includes(language)) state.language = language;
+  // The behavioral round freezes the tab with the code: the agent grades the
+  // one it opened on, and the report has to show the same one.
+  if (problem) {
+    if (frameworkRound === "coding") setLanguage(language);
+    // Not left to the debounce, for the reason workspaceEdited gives.
+    if (roundAnswerOwed()) flushPendingLanguagePublish();
+  } else if (languages.includes(language)) state.language = language;
   nodes.languageSelect.value = state.language;
   nodes.preflightLanguage.value = state.language;
 }
@@ -3766,7 +3778,9 @@ function applyLanguages(spec) {
       ? option.dataset.label + " (unavailable: " + availability.reason + ")"
       : option.dataset.label;
     option.title = availability?.message ?? "";
-    option.disabled = availability !== null;
+    option.disabled =
+      availability !== null ||
+      (frameworkRound === "behavioral" && option.value !== state.language);
   }
   nodes.languageSelect.title =
     languageAvailability(state.language, spec)?.message ?? "";
@@ -3939,12 +3953,21 @@ function tickTimer() {
   // opens and the warning is never spoken. Asking whether the clock is past
   // the threshold is true on every tick after it, so nothing has to be caught,
   // and the flag makes it happen once.
+  // Not while the link is down: edits queued behind the request would all
+  // arrive after the round had opened, and the agent refuses code from there.
+  // Nor on the tick that ends the interview, which would open a round with no
+  // time left for its question.
   if (
     interviewLoop === "coding_behavioral" &&
     !state.roundTransitionSent &&
+    state.connected &&
+    !tick.expired &&
     tick.remaining <= behavioralMinutes * 60
   ) {
     state.roundTransitionSent = true;
+    state.roundAnswerBy = Date.now() + ROUND_ANSWER_MS;
+    // Ahead of the request, for the same refusal.
+    flushPendingCodePublish();
     // No remainingSeconds: the agent decides the round boundary from its own
     // clock, and a number on the wire that nothing reads is one the next
     // reader assumes is checked.
@@ -3959,7 +3982,14 @@ function tickTimer() {
       interviewLoop,
     });
   }
-  if (tick.urgent && !state.timeWarningSent) {
+  // After the answer to the request above: the agent may hold that request for
+  // a judgment, and a warning read first would skip the round.
+  if (
+    tick.urgent &&
+    !state.timeWarningSent &&
+    state.connected &&
+    !roundAnswerOwed()
+  ) {
     state.timeWarningSent = true;
     void publish(topics.control, timeWarningPayload(tick.remaining));
   }
@@ -4085,6 +4115,7 @@ function receiveControl(bytes, participant, room) {
         status: message.status,
         interviewLoop,
       });
+      state.roundAnswerBy = 0;
       if (message.status === "started") {
         nodes.editor.disabled = true;
         nodes.run.disabled = true;
@@ -4093,7 +4124,7 @@ function receiveControl(bytes, participant, room) {
         frameworkRound = "behavioral";
         if (whiteboard) paintBoard();
         else exampleBoard?.refresh();
-        updateRunAvailability();
+        applyLanguages(appliedJudge);
         renderFrameworkProgress();
         // The card sits above the ending overlay, which hides it on the way
         // in; a notice the agent retried after End must not bring it back.
@@ -4103,6 +4134,12 @@ function receiveControl(bytes, participant, room) {
   } catch {
     // Untrusted data packets that are not valid controls are ignored.
   }
+}
+
+/// Whether an edit has to go out at once. Not while the link is down, where a
+/// packet a keystroke would fill the queue the end of the interview needs.
+function roundAnswerOwed() {
+  return state.connected && Date.now() < state.roundAnswerBy;
 }
 
 /// Whether the coding exercise is over, by round or by the interview ending.
