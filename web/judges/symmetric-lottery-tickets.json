@@ -39,16 +39,100 @@
       "expected": true
     },
     {
-      "label": "four digits, not a palindrome",
+      "label": "four digits, not mirrored",
       "input": [
         1231
       ],
       "expected": false
     },
     {
-      "label": "seven digits, not a palindrome",
+      "label": "seven digits, not mirrored",
       "input": [
         1100111
+      ],
+      "expected": false
+    },
+    {
+      "label": "negative single digit",
+      "input": [
+        -1
+      ],
+      "expected": false
+    },
+    {
+      "label": "positive single digit",
+      "input": [
+        7
+      ],
+      "expected": true
+    },
+    {
+      "label": "two distinct nonzero digits",
+      "input": [
+        12
+      ],
+      "expected": false
+    },
+    {
+      "label": "mirrored number with internal zeros",
+      "input": [
+        1010101
+      ],
+      "expected": true
+    },
+    {
+      "label": "large ten-digit mirrored number",
+      "input": [
+        2147447412
+      ],
+      "expected": true
+    },
+    {
+      "label": "maximum signed 32-bit integer",
+      "input": [
+        2147483647
+      ],
+      "expected": false
+    },
+    {
+      "label": "ten digits, not mirrored",
+      "input": [
+        2147457412
+      ],
+      "expected": false
+    },
+    {
+      "label": "six digits with four distinct values",
+      "input": [
+        123431
+      ],
+      "expected": false
+    },
+    {
+      "label": "six digits with three distinct values",
+      "input": [
+        123231
+      ],
+      "expected": false
+    },
+    {
+      "label": "four digits with two zeros",
+      "input": [
+        1001
+      ],
+      "expected": true
+    },
+    {
+      "label": "five-digit mirrored number",
+      "input": [
+        45654
+      ],
+      "expected": true
+    },
+    {
+      "label": "four digits, outer digits differ",
+      "input": [
+        1223
       ],
       "expected": false
     }
