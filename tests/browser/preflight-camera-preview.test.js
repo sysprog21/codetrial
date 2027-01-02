@@ -30,6 +30,15 @@ async function provideMicrophoneSignal(page) {
   });
 }
 
+/// Serves the page as a server that records interviews does.
+const serveRecording = (page) =>
+  page.route("**/runtime-config.js", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: runtimeConfig({ recording: true }),
+    }),
+  );
+
 /// Waits until the camera preview is drawing frames.
 const previewShown = (page) =>
   page.waitForFunction(() => {
@@ -645,12 +654,7 @@ it("the preflight status is written only when its words change", async (t) => {
 
 it("a recorded interview does not offer to hand the camera to Meet", async (t) => {
   const page = await openPage(t);
-  await page.route("**/runtime-config.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: runtimeConfig({ recording: true }),
-    }),
-  );
+  await serveRecording(page);
   // Chosen in an earlier interview, on a server that records nothing.
   await page.addInitScript(
     (key) => localStorage.setItem(key, "1"),
@@ -668,4 +672,54 @@ it("a recorded interview does not offer to hand the camera to Meet", async (t) =
     "1",
     "the choice is kept for an interview that can honor it",
   );
+});
+
+/// Opens the preflight on a computer that has a microphone and no camera.
+async function openWithoutCamera(t) {
+  const page = await openPage(t);
+  await provideMicrophoneSignal(page);
+  await page.addInitScript(() => {
+    const capture = navigator.mediaDevices.getUserMedia.bind(
+      navigator.mediaDevices,
+    );
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      if (constraints.video)
+        throw new DOMException("Requested device not found", "NotFoundError");
+      return capture(constraints);
+    };
+  });
+  return page;
+}
+
+const cameraAdvice = async (page) => {
+  const status = page.locator("#audio-check-status");
+  await status.filter({ hasText: "Camera unavailable" }).waitFor();
+  return status.innerText();
+};
+
+it("the button the missing-camera advice names opens the interview", async (t) => {
+  const page = await openWithoutCamera(t);
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
+  const [, name] = (await cameraAdvice(page)).match(/choose "([^"]+)"/) ?? [];
+  assert.ok(name, "the advice must name the way past a missing camera");
+  // The advice sends the candidate to this step, so the two must agree.
+  assert.equal(
+    await page.locator("#camera-state").innerText(),
+    "no camera found.",
+  );
+  await page.locator("#audio-heard").click();
+  await page.locator("#audio-step-mic.done").waitFor();
+  assert.equal(await page.locator("#audio-check-join").isDisabled(), true);
+  await page.getByRole("button", { name, exact: true }).click();
+  await waitForEnabled(page, "#audio-check-join");
+});
+
+it("a recorded interview does not suggest skipping a missing camera", async (t) => {
+  const page = await openWithoutCamera(t);
+  await serveRecording(page);
+  await page.goto(`${base}/interview.html?problem=chargeback-pair-match`);
+  const advice = await cameraAdvice(page);
+  assert.match(advice, /Connect a camera/);
+  assert.doesNotMatch(advice, /without camera/);
+  assert.equal(await page.locator("#camera-skip").isVisible(), false);
 });
