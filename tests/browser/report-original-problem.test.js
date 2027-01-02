@@ -58,7 +58,7 @@ it("a late original-problem lookup cannot put recording A's link on B", async ()
   await page.route("**/api/recordings/*/events?*", (route) =>
     route.fulfill({ json: { events: [] } }),
   );
-  await page.route("**/api/reports", (route) =>
+  await page.route("**/api/reports?interview=*", (route) =>
     route.fulfill({
       json: {
         reports: [

@@ -471,7 +471,7 @@ test("the response window panel says what the number is worth, in words a test c
       "/render.js",
       "/report-original-problem.js",
       "/request.js",
-      "/api/reports",
+      "/api/reports?interview=",
       "/problem-picker.js",
       "/audio-output.js",
       "sessionStorage",

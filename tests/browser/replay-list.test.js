@@ -4,8 +4,9 @@ import { until } from "./wait.js";
 
 browserSuite();
 
-const recording = (recordingId) => ({
+const recording = (recordingId, interviewId = recordingId) => ({
   recordingId,
+  interviewId,
   createdAt: 1_770_000_000,
   state: "ready",
 });
@@ -79,7 +80,7 @@ it("a list, a recording or a report the server never answers is given up on", as
   await stall("/api/recordings", { recordings: [recording("one")] });
   await stall("/api/recordings/one", recording("one"));
   await stall("/api/recordings/one/events?avatar=history", { events: [] });
-  await stall("/api/reports", { reports: [] });
+  await stall("/api/reports?interview=one", { reports: [] });
   await page.goto(`${base}/replay.html`);
   await waitForText(page, "#replay-empty", "Could not read your recordings.");
   assert.equal(await page.locator("#replay-more").isEnabled(), true);
@@ -94,7 +95,11 @@ it("a list, a recording or a report the server never answers is given up on", as
       "#replay-tests",
       "Could not load the replay for this interview.",
     ],
-    ["/api/reports", "#replay-report", "Could not load the report."],
+    [
+      "/api/reports?interview=one",
+      "#replay-report",
+      "Could not load the report.",
+    ],
   ]) {
     stalled = path;
     await page.reload();
@@ -103,7 +108,7 @@ it("a list, a recording or a report the server never answers is given up on", as
   }
 });
 
-it("replay events and reports slower than a small request's deadline still load", async (t) => {
+it("slow replay events still load, and a slow report is given up on", async (t) => {
   const page = await openPage(t);
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -130,17 +135,45 @@ it("replay events and reports slower than a small request's deadline still load"
     },
     1000,
   );
-  await answer("/api/reports", { reports: [] }, 1000);
+  await answer("/api/reports?interview=one", { reports: [] }, 1000);
   await page.goto(`${base}/replay.html`);
   await page.locator('[data-recording="one"]').click();
   await page
     .locator("#replay-transcript", { hasText: "slow words" })
     .waitFor({ timeout: 5000 });
-  await waitForText(
-    page,
-    "#replay-report",
-    "No report was saved for this interview.",
+  await waitForText(page, "#replay-report", "Could not load the report.");
+});
+
+it("the replay asks for its own interview's report and no other", async (t) => {
+  const page = await openPage(t);
+  // Not the shape of an id the server issues: it shows the id is escaped.
+  const interviewId = "one&two";
+  await page.route("**/api/recordings", (route) =>
+    route.fulfill({ json: { recordings: [recording("one", interviewId)] } }),
   );
+  await page.route("**/api/recordings/one", (route) =>
+    route.fulfill({ json: recording("one", interviewId) }),
+  );
+  await page.route("**/api/recordings/one/events*", (route) =>
+    route.fulfill({ json: { events: [] } }),
+  );
+  const asked = [];
+  await page.route("**/api/reports*", (route) => {
+    const { search, searchParams } = new URL(route.request().url());
+    asked.push(search);
+    const payload = {
+      interviewId: searchParams.get("interview"),
+      problemTitle: "The interview's own problem",
+      report: {},
+    };
+    return route.fulfill({ json: { reports: [{ payload }] } });
+  });
+  await page.goto(`${base}/replay.html`);
+  await page.locator('[data-recording="one"]').click();
+  await page
+    .locator("#replay-report", { hasText: "The interview's own problem" })
+    .waitFor({ timeout: 5000 });
+  assert.deepEqual(asked, ["?interview=one%26two"]);
 });
 
 for (const [
@@ -178,7 +211,7 @@ for (const [
       const timeout = AbortSignal.timeout.bind(AbortSignal);
       AbortSignal.timeout = (ms) => timeout(ms === 120_000 ? 100 : ms);
     });
-    await page.route("**/api/reports", (route) =>
+    await page.route("**/api/reports?interview=*", (route) =>
       route.fulfill({
         json: {
           reports: [
@@ -209,7 +242,7 @@ it("opening another recording stops the report download of the last one", async 
     route.fulfill({ json: { events: [] } }),
   );
   let asked = 0;
-  await page.route("**/api/reports", (route) =>
+  await page.route("**/api/reports?interview=*", (route) =>
     ++asked === 1
       ? new Promise(() => {})
       : route.fulfill({ json: { reports: [] } }),
@@ -225,7 +258,7 @@ it("opening another recording stops the report download of the last one", async 
     "No report was saved for this interview.",
   );
   await until(() => stopped.length, "the first download to stop");
-  assert.deepEqual(stopped, [`${base}/api/reports`]);
+  assert.deepEqual(stopped, [`${base}/api/reports?interview=a`]);
 });
 
 it("a report loads in an engine without AbortSignal.any", async (t) => {
@@ -233,7 +266,7 @@ it("a report loads in an engine without AbortSignal.any", async (t) => {
     route.fulfill({ json: { events: [] } }),
   );
   await page.evaluate(() => delete AbortSignal.any);
-  await page.route("**/api/reports", (route) =>
+  await page.route("**/api/reports?interview=*", (route) =>
     route.fulfill({ json: { reports: [] } }),
   );
   await page.locator('[data-recording="a"]').click();
@@ -248,7 +281,7 @@ it("an expired replay with no error body still replaces the earlier availability
   const page = await replayPage(t, ["a"], (_id, route) =>
     route.fulfill({ status: 410 }),
   );
-  await page.route("**/api/reports", (route) =>
+  await page.route("**/api/reports?interview=*", (route) =>
     route.fulfill({ json: { reports: [] } }),
   );
   await page.locator('[data-recording="a"]').click();
@@ -260,11 +293,11 @@ it("an expired replay with no error body still replaces the earlier availability
 async function replayPage(t, ids, events) {
   const page = await openPage(t);
   await page.route("**/api/recordings", (route) =>
-    route.fulfill({ json: { recordings: ids.map(recording) } }),
+    route.fulfill({ json: { recordings: ids.map((id) => recording(id)) } }),
   );
   for (const id of ids) {
     await page.route(`**/api/recordings/${id}`, (route) =>
-      route.fulfill({ json: { ...recording(id), interviewId: id } }),
+      route.fulfill({ json: recording(id) }),
     );
     await page.route(`**/api/recordings/${id}/events*`, (route) =>
       events(id, route),
@@ -284,7 +317,7 @@ it("a recording opened again shows one transcript, not two", async (t) => {
       json: { events: [{ kind: "transcript", at: 1, payload: { text: id } }] },
     });
   });
-  await page.route("**/api/reports", (route) =>
+  await page.route("**/api/reports?interview=*", (route) =>
     route.fulfill({ json: { reports: [] } }),
   );
   await page.locator('[data-recording="a"]').click();
@@ -313,7 +346,7 @@ it("a report the network dropped leaves the replay it belongs to", async (t) => 
       },
     }),
   );
-  await page.route("**/api/reports", (route) => route.abort());
+  await page.route("**/api/reports?interview=*", (route) => route.abort());
   await page.locator('[data-recording="a"]').click();
   await waitForText(page, "#replay-report", "Could not load the report.");
   assert.equal(

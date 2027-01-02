@@ -6,16 +6,18 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{Path as UriPath, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path as UriPath, Query, State};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::accounts::{
-    Accounts, MAX_INTERVIEWS_PER_USER, MAX_REPORT_BYTES, MAX_REPORTS_PER_USER, ReportSave,
-    blocking, create_interview, delete_report, delete_reports, list_reports, random_token,
-    save_report,
+    Accounts, MAX_INTERVIEWS_PER_USER, MAX_REPORT_BYTES, MAX_REPORT_INTERVIEW_ID_BYTES,
+    MAX_REPORTS_PER_USER, ReportSave, blocking, create_interview, delete_report, delete_reports,
+    indexable_interview_id, list_reports, random_token, report_for_interview, save_report,
 };
 use crate::current_epoch_seconds_i64;
 
@@ -121,14 +123,48 @@ pub(super) struct ParsedReport {
     _permit: OwnedSemaphorePermit,
 }
 
+/// What `GET /api/reports` may be narrowed to.
+#[derive(Deserialize)]
+pub(crate) struct ReportsQuery {
+    interview: Option<String>,
+}
+
+/// Every report the account holds, or with `?interview=` the newest one saved
+/// for that interview.
+///
 /// Written straight from the stored text, in the blocking pool: the list can
 /// be 200 reports at `MAX_REPORT_BYTES`, and `json!` would parse each payload
 /// back into a value.
-pub(crate) async fn list_reports_handler(Owner { accounts, user }: Owner) -> Response {
-    match blocking(move || list_reports(&accounts, user.id)).await {
+///
+/// An interview no report can be indexed under, or one named twice, is refused:
+/// answering it with the whole list would send up to 75 MiB to a page that
+/// asked for one report.
+pub(crate) async fn list_reports_handler(
+    Owner { accounts, user }: Owner,
+    query: Result<Query<ReportsQuery>, QueryRejection>,
+) -> Response {
+    let interview = match query {
+        Ok(Query(ReportsQuery { interview })) => interview,
+        Err(_) => return invalid_report_interview(),
+    };
+    let read = match interview {
+        None => blocking(move || list_reports(&accounts, user.id)).await,
+        Some(id) if indexable_interview_id(&id) => {
+            blocking(move || report_for_interview(&accounts, user.id, &id)).await
+        }
+        Some(_) => return invalid_report_interview(),
+    };
+    match read {
         Ok(body) => json_text_response(StatusCode::OK, body),
         Err(_) => server_error("Could not read reports."),
     }
+}
+
+fn invalid_report_interview() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        &format!("The interview must be one id of 1 to {MAX_REPORT_INTERVIEW_ID_BYTES} bytes."),
+    )
 }
 
 pub(crate) async fn delete_reports_handler(Owner { accounts, user }: Owner) -> Response {

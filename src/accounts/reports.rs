@@ -25,9 +25,11 @@ pub const MAX_REPORTS_PER_USER: i64 = 200;
 /// and reads this constant.
 ///
 /// It bounds both the body read and the row stored, ids past `ID_ALLOWANCE`
-/// included. What is stored is the server's own serialization of the parsed
-/// body, which can be several times longer than what was sent (`1e15` is
-/// written back as `1000000000000000.0`), so the stored form is measured again.
+/// included. The interview id the row is indexed under is outside it, and adds
+/// at most `MAX_REPORT_INTERVIEW_ID_BYTES`. What is stored is the server's own
+/// serialization of the parsed body, which can be several times longer than
+/// what was sent (`1e15` is written back as `1000000000000000.0`), so the
+/// stored form is measured again.
 /// With `MAX_REPORTS_PER_USER` (200) per user, an account holds at most 75 MiB
 /// of reports.
 ///
@@ -39,8 +41,22 @@ pub const MAX_REPORTS_PER_USER: i64 = 200;
 ///
 /// The list reads every report an account holds, so it is bounded by the same
 /// 200 x 384 KiB of stored text, and it never parses a payload
-/// (`list_reports`): parsed, 200 such reports would come to gigabytes.
+/// (`list_reports`): parsed, 200 such reports would come to gigabytes. One
+/// interview's report is found by its indexed column (`report_for_interview`),
+/// so that read parses none either and holds the connection for one row.
 pub const MAX_REPORT_BYTES: usize = 384 * 1024;
+
+/// The longest interview id a report is indexed under, in bytes. The ids this
+/// server issues are 22; one past this is the client's own text, and is left
+/// out of the index rather than stored a second time.
+pub const MAX_REPORT_INTERVIEW_ID_BYTES: usize = 128;
+
+/// Whether a report can be indexed under this interview id, and so asked for
+/// by it. A save and the route both ask here: if they disagreed, a saved report
+/// could be one its own replay cannot reach.
+pub fn indexable_interview_id(id: &str) -> bool {
+    (1..=MAX_REPORT_INTERVIEW_ID_BYTES).contains(&id.len())
+}
 
 /// Four outcomes the caller has to tell apart: a bool could not distinguish
 /// "that id is someone else's" from "you are out of room", and they need
@@ -69,17 +85,47 @@ pub enum ReportSave {
 /// reports at `MAX_REPORT_BYTES`, so a second whole copy of it, or of any
 /// parsed payload, is what this avoids.
 pub fn list_reports(accounts: &Accounts, user_id: i64) -> rusqlite::Result<Vec<u8>> {
+    write_reports(
+        accounts,
+        &format!("WHERE user_id = ?1 {NEWEST_FIRST}"),
+        [user_id],
+    )
+}
+
+/// The newest report this account saved for one interview, in the shape of
+/// [`list_reports`] with one row or none.
+///
+/// The order is the list's, so an interview two reports name answers with the
+/// row a reader of the whole list would meet first. Matched on the owner as
+/// well, because a report names whatever interview its client wrote in it.
+pub fn report_for_interview(
+    accounts: &Accounts,
+    user_id: i64,
+    interview_id: &str,
+) -> rusqlite::Result<Vec<u8>> {
+    write_reports(
+        accounts,
+        &format!("WHERE user_id = ?1 AND interview_id = ?2 {NEWEST_FIRST} LIMIT 1"),
+        (user_id, interview_id),
+    )
+}
+
+/// The one order reports are read in; [`list_reports`] says why the id is in
+/// it.
+const NEWEST_FIRST: &str = "ORDER BY updated_at DESC, created_at DESC, id DESC";
+
+/// The rows `selection` picks, as [`list_reports`] describes them.
+fn write_reports(
+    accounts: &Accounts,
+    selection: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<u8>> {
     let rows = accounts.with(|connection| {
-        let mut statement = connection.prepare(
-            "
-        SELECT id, problem_id, payload, created_at, updated_at
-        FROM reports
-        WHERE user_id = ?1
-        ORDER BY updated_at DESC, created_at DESC, id DESC
-        ",
-        )?;
+        let mut statement = connection.prepare(&format!(
+            "SELECT id, problem_id, payload, created_at, updated_at FROM reports {selection}"
+        ))?;
         statement
-            .query_map([user_id], |row| {
+            .query_map(params, |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -124,7 +170,7 @@ pub fn list_reports(accounts: &Accounts, user_id: i64) -> rusqlite::Result<Vec<u
 }
 
 /// What one listed row writes beyond its stored text, as
-/// [`list_reports`] sizes its buffer.
+/// [`write_reports`] sizes its buffer.
 const LISTED_ROW_ALLOWANCE: usize = 128;
 
 /// The text around the rows of the list.
@@ -250,6 +296,7 @@ pub fn save_report(
     if payload.get("problemId").is_some() {
         payload["problemId"] = problem_id.into();
     }
+    let interview_id = indexed_interview(&payload);
     let mut stored = Capped(Vec::new());
 
     // A value's only serialization error is its writer's, and this writer
@@ -299,10 +346,12 @@ pub fn save_report(
         connection.execute(
             concat!(
                 "
-        INSERT INTO reports (id, user_id, problem_id, payload, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+        INSERT INTO reports
+            (id, user_id, problem_id, payload, created_at, updated_at, interview_id)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)
         ON CONFLICT(id) DO UPDATE SET
             problem_id = excluded.problem_id,
+            interview_id = excluded.interview_id,
             payload = excluded.payload,
             updated_at = excluded.updated_at
         WHERE reports.user_id = excluded.user_id
@@ -311,7 +360,7 @@ pub fn save_report(
                 " >= ",
                 report_revision!("reports.payload"),
             ),
-            (id, user_id, problem_id, payload.as_str(), now),
+            (id, user_id, problem_id, payload.as_str(), now, interview_id),
         )?;
 
         // The id is the caller's, checked above with the writer reserved, so a
@@ -319,6 +368,15 @@ pub fn save_report(
         // caller asked for is already stored.
         Ok(ReportSave::Saved)
     })
+}
+
+/// The interview a report's row is indexed under, or none when the payload
+/// names none or names one no request can ask for.
+fn indexed_interview(payload: &Value) -> Option<&str> {
+    payload
+        .get("interviewId")
+        .and_then(Value::as_str)
+        .filter(|id| indexable_interview_id(id))
 }
 
 /// What a row's two id columns may hold without counting against

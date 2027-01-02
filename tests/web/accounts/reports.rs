@@ -7,7 +7,7 @@
 
 use super::*;
 
-use codetrial::accounts::{MAX_REPORT_BYTES, MAX_REPORTS_PER_USER};
+use codetrial::accounts::{MAX_REPORT_BYTES, MAX_REPORT_INTERVIEW_ID_BYTES, MAX_REPORTS_PER_USER};
 use codetrial::web::REPORT_RATE_LIMIT;
 
 /// `/api/reports` is an authenticated write whose rate limit bounds how often,
@@ -298,11 +298,24 @@ async fn post_report(
 /// The ids `/api/reports` lists for the account `cookie` signs in, in the
 /// order listed.
 async fn listed_ids(client: &reqwest::Client, base: &str, cookie: &str) -> Vec<String> {
-    let listed = get(client, &format!("{base}/api/reports"), cookie)
-        .await
-        .json::<Value>()
-        .await
-        .unwrap();
+    ids_at(client, &format!("{base}/api/reports"), cookie).await
+}
+
+/// The ids `?interview=` answers with for the account `cookie` signs in.
+async fn ids_for_interview(
+    client: &reqwest::Client,
+    base: &str,
+    cookie: &str,
+    interview: &str,
+) -> Vec<String> {
+    let url = format!("{base}/api/reports?interview={interview}");
+    ids_at(client, &url, cookie).await
+}
+
+async fn ids_at(client: &reqwest::Client, url: &str, cookie: &str) -> Vec<String> {
+    let listed = get(client, url, cookie).await;
+    assert_eq!(listed.status(), 200, "{url}");
+    let listed = listed.json::<Value>().await.unwrap();
     listed["reports"]
         .as_array()
         .unwrap()
@@ -329,6 +342,202 @@ async fn a_report_that_is_mostly_its_id_is_held_to_the_ceiling() {
         assert_eq!(refused.status(), 413);
     }
     assert!(listed_ids(&client, &base, &cookie).await.is_empty());
+    server.shutdown().await;
+    remove_database(path).await;
+}
+
+/// Writes a report row as `save_report` leaves it, with the times a test needs
+/// to place it in the order.
+fn insert_report(
+    path: &std::path::Path,
+    (id, user): (&str, i64),
+    interview: &str,
+    (created_at, updated_at): (i64, i64),
+) {
+    let payload = json!({ "interviewId": interview, "problemId": "two-sum" }).to_string();
+    run(
+        path,
+        "INSERT INTO reports
+             (id, user_id, problem_id, payload, created_at, updated_at, interview_id)
+         VALUES (?1, ?2, 'two-sum', ?3, ?4, ?5, ?6)",
+        (id, user, payload, created_at, updated_at, interview),
+    );
+}
+
+/// The replay page wants one report, and the account may hold 200. A saved
+/// report is answered alone, in the list's own shape; an interview with none is
+/// an empty list, not an error; and the bare route still lists everything.
+#[tokio::test]
+async fn one_interviews_report_is_answered_alone() {
+    let (config, cookie, path) = signed_in_web_config("report-one-interview");
+    let (base, server) = spawn_web_server(config).await;
+    let client = http_client();
+    for (id, interview) in [("one", "int-1"), ("two", "int-2")] {
+        let report = json!({ "id": id, "interviewId": interview, "problemId": "two-sum" });
+        let saved = post_report(&client, &base, &cookie, report.to_string()).await;
+        assert_eq!(saved.status(), 200);
+    }
+
+    let url = format!("{base}/api/reports");
+    let listed = get(&client, &url, &cookie).await;
+    let listed = listed.json::<Value>().await.unwrap();
+    let rows = listed["reports"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "the bare route lists every report");
+    let expected = rows.iter().find(|row| row["id"] == "one").unwrap();
+
+    let answered = get(&client, &format!("{url}?interview=int-1"), &cookie).await;
+    assert_eq!(answered.status(), 200);
+    assert_eq!(
+        answered.json::<Value>().await.unwrap(),
+        json!({ "reports": [expected] }),
+        "the row is the one the list holds"
+    );
+    let missing = get(&client, &format!("{url}?interview=int-3"), &cookie).await;
+    assert_eq!(missing.status(), 200);
+    assert_eq!(
+        missing.json::<Value>().await.unwrap(),
+        json!({ "reports": [] })
+    );
+
+    server.shutdown().await;
+    remove_database(path).await;
+}
+
+/// A report names whatever interview its client wrote, so another account can
+/// save one naming this account's interview. It is not this account's report,
+/// even when it is the newer of the two or the only one.
+#[tokio::test]
+async fn another_accounts_report_for_the_interview_is_not_answered() {
+    let (config, cookie, path) = signed_in_web_config("report-foreign-interview");
+    let other = super::tasks::second_session_account(&path);
+    insert_report(&path, ("mine", 1), "shared", (1, 1));
+    insert_report(&path, ("theirs", 2), "shared", (2, 2));
+    insert_report(&path, ("only-theirs", 2), "foreign", (2, 2));
+    let (base, server) = spawn_web_server(config).await;
+    let client = http_client();
+
+    assert_eq!(
+        ids_for_interview(&client, &base, &cookie, "shared").await,
+        ["mine"]
+    );
+    assert_eq!(
+        ids_for_interview(&client, &base, &other, "shared").await,
+        ["theirs"]
+    );
+    assert!(
+        ids_for_interview(&client, &base, &cookie, "foreign")
+            .await
+            .is_empty()
+    );
+
+    server.shutdown().await;
+    remove_database(path).await;
+}
+
+/// Two reports can name one interview, and the replay has always shown the one
+/// that comes first in the list. Each pair ties on every key before the one it
+/// is about. The winner goes in last, since rows that tie come back in the
+/// order they went in when nothing sorts them.
+#[tokio::test]
+async fn the_newest_report_for_an_interview_is_answered() {
+    let (config, cookie, path) = signed_in_web_config("report-newest-interview");
+    insert_report(&path, ("z-old", 1), "updated", (9, 1));
+    insert_report(&path, ("a-new", 1), "updated", (1, 2));
+    insert_report(&path, ("z-first", 1), "created", (1, 3));
+    insert_report(&path, ("a-second", 1), "created", (2, 3));
+    insert_report(&path, ("a", 1), "tied", (4, 4));
+    insert_report(&path, ("b", 1), "tied", (4, 4));
+    let (base, server) = spawn_web_server(config).await;
+    let client = http_client();
+
+    let all = listed_ids(&client, &base, &cookie).await;
+    for (interview, newest, older) in [
+        ("updated", "a-new", "z-old"),
+        ("created", "a-second", "z-first"),
+        ("tied", "b", "a"),
+    ] {
+        let place = |id: &str| all.iter().position(|listed| listed == id).unwrap();
+        assert!(place(newest) < place(older), "the list says so too");
+        assert_eq!(
+            ids_for_interview(&client, &base, &cookie, interview).await,
+            [newest],
+            "{interview}"
+        );
+    }
+
+    server.shutdown().await;
+    remove_database(path).await;
+}
+
+/// A malformed interview is refused, never answered with the whole list, which
+/// is what the parameter exists to avoid sending. The bound is in bytes and is
+/// the one a report is indexed under, so the longest id indexed can be asked
+/// for. Someone signed out learns nothing about the parameter.
+#[tokio::test]
+async fn an_empty_repeated_or_oversized_interview_is_refused() {
+    let (config, cookie, path) = signed_in_web_config("report-bad-interview");
+    let longest = "i".repeat(MAX_REPORT_INTERVIEW_ID_BYTES);
+    insert_report(&path, ("longest", 1), &longest, (1, 1));
+    insert_report(&path, ("shortest", 1), "i", (1, 1));
+    let (base, server) = spawn_web_server(config).await;
+    let client = http_client();
+
+    assert_eq!(
+        ids_for_interview(&client, &base, &cookie, &longest).await,
+        ["longest"]
+    );
+    assert_eq!(
+        ids_for_interview(&client, &base, &cookie, "i").await,
+        ["shortest"]
+    );
+    let over = format!("interview={longest}i");
+
+    // 65 characters of two bytes each, so a bound counted in characters would
+    // accept it.
+    let over_in_bytes = format!("interview={}", "%C3%A9".repeat(65));
+    for query in [
+        "interview",
+        "interview=",
+        "interview=a&interview=b",
+        over.as_str(),
+        over_in_bytes.as_str(),
+    ] {
+        let url = format!("{base}/api/reports?{query}");
+        let refused = get(&client, &url, &cookie).await;
+        assert_eq!(refused.status(), 400, "{query}");
+        assert_eq!(
+            refused.json::<Value>().await.unwrap()["error"],
+            "The interview must be one id of 1 to 128 bytes."
+        );
+        let signed_out = client.get(&url).send().await.unwrap();
+        assert_eq!(signed_out.status(), 401, "{query}");
+    }
+
+    server.shutdown().await;
+    remove_database(path).await;
+}
+
+/// A payload that is not JSON, which only a hand edit stores, is listed as
+/// `null`. It must not take the lookup of a sound report down with it, as a
+/// filter that parsed every payload would.
+#[tokio::test]
+async fn an_unreadable_report_does_not_hide_another() {
+    let (config, cookie, path) = signed_in_web_config("report-unreadable-neighbor");
+    insert_report(&path, ("sound", 1), "int-1", (1, 1));
+    insert_report(&path, ("edited", 1), "int-2", (2, 2));
+    run(
+        &path,
+        "UPDATE reports SET payload = 'not json' WHERE id = 'edited'",
+        [],
+    );
+    let (base, server) = spawn_web_server(config).await;
+    let client = http_client();
+
+    assert_eq!(
+        ids_for_interview(&client, &base, &cookie, "int-1").await,
+        ["sound"]
+    );
+
     server.shutdown().await;
     remove_database(path).await;
 }

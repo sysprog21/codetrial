@@ -5,7 +5,7 @@ use std::path::Path;
 /// Bumped whenever a migration is added below. SQLite carries it in the file
 /// header, so an existing database announces which migrations it has already
 /// run instead of quietly keeping an old shape behind `IF NOT EXISTS`.
-pub const ACCOUNT_SCHEMA_VERSION: i64 = 18;
+pub const ACCOUNT_SCHEMA_VERSION: i64 = 19;
 
 /// Migrations in order, each one taking the database from index `n` to `n + 1`.
 /// Append, never edit: an entry that has already run somewhere will not run
@@ -33,6 +33,7 @@ const ACCOUNT_MIGRATIONS: &[&str] = &[
     ADD_DRIVE_DELIVERY_COLUMNS,
     INDEX_REPLAY_EVENTS_BY_SIZE,
     ADD_DRIVE_PERMISSION_EXPIRES_AT,
+    INDEX_REPORTS_BY_INTERVIEW,
 ];
 
 pub fn initialize_account_database(path: &Path) -> rusqlite::Result<()> {
@@ -66,12 +67,14 @@ pub(crate) fn initialize_connection(connection: &mut rusqlite::Connection) -> ru
     // inside SQLite's busy handler, and a pause on top of that is rounding
     // error on a wait that long.
     //
-    // The ceiling, stated because no test reaches it: this only matters when a
-    // lock outlives a five second timeout, which needs a migration slower than
-    // anything in ACCOUNT_MIGRATIONS today. Reaching it would mean sleeping
-    // past that timeout in a unit test, so it is argued rather than proven. The
-    // reason it is here at all is the asymmetry, since losing the race costs a
-    // process-lifetime 503 while the guard costs eight lines.
+    // One timeout is not always enough. `INDEX_REPORTS_BY_INTERVIEW` rewrites
+    // every stored report under the write lock, over a second for each account
+    // full of them, so a few such accounts outlast it. A second server started
+    // meanwhile waits here, and once the first commits it finds the work done.
+    // If every attempt expires it has written nothing: it refuses to start
+    // (`launch::initialize_accounts`), and starting it again after the first
+    // has committed works. No test reaches this, since one would have to sleep
+    // past the timeout.
     let mut attempts = 0;
     loop {
         attempts += 1;
@@ -85,8 +88,8 @@ pub(crate) fn initialize_connection(connection: &mut rusqlite::Connection) -> ru
     }
 }
 
-/// Three tries at five seconds each, which outlasts any migration this schema
-/// is likely to grow and still fails inside a deployment's patience.
+/// Three tries at five seconds each, which still fails inside a deployment's
+/// patience. A migration over many full accounts can outlast all three.
 const MIGRATION_ATTEMPTS: u32 = 3;
 
 fn is_locked(error: &rusqlite::Error) -> bool {
@@ -598,6 +601,34 @@ const INDEX_REPORTS_BY_USER: &str = "
         CREATE INDEX IF NOT EXISTS reports_by_user ON reports(user_id);
 ";
 
+/// The interview a report grades, beside the payload that names it, so one
+/// interview's report is found without reading the others.
+///
+/// Filtering on `json_extract` instead parses every payload the account holds
+/// while the one connection is held: for 200 reports at `MAX_REPORT_BYTES`
+/// made of small numbers that took longer than reading them all.
+///
+/// The backfill keeps what `save_report` would: a string of 1 to 128 bytes.
+/// `json_valid` comes first in a `CASE`, because one payload that is not JSON,
+/// which only a hand edit stores, would otherwise fail the statement and take
+/// startup with it.
+///
+/// The index leads with the account, so it also serves every read
+/// `reports_by_user` did, and that one goes: a save would maintain both.
+const INDEX_REPORTS_BY_INTERVIEW: &str = "
+        ALTER TABLE reports ADD COLUMN interview_id TEXT;
+
+        UPDATE reports SET interview_id = json_extract(payload, '$.interviewId')
+        WHERE CASE WHEN json_valid(payload)
+            THEN json_type(payload, '$.interviewId') = 'text'
+                AND length(CAST(json_extract(payload, '$.interviewId') AS BLOB))
+                    BETWEEN 1 AND 128
+            ELSE 0 END;
+
+        CREATE INDEX reports_by_interview ON reports(user_id, interview_id);
+        DROP INDEX IF EXISTS reports_by_user;
+";
+
 #[cfg(test)]
 #[path = "../../tests/unit/accounts/schema.migration_tests.rs"]
 mod migration_tests;
@@ -609,6 +640,10 @@ mod peer_migration_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/accounts/peer_sessions_index.rs"]
 mod peer_sessions_index_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/accounts/report_interview_migration.rs"]
+mod report_interview_migration_tests;
 
 #[cfg(test)]
 #[path = "../../tests/unit/accounts/schema_version_error.rs"]

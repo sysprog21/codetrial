@@ -77,6 +77,40 @@ fn an_older_revision_arriving_late_keeps_the_newer_report() {
     assert_eq!(stored_revision(&accounts), json!(3));
 }
 
+/// The late save may name another interview than the stored one. It moves
+/// neither the payload nor the interview the report is found by, which would
+/// otherwise come apart; a save that is not older moves both.
+#[test]
+fn an_older_revision_naming_another_interview_moves_nothing() {
+    let accounts = crate::accounts::fixture::memory_accounts();
+    let save = |revision: u32, interview: &str| {
+        let payload = json!({ "interviewId": interview, "reportRevision": revision });
+        save_report(&accounts, 1, "revised", "two-sum", payload).unwrap()
+    };
+    let found = |interview: &str| {
+        let body = report_for_interview(&accounts, 1, interview).unwrap();
+        let found: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        found["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["payload"].clone())
+            .collect::<Vec<_>>()
+    };
+    let none: [serde_json::Value; 0] = [];
+
+    assert_eq!(save(2, "first"), ReportSave::Saved);
+    assert_eq!(save(1, "second"), ReportSave::Saved);
+    let kept = json!({ "interviewId": "first", "reportRevision": 2 });
+    assert_eq!(found("first"), [kept]);
+    assert_eq!(found("second"), none);
+
+    assert_eq!(save(2, "second"), ReportSave::Saved);
+    let moved = json!({ "interviewId": "second", "reportRevision": 2 });
+    assert_eq!(found("second"), [moved]);
+    assert_eq!(found("first"), none);
+}
+
 /// A revision the page does not read as a whole number from 0 to
 /// `Number.MAX_SAFE_INTEGER` counts as 0, so it neither holds back a numbered
 /// save nor replaces one.
