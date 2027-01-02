@@ -32,49 +32,298 @@ the words both use, over the words either uses.
 | Names a technique | it names a technique (sort, hash map, two pointers, dynamic programming and the rest of a fixed list) that neither the clue it was served, the scenario brief, nor the candidate's own words already used under any of its names | a technique described without its name |
 | Repeats itself | it has at least 5 spoken words and has an overlap of at least 80% with one of the interviewer's 6 previous turns, other than the last one when the candidate asked to hear it again ("could you repeat that?") | a paraphrase in new words |
 | Asks several things | it holds more than one ask | an ask phrased as a statement |
-| Asks again | one of its asks has an overlap of at least 60% with an earlier ask that the candidate answered in at least 8 words, not counting a turn that asked to hear it again | an answer that was long but off the point |
+| Asks again | one of its asks has an overlap of at least 60% with an earlier ask that the candidate answered in at least 8 words, not counting a turn that asked to hear it again, and the two still overlap by at least 60%, or are said in the same words, without an opening said before them (a condition is not an opening); a "which" or "whose" part that only describes is left out of both | an answer that was long but off the point |
 | Gives a vague bound | the candidate asked for a figure about a size or limit, and the reply hedges one ("roughly 10,000") or does not state the end of the range asked about | a bound stated in words ("ten thousand") |
 
+### What opens an ask
+
 An ask is a sentence or a clause that opens, after a lead-in such as "okay, so"
-or an acknowledgment such as "thanks",
-with a question word, an auxiliary verb ("could", "is", "does"), "explain",
-"describe", "tell me", "walk me" or "talk me". "When", "have", "has" and "do"
-also open statements ("When you're ready, go ahead.", "Have a look at the
+or an acknowledgment such as "thanks", with a question word, an auxiliary verb
+("could", "is", "does"), "explain", "describe", or "tell me", "walk me" or
+"talk me" with words after them, so "Tell me, what is the complexity?" is one
+ask and "Tell me the time complexity, what is the space complexity?" is two.
+"Tell me." alone is no ask. Only words in the phrase's own part count: an aside
+after its comma adds none, so "Tell me, in your own words, what does the
+function return?" is one ask, and a second question counts as it would without
+"tell me" ("Tell me, in your own words, what does the function return, how much
+memory does it use?" is two). A lead-in before the phrase, even one set off by
+a comma, leaves the phrase where the clause begins ("Okay, tell me the time
+complexity, what is the space complexity?" is two). "When", "have", "has" and
+"do" also open statements ("When you're ready, go ahead.", "Have a look at the
 second example.", "Do the same for the right half."), so they open an ask only
-in a sentence that ends with a question mark. When "and" or "or" joins two
-asks, the comma is optional. "What is the edge case and what is the
-complexity?" is two asks with one question mark. Without a comma, an auxiliary
-starts another ask only before a personal pronoun or existential "there". "What
-is the bound and can you improve it?" has two asks. "Which input is sorted and
-has no duplicates?" and "Good. Tell me the complexity." each have one, and so
-do two question words joined ("Explain how and why it works."), a bare one
-after the conjunction ("What happens and why?"), the two sides of "between"
-("the difference between what the test expects and what it returns") and a
-condition with its parts ("When you know the format and how to parse it, what
-do you validate first?"). A question that ends in an auxiliary is still a
-question: "What does the loop do and what terminates it?" has two asks. An
-offer of two choices is one ask: "Would you like to run it, or are you ready to
-move on?", where a yes-or-no question follows "or" after one and either side
-reads as an offer (a preference before it, or "else", "other", "ready" or
-"confident" after it). Two questions joined by "or" ("Does it overflow, or can
-a reader see stale data?") and an "or" after a question word ("What is the
-bound, or can you improve it?") stay two. A part after a comma that "where"
-opens and that goes on as a statement ("the example, where the input is [3,
-3]") describes, and asks nothing; "where else does it fail?" asks. A
-question followed by a comma and another question ("When does it stop, what
-does it return?") is two asks. A condition and the ask after it ("If the list
-is empty, what do you return?", "When it is empty, what then?") are one ask,
-and the condition stays part of what is asked, so the same question under a
-different condition is not asked again. ", and" or ", or" still starts a second
-ask after a "when" question: "When does it stop, and what does it return?" is
-two.
+in a sentence that ends with a question mark. So does "what", "how", "why",
+"where" or "who" straight before a subject or a noun phrase, which without a
+question mark opens a statement's subject or an object: "Walk me through your
+approach, how it handles duplicates." and "But what you have is a good start.
+What is its complexity?" are one ask each. In a question such a part is a
+statement too when a later part asks, so the later ask leads: "What you have
+works, but how would you handle duplicates?" is one ask. "Why" straight before
+a noun phrase asks with its verb left out, so "Why this approach, what are the
+trade-offs?" is two asks; without a question mark it still opens a statement or
+an object ("Walk me through your approach, why the early return matters." is
+one ask).
+
+Where a part opens like an ask but may go on as a statement, the rules below
+ask whether it plainly asks. It does when it opens with an auxiliary before its
+subject ("could you", "could the algorithm"; "is", "are", "have" and "has" only
+before a pronoun, "this", "that" or "there", and "do", "does" and "did" not
+before a noun phrase, since "does the real work" goes on as a statement, though
+"this" or "that" after them is still a subject: "does that make sense"), with
+"what", "how", "why", "where" or "who" not straight before a subject ("how much
+memory", "who retries", but not "what we call the window"), with "when" before
+an auxiliary, with "explain" or "describe", or with a phrase such as "tell me"
+that asks; "which" and "whose" do only when an auxiliary comes before their
+subject within the next four words ("which approach would you pick", but not
+"which is fast"), and "do", "does" or "did" straight after them before a noun
+phrase is their own verb ("which does the merging").
+
+### Conjunctions
+
+When "and" or "or" joins two asks, the comma is optional. "What is the edge
+case and what is the complexity?" is two asks with one question mark. Without a
+comma, an auxiliary starts another ask only before a personal pronoun or
+existential "there". "What is the bound and can you improve it?" has two asks.
+"Which input is sorted and has no duplicates?" and "Good. Tell me the
+complexity." each have one, and so do two question words joined ("Explain how
+and why it works."), a bare one after the conjunction ("What happens and
+why?"), the two sides of "between" ("the difference between what the test
+expects and what it returns") and a condition with its parts ("When you know
+the format and how to parse it, what do you validate first?"). A question that
+ends in an auxiliary is still a question: "What does the loop do and what
+terminates it?" has two asks. A question followed by a comma and another
+question ("When does it stop, what does it return?") is two asks, and so is one
+followed by ", and" or ", or" and another, a "when" question too: "When does it
+stop, and what does it return?" is two.
+
+An offer of two choices is one ask: "Would you like to run it, or are you ready
+to move on?", where a yes-or-no question follows "or" after one and either side
+reads as an offer (a preference before it, or "else", "other", "ready",
+"confident" or "comfortable" after it). Two questions joined by "or" ("Does it
+overflow, or can a reader see stale data?") and an "or" after a question word
+("What is the bound, or can you improve it?") stay two. The preference must be
+in the ask: one in an opening said before it ("Since you would rather use a
+map, can you bound the memory, or does it leak entries?") offers nothing, so
+that is two.
+
+### Conditions and openings
+
+A condition and the ask after it ("If the list is empty, what do you
+return?", "When it is empty, what then?") are one ask, and the condition stays
+part of what is asked. In a sentence that ends with a question mark, any
+leading part that asks nothing is read the same way: "Before we wrap up, could
+you explain the complexity?", "To confirm, what is the total?" and "That works,
+but how would you handle duplicates?" are one ask each, so "Before we wrap up,
+could you explain the complexity? Also, are there any edge cases?" is two. A
+sentence without a question mark keeps its order ("Before we start, let's
+restate the task." asks nothing). A part that plainly asks still leads, so
+"Before we wrap up, could you explain the complexity, what about edge cases?"
+is two, and so does a part that opens with an auxiliary when no part before it
+could hold its subject: "If the list is empty, is the input sorted, what does
+it return?" and "Before we wrap up, does the loop stop, what does it return?"
+are two each.
+
+After a condition or another leading part, a part that opens like an ask but
+goes on as a statement stays behind when a later part of the sentence asks:
+"You used a hash map, which gives constant lookups, so what does it cost in
+memory?" and "The array, once sorted, has duplicates adjacent, so how would you
+skip them?" are one ask each, and so is "Binary search, as you said, is O(log
+n), so what is the total cost?". An ask that "and" or "or" joins on holds no
+part back, since "Before we wrap up, which approach is faster, and why would
+you pick it?" is two.
+
+Whether an auxiliary part goes on a subject before it depends on that part. A
+part can hold a subject unless it opens with a condition, a word that opens an
+ask, a word that opens no noun phrase ("before", "to", "say") or a phrase such
+as "tell me" ("Tell me, in your own words, is the loop linear, does it handle
+duplicates?" is two asks). A part that opens with a bare word rather than a
+determiner or a pronoun is read by what follows it. Straight before the
+auxiliary part it holds one only when its own part has an auxiliary
+("Quicksort is in place, has no extra memory, so what is the total cost?" is
+one ask, while "Honestly, is the input sorted, what does it return?" is two);
+further back it holds one when the part after it is an aside, a condition among
+them ("Binary search, once it runs, is O(log n), so what is the total cost?" is
+one), and none when that part is an opening such as "before we wrap up"
+("Excellent, before we wrap up, is the input sorted, what does it return?" is
+two), where after an opening of its own a condition counts as one too ("Final
+question, if the list is empty, is the input sorted, what does it return?" is
+two). An opening of its own that is one word or ends in a word that names a
+remark ("First", "One more thing", "Quick check", "Final thought", "Last one",
+"First off") holds no subject even with an aside after it ("One more thing, in
+the worst case, is the loop quadratic, how would you fix it?" is two), while a
+noun phrase such as "One pass" does ("One pass, in the worst case, is linear,
+so what is the total cost?" is one). "The second loop, after the sort, does the
+real work, so what is its cost?" and "The helper, which does the merging, runs
+last, so what is left?" are one ask each. A "who" part asks, so "If it fails,
+who retries, what happens next?" is two.
+
+### "But" parts
+
+A "but" part that opens with an auxiliary but does not plainly ask goes on the
+predicate before it: "What happens if the array is sorted, but has
+duplicates?" and "What happens if the worker retries, but does the same work
+twice?" are one ask each, while "What does it return, but does it handle
+duplicates?" is two. After a condition such a part stays with the condition:
+"If the list is sorted, but has duplicates, what does it return?" is one ask.
+It goes on only where something before it asks or sets a condition, or a later
+part asks. After a plain statement it is the question, as after "so": "That
+works, but does the loop stop?" is one ask, so "That works, but does the loop
+stop? Also, what is the time complexity?" is two. In a sentence that ends with
+a question mark, a statement with a subject of its own closes the condition
+before it, so "If the list is empty, it returns zero, but does the loop stop?"
+is one ask too; an aside in the condition does not close it ("If the input,
+which is sorted, holds one item, but has duplicates?" asks nothing), and
+neither does a part that "and" or "or" joins on, which adds to the condition
+("If the list is empty, or it has one item, but is still sorted?" asks
+nothing). Without a
+question mark the condition holds the part still: "If the list is empty, it
+returns zero, but is still slow." asks nothing.
+
+### "Do this" and "do that"
+
+"Do" before "it", "this" or "that" is the verb of an instruction, where a
+question would say "does", so "Could you walk me through it, but do it step by
+step?" and "Could you explain the invariant, and do it in one pass?" are one
+ask each. A question says "do this" or "do that" only before a plural subject:
+two noun phrases joined, the second with a determiner ("Do this function and
+its helper both mutate the list?", "Do this and the previous loop share
+state?") or, when the first has a noun of its own, a bare noun such as a
+technique's name ("Do this approach and binary search give the same result?"),
+or a possessive straight after the noun ("Do this function's callers mutate the
+list?"). A bare word straight after "this and" or "that and" is the
+instruction's next verb, so "Do this and return the index, what does it cost?"
+is one ask. The subject ends at a word that opens no noun phrase, so "Do that
+for the left half and the right half, what does it cost?" is one ask.
+
+After a part that asks, a part that "and" or "but" joins on and that opens with
+"do this" or "do that" is an instruction whatever follows, since its object can
+be plural too: "Could you test it, and do that and the empty case too?" is one
+ask. Where nothing before it asks, the words after the object decide, as they
+do at the start of a sentence: "And do this loop and the next loop share
+state?" and "That works, but do this loop and recursion use the same memory?"
+are one ask each.
+
+### Describing parts
+
+A part after a comma that "where" opens and that goes on as a statement ("the
+example, where the input is [3, 3]") describes, and asks nothing; "where else
+does it fail?" asks. After a question, so does a part that "which", "whose" or
+"when" opens and that goes on as a statement: "Could you explain the loop,
+which handles duplicates?", "Could you explain the loop, which is quadratic?"
+and "To confirm, what does it return, when the list is empty?" are one ask
+each, and "how would you test it, which inputs would you pick?" and "What does
+it return, which case does the loop miss?" are two. Such a part asks when an
+auxiliary comes before its subject (a pronoun, or a noun phrase after an
+auxiliary other than "is", "are", "have" or "has"; after "where" only a
+pronoun, "this" or "that", so "Could you explain this case, where both branches
+do the same work?" is one ask), and a "where" or "when" part also when an
+auxiliary comes straight after it ("when does it stop?"). "Do", "does" or "did"
+straight after "which" or "whose" before a noun phrase is their verb, so "Could
+you explain the helper, which does the merging?" is one ask. "Who" asks there
+in any case ("What does it return, who calls it?" is two), since one that
+describes rarely follows a question about code. Before a tag such a part
+describes as well, as before a later question, and so does any other part that
+does not plainly ask: "Your solution, as written, is O(n), right? What does it
+cost in memory?" is one ask. A tag is a later part that,
+after any lead-in, is "right", "okay", "sure", "yeah", "yes", "correct", "no",
+"agreed", "isn't it" or "don't you think", so "You used a hash map, which gives
+constant lookups, right? What does it cost in memory?" is one ask; a bare "so"
+is no tag ("so, one more thing: what does it return?").
+
+### Colons and dashes
+
+A colon before a space, or an en or em dash, after words that ask nothing sets
+a question apart as a comma does ("but I can ask: what kind of structure
+...?"). It is no break after words that already ask ("Can you clarify one
+thing: is the input sorted?" is one ask), also when they come before an
+earlier comma ("Can you clarify, for example: is the input sorted?"), even
+after an opening set off by a mark of its own ("One last thing: can you
+clarify, for example: is the input sorted?"). Neither is a colon inside a name
+such as `std::is_sorted`, nor a hyphen, which the replies use as a minus
+("amount - token"). Inline code is never split: a comma, a period or a colon
+between backticks belongs to the code, so "Looking at `helper(nums,
+is_sorted)`, what does it return?", "Looking at `nums.sort()`, what does it
+cost?" and "Looking at `lambda x: is_valid(x)`, what does it return?" are one
+ask each, where a name such as `is_sorted` would otherwise read as "is sorted".
+A "where" part after other words only describes them, so a
+mark after it still sets a question apart ("In the second example, where the
+input is empty, your loop exits early, so one question: what does it return?"
+is one ask), while one that opens the sentence is its ask ("Where the input is
+empty, for example: what does it return?" is one as well).
+
+### Accepted misreads
+
+Each rule above reads a common sentence right at the cost of a rarer one. The
+misreads it accepts are listed here, each pinned by a unit test in
+`tests/unit/agent/turn_monitor/asks.rs` (the re-ask row in
+`tests/unit/agent/turn_monitor.rs`). A wrong count in this table is a known
+limit; one that is not in it is a bug. A new misread that is rare and no worse
+than `main` is added here rather than answered with another rule.
+
+| Sentence | Counted | A person | Why it is accepted |
+|---|---|---|---|
+| "Tell me honestly, what is the complexity?" | 2 | 1 | any word after "tell me" makes it ask, so "tell me the complexity" needs no list of what may follow |
+| "What does it return, but does the loop stop?" | 1 | 2 | a "but" part with "does" before a noun phrase goes on the predicate, as in "What happens if the worker retries, but does the same work twice?" |
+| "If the list is empty, but is the input sorted, what does it return?" | 1 | 2 | after a condition such a part stays with it, as "but has duplicates" does |
+| "If the list, the one you sorted, is empty, but has duplicates?" | 1 | 0 | a part with a subject of its own closes the condition, an aside too |
+| "If the list is empty it returns zero, but does the loop stop?" | 0 | 1 | without a comma the statement is read as part of the condition |
+| "What does it return, but do this function and its helper share state?" | 1 | 2 | after a part that asks, "do this" that "but" joins on is an instruction, as in "Could you test it, and do that and the empty case too?" |
+| "Do it in one pass, and do this and the edge cases too?" | 1 | 0 | only a part that asks makes such a part an instruction, and an instruction asks nothing |
+| "Could you test it? And do that and the empty case too?" | 2 | 1 | only the parts of one sentence are read |
+| "Do this and recursion use the same memory?" | 0 | 1 | a bare word straight after "this and" is mostly the next verb ("Do this and return the index, what does it cost?") |
+| "Do this loop and return the index, what does it cost?" | 2 | 1 | after a noun, a bare word after "and" is read as a second noun ("this loop and recursion") |
+| "Do this and that, what does it cost?" | 2 | 1 | a determiner after "and" opens a second noun phrase, as in "Do this and the previous loop share state?" |
+| "What does it return, and one more thing: is it sorted?" | 1 | 2 | a mark after words that already ask is no break ("Can you clarify one thing: is the input sorted?") |
+| "Excellent, if the list is empty, is the input sorted, what does it return?" | 1 | 2 | after a bare word a condition reads as an aside, as in "Binary search, once it runs, is O(log n), so what is the total cost?" |
+| "Quicksort runs in place, has no extra memory, so what is the total cost?" | 2 | 1 | only a part with an auxiliary holds the subject of the auxiliary part straight after it |
+| "One detail, as you said, is the base case, so what happens on an empty list?" | 2 | 1 | a word that names a remark makes an opening ("One more thing, ...") |
+| "The helper, once called, does this work, so what is left?" | 2 | 1 | "this" or "that" after "does" is a subject ("does that make sense") |
+| "Suppose a user, who has two sessions open, logs out, what happens?" | 2 | 1 | a "who" part asks, since one that describes rarely follows a question about code |
+| "Before we wrap up, which does the loop miss, what does it return?" | 1 | 2 | a bare "which" before "does" and a noun phrase reads as "which does the merging" |
+| "Before we wrap up, which approach would do it best, what does it cost?" | 1 | 2 | "would do it" puts no subject straight after the auxiliary |
+| "If n is zero, which branch runs, what does it return?" | 1 | 2 | a "which" question with no inverted auxiliary reads as a description, a known miss |
+| "What is the time complexity, which part dominates?" | 1 | 2 | the same after a question ("which handles duplicates") |
+| "What does it return, which is faster?" | 1 | 2 | "which is" describes ("which is quadratic") |
+| "What does it return, which does the loop miss?" | 1 | 2 | as "which does the merging" |
+| "What does it return, where in memory does the loop keep it?" | 1 | 2 | after "where" only a pronoun, "this" or "that" inverts ("where both branches do the same work") |
+| "You used a hash map, which gives constant lookups, and how much memory does it use?" | 2 | 1 | an ask that "and" joins on holds no part back ("which approach is faster, and why would you pick it?") |
+| "If you would rather use a map, can you bound the memory, or does the implementation leak entries?" | 1 | 2 | a condition is part of the ask, so a preference in it still offers, a known miss |
+| "To confirm, which index is returned, right?" | 0 | 1 | a "which" part before a tag describes, as before a later question ("which gives constant lookups, right?") |
+| "Looking at `helper(nums, is_sorted), what does it return?" | 2 | 1 | a backtick with no other after it opens no code, so a stray one cannot join the rest of a reply |
+| "Why this is slow is clear, but what would you change?" | 2 | 1 | "why" before a noun phrase asks with its verb left out ("why the early return") |
+| "Walk me through your approach, who calls it." | 2 | 1 | "who" asks in any case, since one that describes rarely follows a question about code |
+| "Looking at your helper, could you do that?" after "Looking at your helper, can you do that?" was answered | no re-ask | a re-ask | asks with no content words of their own are the same only in the same words ("can you do that" is not "what does it do") |
+
+### Asking again
+
+The condition stays part of what is asked, so the same question under a
+different condition is not asked again, and the same question with its
+condition put after it ("What do you return if the list is empty?") is. An
+opening before the condition is set apart without it, so "Before we move on, if
+the list is sorted, what does it return?" does not ask again "Before we move
+on, if the list is empty, what does it return?". Two asks with no content words
+of their own are the same only when they are said in the same words: "Looking
+at your helper, can you do that?" does not ask again "Looking at your helper,
+what does it do?".
 
 The narrower probe of a vague answer that the live prompt allows (flow 3) is
 neither a repeat nor a re-ask: it keeps every content word of the question it
 narrows and adds the specific it narrows to ("on a skewed tree" after "on a
-tree"), and a strict superset of an earlier question never counts. Words that
+tree"), and a strict superset of an earlier question never counts, with or
+without an opening said before either. Words that
 only say a question again ("again", "please", "actually") are not content words,
-so adding them does not make a narrowing.
+so adding them does not make a narrowing. Nor does a part that "which" or
+"whose" opens and that only describes what is asked: it is left out, so "Could
+you explain the time complexity of your nested loop, which handles duplicates?"
+asks again "Could you explain the time complexity of your nested loop?", and
+"If the input, which is sorted, holds one item, what does it return?" asks again
+"If the input holds one item, what does it return?", whatever word opens the
+condition. A "where" or "when" part stays, as a condition does, so "What does it
+return, when the list is empty?" narrows "What does it return?". Such a part
+after the question does not take the lead from it, so "To confirm, which value
+is returned, when the input list is empty?" does not ask again "To confirm,
+which branch runs, when the input list is empty?".
+
+### Technique names
 
 A technique named only as an English word does not count: "the client tries
 again" is not a trie, and "what sort of ordering" is not a sort. Where two

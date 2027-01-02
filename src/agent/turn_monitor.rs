@@ -8,8 +8,10 @@
 //! `tests/common/limits.rs`. The thresholds are stated in
 //! `docs/interviewer-quality.md`.
 
+mod asks;
 mod live;
 use super::report::spelled_words;
+use asks::{asked_content, asks};
 pub use live::{
     EARLY_CLOSE_MINUTES, MonitorFlag, TurnMonitor, check_turn, closing_would_be_early,
     is_stage_direction_leak, observe, observe_and_log, stated_minutes,
@@ -56,18 +58,13 @@ const NOT_TECHNIQUES: &[&str] = &["tries", "tried"];
 /// Lead-ins (`LEAD_INS`) and acknowledgments (`ACKNOWLEDGMENTS`) are not
 /// content words either, without being listed here again.
 const STOPWORDS: &[&str] = &[
-    "a", "an", "the", "but", "to", "of", "in", "on", "at", "for", "with", "is", "are", "was", "be",
-    "it", "its", "this", "that", "these", "those", "you", "your", "we", "i", "me", "my", "do",
-    "does", "did", "can", "could", "would", "will", "should", "what", "how", "why", "s", "t", "if",
+    "a", "an", "the", "to", "of", "in", "on", "at", "for", "with", "is", "are", "was", "be", "it",
+    "its", "this", "that", "these", "those", "you", "your", "we", "i", "me", "my", "do", "does",
+    "did", "can", "could", "would", "will", "should", "what", "how", "why", "s", "t", "if",
     "about", "there", "here", "just",
     // Words that say a question again without changing it: "again", "please".
     "again", "please", "more", "actually", "exactly", "still", "really",
 ];
-
-/// Openers that also start a statement ("When you're ready, go ahead.", "Have
-/// a look at the second example.", "Do the same for the right half."), so they
-/// open an ask only in a sentence that ends with a question mark.
-const QUESTION_ONLY_OPENERS: &[&str] = &["when", "have", "has", "do"];
 
 /// Phrases with which a candidate asks to hear Jim's last turn again, which
 /// Jim then may repeat. "Repeat" alone is left out: an answer about the data
@@ -86,33 +83,16 @@ const REPEAT_REQUESTS: &[&str] = &[
     "pardon",
 ];
 
-/// Auxiliary verbs that can introduce an inverted question.
-const AUXILIARIES: &[&str] = &[
-    "is", "are", "do", "does", "did", "can", "could", "would", "will", "should", "have", "has",
-];
-
-/// Other words that open a question or a request for an answer.
-const ASK_OPENERS: &[&str] = &[
-    "what", "how", "why", "when", "where", "which", "who", "whose", "explain", "describe",
-];
-
-/// Two-word openers that ask for an answer without a question word.
-const ASK_PHRASES: &[[&str; 2]] = &[["tell", "me"], ["walk", "me"], ["talk", "me"]];
-
 /// Discourse words a spoken ask often starts with: "Okay, so what if...".
 const LEAD_INS: &[&str] = &[
     "okay", "ok", "so", "and", "or", "now", "then", "also", "great", "good", "alright", "right",
-    "sure", "well", "next", "nice",
+    "sure", "well", "next", "nice", "but",
 ];
 
 /// Acknowledgments said before a question, which change nothing about it.
 const ACKNOWLEDGMENTS: &[&str] = &[
     "perfect", "thanks", "thank", "cool", "yes", "yeah", "hmm", "um", "uh", "gotcha", "got",
 ];
-
-/// Words that open a condition, after which a comma can start the ask itself:
-/// "If the list is empty, what do you return?".
-const CONDITIONS: &[&str] = &["if", "when", "suppose", "given", "assuming", "once"];
 
 /// A repeat: this share of one earlier turn's content words, or more.
 const REPEAT_OVERLAP: f64 = 0.8;
@@ -300,214 +280,6 @@ fn asks_to_hear_again(answer: &str) -> bool {
         .any(|phrase| uses_term(answer, phrase))
 }
 
-/// Split a comma-delimited part when a conjunction joins two asks. Two
-/// question words joined ("how and why it works"), a bare one after the
-/// conjunction ("what happens and why"), the two sides of "between" and a
-/// condition ("When you know the format and how to parse it") are one ask; a
-/// question that ends in an auxiliary ("what does the loop do") is not a
-/// question word.
-fn coordinated_parts(part: &str) -> impl Iterator<Item = Vec<String>> {
-    let mut words = spelled_words(part);
-    let mut parts = Vec::new();
-    let condition = after_lead_ins(&words)
-        .split_first()
-        .is_some_and(|(first, rest)| {
-            CONDITIONS.contains(&first.as_str())
-                && !rest.first().is_some_and(|word| is_ask_opener(word))
-        });
-    for at in (1..words.len()).rev() {
-        let between = words[..at]
-            .iter()
-            .rposition(|word| word == "between")
-            .is_some_and(|from| {
-                !words[from..at]
-                    .iter()
-                    .any(|word| matches!(word.as_str(), "and" | "or"))
-            });
-        if matches!(words[at].as_str(), "and" | "or")
-            && !condition
-            && !between
-            && words.len() > at + 2
-            && !ASK_OPENERS.contains(&words[at - 1].as_str())
-            && opens_ask(&words[..at])
-            // From the conjunction, which `after_lead_ins` skips.
-            && opens_coordinated_ask(&words[at..])
-        {
-            parts.push(words.split_off(at));
-        }
-    }
-    parts.push(words);
-    parts.into_iter().rev()
-}
-
-/// Each sentence or joined clause of `reply`, as words: split on `.`, `?`, `!`
-/// and `;`, and on "and" or "or" between asks. A condition and the
-/// ask after it ("If the list is empty, what do you return?") are one clause,
-/// with the ask first. Each clause carries whether its sentence ends with a
-/// question mark.
-fn clauses(reply: &str) -> Vec<(Vec<String>, bool)> {
-    let mut clauses = Vec::new();
-    for sentence in reply.split_inclusive(['.', '?', '!', ';']) {
-        let questioned = sentence.trim_end().ends_with('?');
-        let mut current: Vec<String> = Vec::new();
-        for words in sentence.split(',').flat_map(coordinated_parts) {
-            let joined = matches!(words.first().map(String::as_str), Some("and" | "or"))
-                && opens_ask(&words[1..])
-                && !offers_alternative(&current, &words);
-
-            // "If the list is empty, what do you return?" is one ask: the
-            // consequent leads, so it opens the clause, and the condition stays
-            // with it as part of what is asked. ", and" or ", or" starts a
-            // second ask instead, since "when" opens a question too: "When does
-            // it stop, and what does it return?" is two. A clause that is
-            // itself a question ("When does it stop") is no condition, so an
-            // ask after its comma is a second one.
-            let condition_clause = after_lead_ins(&current);
-            let after_condition = !joined
-                && condition_clause
-                    .first()
-                    .is_some_and(|word| CONDITIONS.contains(&word.as_str()))
-                && !condition_clause
-                    .get(1)
-                    .is_some_and(|word| is_ask_opener(word))
-                && opens_ask(&words);
-            if after_condition {
-                let condition = std::mem::take(&mut current);
-                current.extend(words);
-                current.extend(condition);
-                continue;
-            }
-
-            // "When does it stop, what does it return?": a clause that opens as
-            // a question and a part after its comma that opens another are two.
-            let second_question = first_word(&current).is_some_and(is_ask_opener)
-                && opens_ask(&words)
-                && !relative_clause(&words)
-                && !offers_alternative(&current, &words);
-            if (joined || second_question) && !current.is_empty() {
-                clauses.push((std::mem::take(&mut current), questioned));
-            }
-            current.extend(words);
-        }
-        clauses.push((current, questioned));
-    }
-    clauses.retain(|(clause, _)| !clause.is_empty());
-    clauses
-}
-
-/// "Or" and a yes-or-no question that offer a choice are one ask: "Would you
-/// like to run it, or are you ready to move on?". It is a choice when the
-/// clause before asks the candidate a yes-or-no question of its own ("would
-/// you", "are there"), no question word opens it, and one side reads as an
-/// offer: a wish ("would you like", "rather") before, or "else", "other",
-/// "ready" or "confident" after. Two questions joined by "or" ("Does it
-/// overflow, or can a reader see stale data?") stay two.
-fn offers_alternative(current: &[String], words: &[String]) -> bool {
-    let after = after_lead_ins(words);
-    let yes_or_no = current.windows(2).any(|pair| {
-        AUXILIARIES.contains(&pair[0].as_str()) && matches!(pair[1].as_str(), "you" | "there")
-    });
-    // "Like" as a wish, not a comparison ("inputs like these").
-    let wish = current.windows(2).any(|pair| {
-        matches!(pair[1].as_str(), "rather" | "want" | "prefer")
-            || (pair[1] == "like" && matches!(pair[0].as_str(), "you" | "d" | "would"))
-    });
-    let offered = after
-        .iter()
-        .any(|word| matches!(word.as_str(), "else" | "other" | "ready" | "confident"));
-    words.first().is_some_and(|word| word == "or")
-        && after
-            .first()
-            .is_some_and(|word| AUXILIARIES.contains(&word.as_str()))
-        && yes_or_no
-        && !first_word(current).is_some_and(|word| ASK_OPENERS.contains(&word))
-        && (wish || offered)
-}
-
-/// A part after a comma that "where" opens and a statement goes on ("the
-/// example, where the input is [2, 7]", "where it is safe") describes what
-/// came before it. A question puts an auxiliary first or inverts it with its
-/// subject within a few words ("where does it fail", "where in memory is it
-/// allocated").
-fn relative_clause(words: &[String]) -> bool {
-    let rest = after_lead_ins(words);
-    let next = rest.iter().skip(1).take(4).collect::<Vec<_>>();
-    let inverted = next.windows(2).any(|pair| {
-        AUXILIARIES.contains(&pair[0].as_str())
-            && matches!(
-                pair[1].as_str(),
-                "i" | "you" | "we" | "he" | "she" | "it" | "they" | "there" | "this" | "that"
-            )
-    });
-    let auxiliary_first = next
-        .first()
-        .is_some_and(|word| AUXILIARIES.contains(&word.as_str()));
-    rest.first().is_some_and(|word| word == "where") && !inverted && !auxiliary_first
-}
-
-/// The words of a clause after any lead-in such as "okay, so" or
-/// acknowledgment such as "thanks", so "Thanks, what is the complexity?" opens
-/// with "what".
-fn after_lead_ins(words: &[String]) -> &[String] {
-    let start = words
-        .iter()
-        .position(|word| {
-            !LEAD_INS.contains(&word.as_str()) && !ACKNOWLEDGMENTS.contains(&word.as_str())
-        })
-        .unwrap_or(words.len());
-    &words[start..]
-}
-
-/// The first word of a clause after any lead-in.
-fn first_word(words: &[String]) -> Option<&str> {
-    after_lead_ins(words).first().map(String::as_str)
-}
-
-fn is_ask_opener(word: &str) -> bool {
-    ASK_OPENERS.contains(&word) || AUXILIARIES.contains(&word)
-}
-
-/// With no comma, an auxiliary can continue the first predicate ("and has no
-/// duplicates"). A subject pronoun or existential "there" signals a new ask.
-fn opens_coordinated_ask(words: &[String]) -> bool {
-    let rest = after_lead_ins(words);
-    if let [auxiliary, tail @ ..] = rest
-        && AUXILIARIES.contains(&auxiliary.as_str())
-    {
-        return tail.first().is_some_and(|word| {
-            matches!(
-                word.as_str(),
-                "i" | "you" | "we" | "he" | "she" | "it" | "they" | "there"
-            )
-        });
-    }
-    opens_ask(rest)
-}
-
-/// Whether words, after any lead-in, open an ask.
-fn opens_ask(words: &[String]) -> bool {
-    let rest = after_lead_ins(words);
-    rest.first().is_some_and(|word| is_ask_opener(word))
-        || ASK_PHRASES
-            .iter()
-            .any(|phrase| rest.get(..2).is_some_and(|pair| pair == *phrase))
-}
-
-/// The asks in `reply`, as clauses. A clause opened by a word that also opens
-/// a statement (`QUESTION_ONLY_OPENERS`) is an ask only in a question.
-fn asks(reply: &str) -> Vec<Vec<String>> {
-    clauses(reply)
-        .into_iter()
-        .filter(|(clause, questioned)| {
-            opens_ask(clause)
-                && (*questioned
-                    || !first_word(clause)
-                        .is_some_and(|word| QUESTION_ONLY_OPENERS.contains(&word)))
-        })
-        .map(|(clause, _)| clause)
-        .collect()
-}
-
 /// How many separate things `reply` asks the candidate for.
 ///
 /// Counted by clause, not by question mark: a spoken "what is the edge case,
@@ -524,7 +296,13 @@ pub fn count_asks(reply: &str) -> usize {
 /// eight words (`ANSWER_MIN_WORDS`) and did not ask to hear it again
 /// (`REPEAT_REQUESTS`), and a new ask re-asks it when the two
 /// share at least 60% of their content words (`REASK_OVERLAP`), unless it only
-/// narrows it.
+/// narrows it. The asks have to share as much, and not only narrow, without an
+/// opening said before them, or a long opening said twice would make a new
+/// question a re-ask and a different one would hide a narrower probe; a
+/// condition stays, since it is part of what is asked. A "which" or "whose"
+/// part that only describes is left out of both, or its words would read as a
+/// narrower probe. Two asks with no content words of their own are the same
+/// only when they are said in the same words.
 pub fn reasks_answered<J: AsRef<str>, A: AsRef<str>>(reply: &str, earlier: &[(J, A)]) -> bool {
     let answered = earlier
         .iter()
@@ -532,15 +310,17 @@ pub fn reasks_answered<J: AsRef<str>, A: AsRef<str>>(reply: &str, earlier: &[(J,
             spelled_words(answer.as_ref()).len() >= ANSWER_MIN_WORDS
                 && !asks_to_hear_again(answer.as_ref())
         })
-        .flat_map(|(question, _)| asks(question.as_ref()))
-        .map(|clause| content_of(&clause))
+        .flat_map(|(question, _)| asked_content(question.as_ref()))
         .collect::<Vec<_>>();
-    asks(reply).iter().any(|clause| {
-        let words = content_of(clause);
+    asked_content(reply).iter().any(|(words, own, said)| {
         !words.is_empty()
-            && answered
-                .iter()
-                .any(|earlier| says_again(&words, earlier, REASK_OVERLAP))
+            && answered.iter().any(|(earlier, earlier_own, earlier_said)| {
+                // "Before we wrap up, what then?" has no content words of its
+                // own to overlap, so it asks again only in the same words: "can
+                // you do that" does not ask again "what does it do".
+                says_again(words, earlier, REASK_OVERLAP)
+                    && (said == earlier_said || says_again(own, earlier_own, REASK_OVERLAP))
+            })
     })
 }
 

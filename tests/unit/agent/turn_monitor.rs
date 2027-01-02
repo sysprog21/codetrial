@@ -2,9 +2,12 @@
 //! replies it must tell apart, and each threshold at its edge.
 
 use super::{
-    MonitorFlag, check_turn, count_asks, observe, reasks_answered, repeats_itself, stated_minutes,
+    MonitorFlag, check_turn, observe, reasks_answered, repeats_itself, stated_minutes,
     technique_terms_beyond,
 };
+
+#[path = "turn_monitor/asks.rs"]
+mod asks;
 
 /// Earlier exchanges with no candidate answers, for the rules that read only
 /// Jim's side.
@@ -88,135 +91,23 @@ fn a_narrower_probe_is_not_a_repeat_or_a_reask() {
     assert!(!repeats_itself(narrower, &[(question, answer)]));
     assert!(!reasks_answered(narrower, &[(question, answer)]));
     assert!(repeats_itself(question, &[(question, answer)]));
+
+    // An opening said before either question does not hide the narrowing, and
+    // the same question asked again behind it is still a re-ask.
+    let opened = "Before we start, how does recursion depth affect stack space on a tree?";
+    for probe in [
+        narrower,
+        "Before we continue, how does recursion depth affect stack space on a skewed tree?",
+    ] {
+        assert!(!reasks_answered(probe, &[(opened, answer)]), "{probe}");
+    }
+    assert!(reasks_answered(question, &[(opened, answer)]));
     // A lead-in or an acknowledgment adds nothing to narrow with.
     let scanning = "Explain the space usage of your scanning loop.";
     assert!(repeats_itself(
         "Great, explain the space usage of your scanning loop.",
         &jim_only(&[scanning])
     ));
-}
-
-#[test]
-fn asks_are_counted_by_clause_not_by_question_mark() {
-    assert_eq!(
-        count_asks("What's the edge case, and what's the complexity?"),
-        2
-    );
-    assert_eq!(
-        count_asks("What is the time complexity and what is the space complexity?"),
-        2
-    );
-    assert_eq!(count_asks("What are the time and space costs?"), 1);
-    assert_eq!(
-        count_asks("Which input is sorted and has no duplicates?"),
-        1
-    );
-    assert_eq!(count_asks("Which input is sorted and is a palindrome?"), 1);
-    assert_eq!(
-        count_asks("Which implementation is sorted and has a stable order?"),
-        1
-    );
-    assert_eq!(count_asks("What is the bound and can you improve it?"), 2);
-    assert_eq!(count_asks("What happens and why?"), 1);
-    assert_eq!(
-        count_asks("What breaks on empty input and what does it return?"),
-        2
-    );
-    assert_eq!(count_asks("Explain how and why it works."), 1);
-    assert_eq!(
-        count_asks("What does the loop do and what terminates it?"),
-        2
-    );
-    assert_eq!(
-        count_asks("Would you like to walk through an example, or are you ready to test it?"),
-        1
-    );
-    assert_eq!(count_asks("What is the bound, or can you improve it?"), 2);
-    assert_eq!(
-        count_asks(
-            "How would your code handle the example, where the input is [3, 3] and the target is 6?"
-        ),
-        1
-    );
-    assert_eq!(count_asks("How does it work, where does it fail?"), 2);
-    // Neither rule swallows a real second ask.
-    assert_eq!(
-        count_asks(
-            "What is the time bound? We can discuss space later, or can you give that bound now?"
-        ),
-        2
-    );
-    assert_eq!(
-        count_asks("Does the queue ever overflow, or can a reader also see stale data?"),
-        2
-    );
-    assert_eq!(
-        count_asks("How much memory do you allocate, when exactly do you release it?"),
-        2
-    );
-    assert_eq!(count_asks("How does it work, where else does it fail?"), 2);
-    assert_eq!(
-        count_asks("I can show you how to do it, or would you like something else?"),
-        1
-    );
-    assert_eq!(
-        count_asks(
-            "Does it handle inputs like these, or can you give me the space complexity too?"
-        ),
-        2
-    );
-    assert_eq!(
-        count_asks("How large is the buffer, where in memory is it allocated?"),
-        2
-    );
-    assert_eq!(
-        count_asks(
-            "Can you trace execution to the breakpoint, where it is safe to inspect the buffer?"
-        ),
-        1
-    );
-    assert_eq!(
-        count_asks("Would you like to run it now, or - well - would you rather move on?"),
-        1
-    );
-    assert_eq!(
-        count_asks("When you know the format and how to parse it, what do you validate first?"),
-        1
-    );
-    assert_eq!(
-        count_asks(
-            "Can you explain the difference between what the test expects and what the function returns?"
-        ),
-        1
-    );
-    assert_eq!(count_asks("Good. Tell me the complexity."), 1);
-    assert_eq!(
-        count_asks("Okay, so what if the list is empty? How does your loop handle it?"),
-        2
-    );
-    assert_eq!(
-        count_asks("If the list is empty, what do you return? How much space do you need?"),
-        2
-    );
-    assert_eq!(count_asks("If the list is empty, return zero."), 0);
-    assert_eq!(
-        count_asks("When the list is empty, what do you return?"),
-        1,
-        "a condition and its ask are one ask"
-    );
-    assert_eq!(count_asks("Sounds good, go ahead and code it up."), 0);
-    assert_eq!(count_asks("Take your time and walk me through it."), 0);
-    assert_eq!(count_asks("Walk me through it with the first example."), 1);
-    // An acknowledgment before the ask does not hide it.
-    assert_eq!(
-        count_asks("Thanks, what's the edge case, and what's the complexity?"),
-        2
-    );
-    // "When" opens a question as well as a condition.
-    assert_eq!(
-        count_asks("When does the loop stop, and what does it return?"),
-        2
-    );
 }
 
 #[test]
@@ -240,10 +131,103 @@ fn a_reask_needs_an_earlier_question_that_was_answered() {
     let empty = "If the input is empty, what does your function return?";
     let answer = "It returns an empty list right away before the loop starts";
     assert!(reasks_answered(empty, &[(empty, answer)]));
+
+    // A "when" part after the question does not take the lead from it, so a
+    // different question under the same condition is a new ask.
+    let branch = "To confirm, which branch runs, when the input list is empty?";
+    assert!(reasks_answered(branch, &[(branch, answer)]));
+    assert!(!reasks_answered(
+        "To confirm, which value is returned, when the input list is empty?",
+        &[(branch, answer)]
+    ));
+
+    // An instruction that "and" joins on stays in the ask's clause, so the
+    // words it adds narrow the ask.
+    assert!(!reasks_answered(
+        "Could you test it, and do that and the empty case too?",
+        &[("Could you test it?", answer)]
+    ));
     assert!(!reasks_answered(
         "If the input has duplicate values, what does your function return?",
         &[(empty, answer)]
     ));
+    // The same question with its condition put after it is one, either way.
+    for (first, second) in [
+        (
+            empty,
+            "What does your function return if the input is empty?",
+        ),
+        (
+            "When the input is empty, what does your function return?",
+            "What does your function return when the input is empty?",
+        ),
+    ] {
+        assert!(reasks_answered(second, &[(first, answer)]), "{second}");
+        assert!(reasks_answered(first, &[(second, answer)]), "{first}");
+    }
+
+    // Behind an opening, only the opening is set apart: the condition still
+    // tells two asks apart, and may come after the ask instead.
+    assert!(!reasks_answered(
+        "Before we move on, if the list is sorted, what does it return?",
+        &[(
+            "Before we move on, if the list is empty, what does it return?",
+            answer
+        )]
+    ));
+    assert!(!reasks_answered(
+        "One more thing, when the list has one item, what does it return?",
+        &[(
+            "One more thing, when the list is empty, what does it return?",
+            answer
+        )]
+    ));
+    let opened_when = "Before we move on, when the input is empty, what does your function return?";
+    let opened_after = "Before we move on, what does your function return when the input is empty?";
+    assert!(reasks_answered(opened_after, &[(opened_when, answer)]));
+    assert!(reasks_answered(opened_when, &[(opened_after, answer)]));
+
+    // A long opening said twice does not make a new question a re-ask, but the
+    // same question behind it is one.
+    let opened = "Looking at your nested loop over the input array, what is the time complexity?";
+    assert!(reasks_answered(opened, &[(opened, answer)]));
+    assert!(!reasks_answered(
+        "Looking at your nested loop over the input array, how would you avoid duplicates?",
+        &[(opened, answer)]
+    ));
+    // The opening still tells two asks in the same words apart.
+    assert!(!reasks_answered(
+        "For a one-item list, what does it return?",
+        &[("For the empty list, what does it return?", answer)]
+    ));
+
+    // An ask with no other content words is told by its condition. Behind an
+    // opening, two asks with no content words of their own are the same only
+    // when they are said in the same words; a lead-in changes nothing.
+    let bare = "If the list is empty, what then?";
+    assert!(reasks_answered(bare, &[(bare, answer)]));
+    let opened_bare = "Before we wrap up, what then?";
+    assert!(reasks_answered(opened_bare, &[(opened_bare, answer)]));
+    assert!(reasks_answered(
+        "Okay, before we wrap up, so what then?",
+        &[(opened_bare, answer)]
+    ));
+    let helper = "Looking at your helper, what does it do?";
+    assert!(reasks_answered(helper, &[(helper, answer)]));
+    for (question, other) in [
+        (helper, "Looking at your helper, can you do that?"),
+        (
+            "Okay, about your helper, why did you do that?",
+            "About your helper, what does it do?",
+        ),
+        // The cost: the same ask with another auxiliary is a new one.
+        (
+            "Looking at your helper, can you do that?",
+            "Looking at your helper, could you do that?",
+        ),
+    ] {
+        assert!(!reasks_answered(other, &[(question, answer)]), "{other}");
+    }
     // Asking to hear a question again does not answer it.
     assert!(!reasks_answered(
         question,
@@ -252,6 +236,56 @@ fn a_reask_needs_an_earlier_question_that_was_answered() {
             "Sorry, could you repeat that? I did not catch it."
         )]
     ));
+}
+
+#[test]
+fn a_part_that_only_describes_is_left_out_of_a_reask() {
+    let answer = "It is quadratic, since the inner loop runs over the whole array each time.";
+
+    // A "which" part narrows nothing, so the question with it is said again,
+    // also when the part sits in a condition that moves behind the ask.
+    for (question, again) in [
+        (
+            "Could you explain the time complexity of your nested loop?",
+            "Could you explain the time complexity of your nested loop, which handles duplicates?",
+        ),
+        (
+            "What is the time complexity of your nested loop?",
+            "What is the time complexity of your nested loop, which handles duplicates?",
+        ),
+        (
+            "When the input holds one item, what does it return?",
+            "When the input, which is sorted, holds one item, what does it return?",
+        ),
+        (
+            "If the input holds one item, what does it return?",
+            "If the input, which is sorted, holds one item, what does it return?",
+        ),
+    ] {
+        assert!(reasks_answered(again, &[(question, answer)]), "{again}");
+    }
+
+    // A specific after it still narrows, and a "where" or "when" part stays, as
+    // a condition does.
+    for (question, narrower) in [
+        (
+            "Could you explain the time complexity of your nested loop?",
+            "Could you explain the time complexity of your nested loop, which handles duplicates, on a sorted input?",
+        ),
+        (
+            "What does it return?",
+            "What does it return, when the list is empty?",
+        ),
+        (
+            "Could you walk me through the example?",
+            "Could you walk me through the example, where the input is empty?",
+        ),
+    ] {
+        assert!(
+            !reasks_answered(narrower, &[(question, answer)]),
+            "{narrower}"
+        );
+    }
 }
 
 /// A term is used only when all its words are, in order, the last one
@@ -298,37 +332,6 @@ fn a_turn_said_again_on_request_is_not_a_repeat() {
             ("Go on.", "Could you repeat that?")
         ]
     ));
-}
-
-#[test]
-fn a_statement_opener_asks_only_in_a_question() {
-    assert_eq!(
-        count_asks("When you're ready, go ahead. What do you get?"),
-        1
-    );
-    assert_eq!(
-        count_asks("Have a look at the second example. What do you get?"),
-        1
-    );
-    assert_eq!(count_asks("When does the loop stop?"), 1);
-    assert_eq!(
-        count_asks("Do the same for the right half. What does it cost?"),
-        1
-    );
-    assert_eq!(count_asks("Do you see why?"), 1);
-}
-
-#[test]
-fn a_question_that_opens_with_when_is_not_a_condition() {
-    assert_eq!(count_asks("When does it stop, what does it return?"), 2);
-    assert_eq!(count_asks("When the list is empty, what do you return?"), 1);
-
-    // A yes-or-no question offered as a choice is one ask; one that is not
-    // offered stays two.
-    assert_eq!(
-        count_asks("Would you sort it first, or does the order not matter?"),
-        2
-    );
 }
 
 #[test]
