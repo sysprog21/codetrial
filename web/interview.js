@@ -113,6 +113,7 @@ import {
   reportMarkdown,
   reportMarkup,
   mountFinalCodeCopy,
+  mountResultsCopy,
   reportSaveStatus,
 } from "./render.js";
 import { loadOriginalProblem } from "./report-original-problem.js";
@@ -879,6 +880,12 @@ function updateAvatarVoiceSuggestion() {
 }
 nodes.interviewerAvatar.addEventListener("change", updateAvatarVoiceSuggestion);
 updateAvatarVoiceSuggestion();
+
+const updateResultsCopy = mountResultsCopy(
+  nodes.resultsBody,
+  nodes.resultsContent,
+  nodes.resultsToggle,
+);
 
 // Jim's audio element. Named because setSinkId needs a stable target and the
 // avatar analyser will need the same one; an anonymous appendChild left neither
@@ -4730,6 +4737,7 @@ function invalidateCandidateCaseResults() {
   state.latestRunSnapshot = null;
   state.testStatus = "done";
   nodes.resultsLabel.textContent = "Test results";
+  updateResultsCopy(null);
   nodes.resultsFilter.hidden = true;
   // Keep the initial placeholder in web/interview.html identical.
   nodes.resultsContent.innerHTML =
@@ -5015,6 +5023,7 @@ function updateRunAvailability() {
 function setTestStatus(status) {
   state.testStatus = status;
   renderWorkspaceStatus(nodes, status);
+  updateResultsCopy(null);
 }
 
 function renderResults(summary, contentOnly = false) {
@@ -5024,6 +5033,7 @@ function renderResults(summary, contentOnly = false) {
     diagnostics: diagnosticContext(summary, state.latestRunSnapshot),
     contentOnly,
   });
+  if (!contentOnly) updateResultsCopy(summary);
 }
 
 function diagnosticContext(summary, snapshot) {
@@ -5623,6 +5633,7 @@ function syncPracticeFocusButtons() {
 }
 
 function renderReport() {
+  updateResultsCopy(null);
   if (strict) updateRunAvailability();
   editorFind.syncLock();
   // The interview is over. Both report paths, agent-sent and offline, land

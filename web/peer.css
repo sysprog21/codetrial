@@ -62,7 +62,7 @@
 .peer-actions button:hover,
 .peer-settings button:hover,
 .peer-toolbar button:hover,
-.peer-card button:hover {
+.peer-card button:not([aria-disabled="true"]):hover {
   background: var(--selected-surface);
 }
 .peer-actions button:disabled,
@@ -118,11 +118,13 @@
   min-height: 100%;
 }
 .peer-results {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
   max-height: 18rem;
   overflow: auto;
+}
+.peer-results pre {
+  white-space: pre-wrap;
 }
 .peer-guide {
   white-space: pre-wrap;

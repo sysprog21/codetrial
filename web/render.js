@@ -24,6 +24,7 @@ import {
   STAGE_DIRECTION_HIDDEN,
 } from "./lib.js";
 import { atScrollEnd, scrolledByCandidate } from "./scroll-follow.js";
+import { mountCopyButton } from "./copy.js";
 
 export const FINAL_CODE_NOT_SAVED = "(final code was not saved)";
 export const FINAL_CODE_NOT_LOADED = "(final code could not be loaded)";
@@ -221,6 +222,74 @@ export function resultsMarkup(
     ${judgeCases ? `<ul class="result-list">${judgeCases}</ul>` : ""}
     ${candidateCases ? `<h3>Your cases</h3><ul class="result-list">${candidateCases}</ul>` : ""}
   `,
+  };
+}
+
+// Peer snapshots drop runner metadata and may reorder keys. Compare the
+// result fields in a fixed order, including output inside closed details.
+function copySummaryKey(summary) {
+  if (summary.setupError) return JSON.stringify(summary.setupError);
+  return JSON.stringify([
+    summary.passed,
+    summary.total,
+    summary.cases.map((item) => [
+      item.label,
+      item.pass,
+      item.timeMs,
+      item.candidate,
+      item.pass === true
+        ? null
+        : [item.input, item.error, item.expected, item.got],
+      item.output,
+      item.outputCut,
+    ]),
+  ]);
+}
+
+export function mountResultsCopy(
+  root,
+  content,
+  focusFallback,
+  { clipboard = globalThis.navigator?.clipboard } = {},
+) {
+  const actions = root.querySelector("[data-copy-results-actions]");
+  const button = root.querySelector("[data-copy-results]");
+  const status = root.querySelector("[data-copy-results-status]");
+  function text() {
+    // innerText keeps rendered block breaks and preformatted diagnostics,
+    // and follows the filter without serializing a second results model.
+    const excluded = Array.from(
+      content.querySelectorAll(
+        "[data-runner-status], [data-diagnostic-navigation-status], .printed-output > summary .visually-hidden",
+      ),
+      (node) => ({ node, hidden: node.hidden }),
+    );
+    try {
+      for (const { node } of excluded) node.hidden = true;
+      const rendered = content.innerText;
+      return rendered.trim() ? rendered : null;
+    } finally {
+      for (const { node, hidden } of excluded) node.hidden = hidden;
+    }
+  }
+  const invalidate = mountCopyButton(
+    button,
+    status,
+    () => (actions.hidden ? null : text()),
+    "Could not copy results. Select the results and copy them manually.",
+    clipboard,
+  );
+  let previousSummary = null;
+  return function update(summary) {
+    const hidden =
+      !(summary?.setupError || summary?.cases?.length) ||
+      typeof clipboard?.writeText !== "function";
+    const currentSummary = hidden ? null : copySummaryKey(summary);
+    if (hidden || currentSummary !== previousSummary) invalidate();
+    previousSummary = currentSummary;
+    if (hidden && actions.contains(root.ownerDocument.activeElement))
+      focusFallback.focus({ preventScroll: true });
+    actions.hidden = hidden;
   };
 }
 
@@ -822,28 +891,13 @@ export function mountFinalCodeCopy(
   const button = root.querySelector("[data-copy-code]");
   if (!button) return;
   const status = root.querySelector("[data-copy-code-status]");
-  let pending = false;
-  let reset;
-  button.addEventListener("click", async () => {
-    if (pending) return;
-    pending = true;
-    clearTimeout(reset);
-    button.setAttribute("aria-disabled", "true");
-    status.textContent = "Copying...";
-    try {
-      await clipboard.writeText(code);
-      status.textContent = "Copied!";
-      reset = setTimeout(() => {
-        status.textContent = "";
-      }, 2000);
-    } catch {
-      status.textContent =
-        "Could not copy code. Select the code and copy it manually.";
-    } finally {
-      pending = false;
-      button.removeAttribute("aria-disabled");
-    }
-  });
+  mountCopyButton(
+    button,
+    status,
+    () => code,
+    "Could not copy code. Select the code and copy it manually.",
+    clipboard,
+  );
 }
 
 /// A whiteboard interview's work, step by step: the board when each step was
