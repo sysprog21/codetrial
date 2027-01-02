@@ -3151,6 +3151,172 @@
         "expected": [
           "a"
         ]
+      },
+      {
+        "label": "four spare spaces over five gaps",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "b",
+            "a",
+            "ghij"
+          ],
+          15
+        ],
+        "expected": [
+          "a  b  c  d  b a",
+          "ghij           "
+        ]
+      },
+      {
+        "label": "one spare space over five gaps",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "b",
+            "a",
+            "ghi"
+          ],
+          12
+        ],
+        "expected": [
+          "a  b c d b a",
+          "ghi         "
+        ]
+      },
+      {
+        "label": "two spare spaces over three wide gaps",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "elephant"
+          ],
+          12
+        ],
+        "expected": [
+          "a   b   c  d",
+          "elephant    "
+        ]
+      },
+      {
+        "label": "one spare space on each of two lines",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e",
+            "f",
+            "g",
+            "h",
+            "ii"
+          ],
+          6
+        ],
+        "expected": [
+          "a  b c",
+          "d  e f",
+          "g h ii"
+        ]
+      },
+      {
+        "label": "two spare spaces over five gaps",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "b",
+            "a",
+            "ghi"
+          ],
+          13
+        ],
+        "expected": [
+          "a  b  c d b a",
+          "ghi          "
+        ]
+      },
+      {
+        "label": "different gap counts on consecutive stretched lines",
+        "input": [
+          [
+            "a",
+            "b",
+            "c",
+            "d",
+            "xxx",
+            "d",
+            "ee",
+            "tail"
+          ],
+          9
+        ],
+        "expected": [
+          "a  b  c d",
+          "xxx  d ee",
+          "tail     "
+        ]
+      },
+      {
+        "label": "two-word line before a three-word last line",
+        "input": [
+          [
+            "aaa",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          6
+        ],
+        "expected": [
+          "aaa  b",
+          "c d e "
+        ]
+      },
+      {
+        "label": "three, then five spare spaces on consecutive lines",
+        "input": [
+          [
+            "aaaaaaa",
+            "b",
+            "c",
+            "d",
+            "e",
+            "f",
+            "ccc",
+            "d",
+            "e",
+            "f",
+            "g",
+            "h",
+            "i",
+            "jjjjj",
+            "kkkkk",
+            "lllllllll",
+            "mmmmmmmmmmm"
+          ],
+          20
+        ],
+        "expected": [
+          "aaaaaaa  b  c  d e f",
+          "ccc  d  e  f  g  h i",
+          "jjjjj          kkkkk",
+          "lllllllll           ",
+          "mmmmmmmmmmm         "
+        ]
       }
     ],
     "paramNames": [
