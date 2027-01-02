@@ -5,7 +5,7 @@ import {
   LOBBY_PATH,
   storeReportPracticeFocus,
 } from "../../web/problem-picker.js";
-import { reportsDeadline } from "../../web/request.js";
+import { requestDeadline } from "../../web/request.js";
 import { functionBody, read } from "./source.js";
 
 test("replay Practice this stores the selected item with its problem and stays on failure", async () => {
@@ -82,7 +82,7 @@ test("replay Practice this stores the selected item with its problem and stays o
       "nodes",
       "latest",
       "read",
-      "reportsDeadline",
+      "requestDeadline",
       "sanitizeReport",
       "reportMarkup",
       "unclearLinesOf",
@@ -116,7 +116,7 @@ test("replay Practice this stores the selected item with its problem and stays o
           };
         },
       }),
-      reportsDeadline,
+      requestDeadline,
       (value) => value,
       () => "<section></section>",
       () => [],

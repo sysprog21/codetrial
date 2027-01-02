@@ -30,7 +30,7 @@ import {
 import { applyOp, createBoard, drawBoard } from "/whiteboard.js";
 import { LOBBY_PATH, storeReportPracticeFocus } from "/problem-picker.js";
 import { storageArea } from "/audio-output.js";
-import { reportsDeadline, requestDeadline } from "/request.js";
+import { requestDeadline } from "/request.js";
 
 const tabStorage = storageArea("sessionStorage");
 const nodes = {
@@ -198,7 +198,8 @@ async function loadList() {
 /// One recording: what happened to it, and what it recorded.
 async function select(recordingId) {
   const selection = { recordingId, reports: new AbortController() };
-  // Up to 75 MiB, for a recording no longer on screen.
+  // One report, or every report from a server before ?interview=, for a
+  // recording no longer on screen.
   selected?.reports.abort();
   selected = selection;
   nodes.title.textContent = "Recording";
@@ -496,6 +497,8 @@ function showMoment(moments, index) {
 }
 
 /// The report, which is `/api/reports` rather than anything recording owns.
+/// Asked for by interview, so opening one replay does not download the
+/// account's whole history.
 /// `withoutCode` stands in for the code when the events carried none.
 async function loadReport(interviewId, selection, withoutCode) {
   // The work as the events left it, read before the fetch: the timeline is
@@ -514,9 +517,9 @@ async function loadReport(interviewId, selection, withoutCode) {
         ? nodes.board.toDataURL("image/jpeg", 0.72)
         : undefined,
   };
-  const deadline = reportsDeadline();
+  const deadline = requestDeadline();
   const response = await read(
-    "/api/reports",
+    `/api/reports?interview=${encodeURIComponent(interviewId)}`,
     // An older engine without `any` reads on after another selection.
     AbortSignal.any?.([selection.reports.signal, deadline]) ?? deadline,
   ).catch(() => null);
@@ -535,7 +538,8 @@ async function loadReport(interviewId, selection, withoutCode) {
   }
   // Matched on the interview id the report carries, which is why
   // `web/interview.js` puts it there. Reports are keyed by their own id and
-  // recordings by theirs, and the clock is not a key.
+  // recordings by theirs, and the clock is not a key. Checked here as well as
+  // asked for: a server from before the parameter answers with every report.
   const row = (body.reports || []).find(
     (row) => row?.payload?.interviewId === interviewId,
   );
