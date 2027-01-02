@@ -39,6 +39,7 @@ test("project versions keep the missing-result finding and prose can be reviewed
     ["Built with Python 3 and 100% Rust", ["no_result"], false],
     ["Written in 100% safe Rust", ["no_result"], false],
     ["Built with 100% test coverage", [], false],
+    ["Built with 50% less RAM than the Java version", [], false],
     ["Built with 100% Rust and cut latency by 40%", [], false],
     ["Built with React 18", ["no_result"], false],
     ["Written in Rust 1.75", ["no_result"], false],

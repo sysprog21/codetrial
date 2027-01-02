@@ -817,6 +817,7 @@ test("a quantified project prose line stays in the items", () => {
       "Used to cut latency by 40%",
       "Built with 100% Rust and cut latency by 40%",
       "Built with 100% Rust, serving 500 users",
+      "Built with 50% less RAM than the Java version",
       "Used to cut latency by 40% CPU-side",
       "Used in 2000+ schools",
       "Used in 1,500 schools",
