@@ -287,6 +287,8 @@ fn browser_judges_cover_tricky_cases() {
             "zero only at the end of a wide first row",
         ),
         ("game-of-life", "column turns into row"),
+        ("game-of-life", "staircase of live cells"),
+        ("game-of-life", "four neighbours give no birth"),
         ("ransom-note", "insufficient multiplicity"),
         ("ransom-note", "later letter runs short"),
         ("ransom-note", "unused letter between"),

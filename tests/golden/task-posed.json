@@ -43,7 +43,7 @@
   "find-the-index-of-the-first-occurrence-in-a-string": "d3e956f97490d24bed84d3a444caedc0f6cd910c65765ce36410dff3a033a261",
   "fixed-capacity-ring-buffer": "1313b5a414502478e576d1987814fb8a9bad692d246ef689b4fb5133f529c915",
   "flatten-binary-tree-to-linked-list": "7ba228e9ee7170ce29766000f00d1605fe50441cb356249f1321edc8d2f93140",
-  "game-of-life": "68bc641345fbb6491ad030a05a9d5f2b15b1a0080133441eb52f2e14c4908cf4",
+  "game-of-life": "224685e330bccebe9c82c017faa9f2ef1af1ac12c1af31ead43a370082847cc0",
   "gas-station": "1979ef43535b8e966ac2103c87e7653234c4cb2b29eaf27bae4828f95b083736",
   "generate-parentheses": "3b13a95a7a48e3ee5e7281da22d71c7cbfdc9abfb54f37c9fe077e48de39a18b",
   "group-anagrams": "08c863a8eb826425871da577bf87933c234b8b9668762d8f4b6dc10223d70602",
